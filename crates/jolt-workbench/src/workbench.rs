@@ -19,9 +19,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Focusable as _, Context, Div, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, Focusable as _,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::{islands, status_bar, tool_window, window as window_theme};
 use jolt_ui::icons::general;
@@ -227,6 +227,32 @@ impl Workbench {
         Some(column.children(islands))
     }
 
+    /// Resizes the docked area whose divider is dragged, keeping room for the editor.
+    fn drag_divider(&mut self, event: &DragMoveEvent<DraggedDivider>, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = event.drag(cx).0;
+        let theme = cx.theme();
+        let position = event.event.position;
+        let viewport = window.viewport_size();
+        let stripe = tool_window::stripe::button_size(theme);
+        let min = px(120.);
+        match anchor {
+            Anchor::Left => {
+                let max = viewport.width - stripe * 2. - self.right_width - px(200.);
+                self.left_width = (position.x - stripe).min(max).max(min);
+            }
+            Anchor::Right => {
+                let max = viewport.width - stripe * 2. - self.left_width - px(200.);
+                self.right_width = (viewport.width - stripe - position.x).min(max).max(min);
+            }
+            Anchor::Bottom => {
+                let bottom = viewport.height - status_bar::height(theme);
+                let max = viewport.height - status_bar::height(theme) - px(200.);
+                self.bottom_height = (bottom - position.y).min(max).max(min);
+            }
+        }
+        cx.notify();
+    }
+
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let foreground = status_bar::breadcrumbs_foreground(theme);
@@ -279,6 +305,43 @@ impl Workbench {
     }
 }
 
+/// The divider being dragged, by the docked area it resizes.
+#[derive(Clone, Copy)]
+struct DraggedDivider(Anchor);
+
+/// gpui draws a view under the cursor while dragging; dividers show nothing.
+struct DividerDrag;
+
+impl Render for DividerDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The handle between a docked area and the editor: it lies over the gap between the two islands
+/// (`ManyIslandDivider`), so it takes no space of its own.
+fn divider(anchor: Anchor, gap: Pixels) -> impl IntoElement {
+    let handle = div()
+        .id(SharedString::from(format!("divider-{anchor:?}")))
+        .absolute()
+        .on_drag(DraggedDivider(anchor), |_, _, _, cx| cx.new(|_| DividerDrag));
+    if anchor == Anchor::Bottom {
+        div()
+            .h(px(0.))
+            .w_full()
+            .flex_none()
+            .relative()
+            .child(handle.left_0().top(-gap).h(gap * 2.).w_full().cursor_row_resize())
+    } else {
+        div()
+            .w(px(0.))
+            .h_full()
+            .flex_none()
+            .relative()
+            .child(handle.top_0().left(-gap).w(gap * 2.).h_full().cursor_col_resize())
+    }
+}
+
 /// A rounded panel on the window background (`IslandsUICustomization.paintIslandAreaRaw`).
 fn island(theme: &Theme) -> Div {
     div()
@@ -304,12 +367,18 @@ impl Render for Workbench {
         let right = self.render_docked(Anchor::Right, cx);
         let bottom = self.render_docked(Anchor::Bottom, cx);
         let editor = island(cx.theme()).flex_1().min_w_0().h_full().child(self.editors.clone());
+        let gap = islands::margin(cx.theme());
+        let left_divider = left.is_some().then(|| divider(Anchor::Left, gap));
+        let right_divider = right.is_some().then(|| divider(Anchor::Right, gap));
+        let bottom_divider = bottom.is_some().then(|| divider(Anchor::Bottom, gap));
 
         div()
+            .id("workbench")
             .size_full()
             .flex()
             .flex_col()
             .bg(background)
+            .on_drag_move(cx.listener(Self::drag_divider))
             .font_family(font_family)
             .text_size(font_size)
             .text_color(foreground)
@@ -326,7 +395,18 @@ impl Render for Workbench {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().flex().flex_1().min_h_0().children(left).child(editor).children(right))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .children(left)
+                                    .children(left_divider)
+                                    .child(editor)
+                                    .children(right_divider)
+                                    .children(right),
+                            )
+                            .children(bottom_divider)
                             .children(bottom),
                     )
                     .child(self.render_stripe(Anchor::Right, cx)),
