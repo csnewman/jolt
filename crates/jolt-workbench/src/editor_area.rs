@@ -181,36 +181,43 @@ impl EditorArea {
     }
 
     /// The hints painted on an empty editor area (`EditorEmptyTextPainter`): 16pt text with 1.8
-    /// line spacing, centered at 37.5% of the height.
+    /// line spacing, the lines left-aligned in a block centered horizontally, the first baseline
+    /// at 37.5% of the height. Each hint is the action and its shortcut.
     fn render_empty(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let text = editor::empty_text_foreground(theme);
         let shortcut = editor::empty_text_shortcut_foreground(theme);
+        let line_height = px(36.);
         let hint = |action: &'static str, keys: &'static str| {
             div()
                 .flex()
-                .justify_center()
-                .gap(px(8.))
+                .gap(px(5.))
                 .child(div().text_color(text).child(action))
                 .child(div().text_color(shortcut).child(keys))
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(div().h(relative(0.375 - 0.1)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .text_size(px(16.))
-                    .line_height(relative(1.8))
-                    .child(hint("Search Everywhere", "Double ⇧"))
-                    .child(hint("Go to File", "⇧⌘O"))
-                    .child(hint("Recent Files", "⌘E"))
-                    .child(hint("Navigation Bar", "⌘↑"))
-                    .child(div().flex().justify_center().text_color(text).child("Drop files here to open them")),
-            )
+        div().size_full().relative().child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                // Moves the first line up so its baseline, not its top, sits at 37.5%.
+                .top(relative(0.375))
+                .mt(-(line_height / 2. + px(6.)))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .text_size(px(16.))
+                        .line_height(line_height)
+                        .child(hint("Search Everywhere", "⇧ ⇧"))
+                        .child(hint("Go to File", "⇧⌘O"))
+                        .child(hint("Recent Files", "⌘E"))
+                        .child(hint("Navigation Bar", "⌘↑"))
+                        .child(div().text_color(text).child("Drop files here to open them")),
+                ),
+        )
     }
 }
 

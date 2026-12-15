@@ -16,15 +16,16 @@
 //! between the stripes. With the Islands theme every area is a rounded "island" on the window
 //! background.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, Focusable as _,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::{islands, status_bar, tool_window, window as window_theme};
-use jolt_ui::icons::general;
+use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, separator};
 
 use crate::editor_area::EditorArea;
@@ -37,6 +38,8 @@ pub struct Workbench {
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
     editors: Entity<EditorArea>,
+    /// Focus handles of the tool windows that have no focusable content of their own yet.
+    focus_handles: HashMap<&'static str, FocusHandle>,
     left_width: Pixels,
     right_width: Pixels,
     bottom_height: Pixels,
@@ -58,10 +61,15 @@ impl Workbench {
             cx.notify();
         });
         let editors_changed = cx.observe(&editors, |_, _, cx| cx.notify());
-        project_view.focus_handle(cx).focus(window, cx);
+        editors.focus_handle(cx).focus(window, cx);
 
         Self {
             toolbar: MainToolbarModel { project_name, branch: current_branch(&root).map(Into::into) },
+            focus_handles: layout::default_layout()
+                .iter()
+                .filter(|tw| tw.id != layout::PROJECT)
+                .map(|tw| (tw.id, cx.focus_handle()))
+                .collect(),
             tool_windows: layout::default_layout(),
             project_view,
             editors,
@@ -78,15 +86,51 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Shows a tool window and hides the one sharing its place, or hides it if it is showing.
-    fn toggle_tool_window(&mut self, id: &'static str, cx: &mut Context<Self>) {
+    fn focus_handle_of(&self, id: &str, cx: &App) -> Option<FocusHandle> {
+        if id == layout::PROJECT {
+            Some(self.project_view.focus_handle(cx))
+        } else {
+            self.focus_handles.get(id).cloned()
+        }
+    }
+
+    /// Whether the tool window `id` holds the focus: it is the active tool window.
+    fn is_active(&self, id: &str, window: &Window, cx: &App) -> bool {
+        self.focus_handle_of(id, cx).is_some_and(|handle| handle.contains_focused(window, cx))
+    }
+
+    fn activate(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.focus_handle_of(id, cx) {
+            handle.focus(window, cx);
+        }
+    }
+
+    /// A stripe button click: shows and activates a hidden tool window (hiding the one sharing its
+    /// place), activates a visible one, and hides the active one, returning focus to the editor.
+    fn stripe_button_clicked(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return };
+        if target.visible && self.is_active(id, window, cx) {
+            self.hide_tool_window(id, window, cx);
+            return;
+        }
         for tw in &mut self.tool_windows {
             if tw.id == id {
-                tw.visible = !tw.visible;
+                tw.visible = true;
             } else if tw.anchor == target.anchor && tw.split == target.split {
                 tw.visible = false;
             }
+        }
+        self.activate(id, window, cx);
+        cx.notify();
+    }
+
+    fn hide_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let was_active = self.is_active(id, window, cx);
+        if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == id) {
+            tw.visible = false;
+        }
+        if was_active {
+            self.editors.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
     }
@@ -98,59 +142,78 @@ impl Workbench {
         visible
     }
 
-    fn render_stripe(&self, side: Anchor, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_stripe(&self, side: Anchor, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let left = side == Anchor::Left;
         // The left stripe also holds the bottom tool windows; split bottom ones go right.
-        let (top_anchor, bottom_split) = match side {
-            Anchor::Left => (Anchor::Left, false),
-            _ => (Anchor::Right, true),
-        };
+        let (top_anchor, bottom_split) = if left { (Anchor::Left, false) } else { (Anchor::Right, true) };
         let top: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && !tw.split).collect();
         let top_split: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && tw.split).collect();
-        let bottom: Vec<_> =
-            self.tool_windows.iter().filter(|tw| tw.anchor == Anchor::Bottom && tw.split == bottom_split).collect();
+        // The bottom group stacks up from the bottom edge: the first tool window is lowest.
+        let bottom: Vec<_> = self
+            .tool_windows
+            .iter()
+            .filter(|tw| tw.anchor == Anchor::Bottom && tw.split == bottom_split)
+            .rev()
+            .collect();
 
         let cell = tool_window::stripe::button_size(theme);
-        div()
-            .w(cell)
+        let mut stripe = div()
+            .w(cell.width)
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .bg(tool_window::stripe::background(theme))
-            .children(top.into_iter().map(|tw| self.stripe_button(tw, theme, cx)))
+            .when(!theme.is_islands(), |d| d.bg(tool_window::stripe::background(theme)))
+            .children(top.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
             .when(!top_split.is_empty(), |d| {
-                d.child(
-                    div().px(px(10.)).py(px(4.)).child(separator(tool_window::stripe::separator(theme), false)),
-                )
+                d.child(div().px(px(10.)).py(px(4.)).child(separator(tool_window::stripe::separator(theme), false)))
             })
-            .children(top_split.into_iter().map(|tw| self.stripe_button(tw, theme, cx)))
-            .child(div().flex_1())
-            .children(bottom.into_iter().map(|tw| self.stripe_button(tw, theme, cx)))
+            .children(top_split.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)));
+        if left {
+            // "More tool windows": lists those without a stripe button. None yet.
+            stripe = stripe.child(stripe_cell(theme, left).child(
+                ActionButton::new("stripe-more", general::MORE_HORIZONTAL_20)
+                    .size(stripe_button_size(theme, left))
+                    .icon_size(tool_window::stripe::icon_size(theme))
+                    .radius(tool_window::stripe::button_radius(theme))
+                    .hover_background(tool_window::stripe::button_hover_background(theme)),
+            ));
+        }
+        stripe.child(div().flex_1()).children(bottom.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
     }
 
-    fn stripe_button(&self, tw: &ToolWindowInfo, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let cell = tool_window::stripe::button_size(theme);
-        let padding = tool_window::stripe::icon_padding(theme);
+    /// A tool window's stripe button (`SquareStripeButtonLook`): selected while the tool window is
+    /// active, pushed while it is visible without focus.
+    fn stripe_button(&self, tw: &ToolWindowInfo, left: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
         let id = tw.id;
-        div().size(cell).flex_none().p(padding).child(
+        let active = tw.visible && self.is_active(id, window, cx);
+        stripe_cell(theme, left).child(
             ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
-                .size(cell - padding * 2.)
+                .size(stripe_button_size(theme, left))
                 .icon_size(tool_window::stripe::icon_size(theme))
                 .radius(tool_window::stripe::button_radius(theme))
                 .hover_background(tool_window::stripe::button_hover_background(theme))
                 .selected(
-                    tw.visible,
+                    active,
                     tool_window::stripe::button_selected_background(theme),
                     tool_window::stripe::button_selected_foreground(theme),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_tool_window(id, cx))),
+                .pushed(
+                    tw.visible,
+                    tool_window::stripe::button_pushed_background(theme),
+                    tool_window::stripe::button_pushed_border(theme),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.stripe_button_clicked(id, window, cx))),
         )
     }
 
     /// A tool window: header with title and actions over its content.
-    fn render_tool_window(&self, tw: &ToolWindowInfo, cx: &Context<Self>) -> AnyElement {
+    fn render_tool_window(&self, tw: &ToolWindowInfo, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let active = self.is_active(tw.id, window, cx);
+        let group = SharedString::from(format!("tool-window-{}", tw.id));
         let label_insets = tool_window::header_label_insets(theme);
         let id = tw.id;
         let is_project = id == layout::PROJECT;
@@ -174,22 +237,32 @@ impl Workbench {
                     .when(is_project, |d| d.child(icon(general::CHEVRON_DOWN))),
             )
             .child(div().flex_1())
-            .when(is_project, |d| {
-                d.child(ActionButton::new("project-locate", general::LOCATE))
-                    .child(ActionButton::new("project-expand", general::EXPAND_ALL))
-                    .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL))
-            })
-            .child(ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL))
+            // The header toolbar shows while the tool window is active or under the mouse.
             .child(
-                ActionButton::new(SharedString::from(format!("{id}-hide")), general::HIDE)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_tool_window(id, cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .when(!active, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                    .when(is_project, |d| {
+                        d.child(ActionButton::new("project-locate", general::LOCATE))
+                            .child(ActionButton::new("project-expand", general::EXPAND_ALL))
+                            .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL))
+                    })
+                    .child(ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL))
+                    .child(ActionButton::new(SharedString::from(format!("{id}-hide")), general::HIDE).on_click(
+                        cx.listener(move |this, _: &ClickEvent, window, cx| this.hide_tool_window(id, window, cx)),
+                    )),
             );
 
         let content = if is_project {
             self.project_view.clone().into_any_element()
         } else {
-            div()
-                .size_full()
+            let mut content = div().size_full();
+            if let Some(handle) = self.focus_handles.get(id) {
+                content = content.track_focus(handle);
+            }
+            content
                 .flex()
                 .items_center()
                 .justify_center()
@@ -199,16 +272,26 @@ impl Workbench {
         };
 
         div()
+            .id(group.clone())
+            .group(group)
             .size_full()
             .flex()
             .flex_col()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    if !this.is_active(id, window, cx) {
+                        this.activate(id, window, cx);
+                    }
+                }),
+            )
             .child(header)
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
     }
 
     /// The tool windows docked at `anchor`, stacked when one is split.
-    fn render_docked(&self, anchor: Anchor, cx: &Context<Self>) -> Option<Div> {
+    fn render_docked(&self, anchor: Anchor, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let visible = self.visible(anchor);
         if visible.is_empty() {
             return None;
@@ -222,7 +305,7 @@ impl Workbench {
         };
         let islands: Vec<AnyElement> = visible
             .into_iter()
-            .map(|tw| island(theme).flex_1().min_h_0().child(self.render_tool_window(tw, cx)).into_any_element())
+            .map(|tw| island(theme).flex_1().min_h_0().child(self.render_tool_window(tw, window, cx)).into_any_element())
             .collect();
         Some(column.children(islands))
     }
@@ -233,7 +316,7 @@ impl Workbench {
         let theme = cx.theme();
         let position = event.event.position;
         let viewport = window.viewport_size();
-        let stripe = tool_window::stripe::button_size(theme);
+        let stripe = tool_window::stripe::button_size(theme).width;
         let min = px(120.);
         match anchor {
             Anchor::Left => {
@@ -287,7 +370,14 @@ impl Workbench {
             .bg(status_bar::background(theme))
             .text_color(foreground)
             .children(crumbs.into_iter().enumerate().flat_map(|(index, crumb)| {
-                let item = div().px(px(2.)).child(crumb).into_any_element();
+                let item = div()
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(index == 0, |d| d.child(icon(nodes::MODULE)))
+                    .child(crumb)
+                    .into_any_element();
                 if index < last {
                     vec![item, icon(general::CHEVRON_RIGHT).into_any_element()]
                 } else {
@@ -342,6 +432,26 @@ fn divider(anchor: Anchor, gap: Pixels) -> impl IntoElement {
     }
 }
 
+/// The cell of a stripe button, with the stripe's padding around the button.
+fn stripe_cell(theme: &Theme, left: bool) -> Div {
+    let cell = tool_window::stripe::button_size(theme);
+    let padding = tool_window::stripe::icon_padding(theme, left);
+    div()
+        .w(cell.width)
+        .h(cell.height)
+        .flex_none()
+        .pt(padding.top)
+        .pl(padding.left)
+        .pb(padding.bottom)
+        .pr(padding.right)
+}
+
+fn stripe_button_size(theme: &Theme, left: bool) -> Pixels {
+    let cell = tool_window::stripe::button_size(theme);
+    let padding = tool_window::stripe::icon_padding(theme, left);
+    (cell.width - padding.left - padding.right).min(cell.height - padding.top - padding.bottom)
+}
+
 /// A rounded panel on the window background (`IslandsUICustomization.paintIslandAreaRaw`).
 fn island(theme: &Theme) -> Div {
     div()
@@ -363,9 +473,10 @@ impl Render for Workbench {
         let foreground = window_theme::foreground(theme);
 
         let toolbar = main_toolbar::render(&self.toolbar, window, cx);
-        let left = self.render_docked(Anchor::Left, cx);
-        let right = self.render_docked(Anchor::Right, cx);
-        let bottom = self.render_docked(Anchor::Bottom, cx);
+        let left = self.render_docked(Anchor::Left, window, cx);
+        let right = self.render_docked(Anchor::Right, window, cx);
+        let bottom = self.render_docked(Anchor::Bottom, window, cx);
+        let gradient = if theme.is_islands() { main_toolbar::project_gradient(&self.toolbar, theme) } else { None };
         let editor = island(cx.theme()).flex_1().min_w_0().h_full().child(self.editors.clone());
         let gap = islands::margin(cx.theme());
         let left_divider = left.is_some().then(|| divider(Anchor::Left, gap));
@@ -379,6 +490,7 @@ impl Render for Workbench {
             .flex_col()
             .bg(background)
             .on_drag_move(cx.listener(Self::drag_divider))
+            .children(gradient)
             .font_family(font_family)
             .text_size(font_size)
             .text_color(foreground)
@@ -388,7 +500,7 @@ impl Render for Workbench {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_stripe(Anchor::Left, cx))
+                    .child(self.render_stripe(Anchor::Left, window, cx))
                     .child(
                         div()
                             .flex()
@@ -409,7 +521,7 @@ impl Render for Workbench {
                             .children(bottom_divider)
                             .children(bottom),
                     )
-                    .child(self.render_stripe(Anchor::Right, cx)),
+                    .child(self.render_stripe(Anchor::Right, window, cx)),
             )
             .child(self.render_status_bar(cx))
     }

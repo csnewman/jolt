@@ -67,6 +67,7 @@ icons! {
         XML = "expui/fileTypes/xml.svg",
         YAML = "expui/fileTypes/yaml.svg",
         GITIGNORE = "expui/fileTypes/gitignore.svg",
+        IGNORED = "expui/fileTypes/ignored.svg",
         SHELL = "expui/fileTypes/shell.svg",
         HTML = "expui/fileTypes/html.svg",
         CSS = "expui/fileTypes/css.svg",

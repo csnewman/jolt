@@ -226,7 +226,7 @@ impl ProjectView {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .pl(px(4.) + indent)
+                    .pl(indent)
                     .rounded(px(4.))
                     .when(selected, |d| d.bg(selection))
                     .child(chevron)
@@ -263,6 +263,7 @@ impl Render for ProjectView {
                     }),
                 )
                 .track_scroll(&self.scroll_handle)
+                .pt(px(5.))
                 .size_full(),
             )
     }
@@ -315,8 +316,9 @@ pub fn file_icon(name: &str) -> &'static str {
     let lower = name.to_lowercase();
     let extension = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     match (lower.as_str(), extension) {
-        (".gitignore", _) => file_types::GITIGNORE,
-        (_, "toml") => file_types::TOML,
+        // Ignore files have the "ignored" file type; Cargo.lock is TOML.
+        (".gitignore" | ".ignore" | ".dockerignore", _) => file_types::IGNORED,
+        ("cargo.lock", _) | (_, "toml") => file_types::TOML,
         (_, "md") => file_types::MARKDOWN,
         (_, "json") => file_types::JSON,
         (_, "yml" | "yaml") => file_types::YAML,

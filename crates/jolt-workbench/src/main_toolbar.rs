@@ -1,30 +1,45 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/util/ui/src/com/intellij/util/ui/AvatarUtils.kt (project initials and avatar)
+// - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsGradientPainter.kt
+// - platform/platform-impl/src/com/intellij/ide/ProjectWindowCustomizerService.kt (gradient colors)
+
 //! The main toolbar across the top of the frame: on macOS it shares the window title bar with
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
 
 use gpui::{
-    App, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    linear_color_stop, linear_gradient, px,
+    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
-use jolt_ui::current_theme::main_toolbar;
+use jolt_ui::current_theme::{main_toolbar, window as window_theme};
 use jolt_ui::icons::{general, run};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
 
 /// Width kept free for the macOS traffic lights.
-const TRAFFIC_LIGHTS_WIDTH: f32 = 76.;
+const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 76. } else { 0. };
+
+/// `ide.project.icon.size`.
+const PROJECT_ICON_SIZE: f32 = 20.;
 
 pub struct MainToolbarModel {
     pub project_name: SharedString,
     pub branch: Option<SharedString>,
 }
 
+impl MainToolbarModel {
+    /// The project's color, 1 to 9 (`RecentProject.Color<n>`). IntelliJ hands each new project the
+    /// next color and remembers it; until Jolt stores project settings, the name picks the color.
+    pub fn color_index(&self) -> usize {
+        let hash = self.project_name.bytes().fold(0u32, |hash, b| hash.wrapping_mul(31).wrapping_add(b as u32));
+        (hash % 9) as usize + 1
+    }
+}
+
 pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let active = window.is_window_active();
-    let project_color = project_color_index(&model.project_name);
-    let gradient_start = theme
-        .color_opt(&format!("RecentProject.Color{project_color}.MainToolbarGradientStart"))
-        .unwrap_or(gpui::transparent_black());
+    let disabled = window_theme::disabled_foreground(theme);
 
     div()
         .id("main-toolbar")
@@ -32,21 +47,8 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
         .flex_none()
         .flex()
         .items_center()
-        .bg(main_toolbar::background(theme, active))
-        // The Islands theme washes the toolbar with the project color, fading out to the right.
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .h_full()
-                .w(px(theme.int("RecentProject.MainToolbarGradient.width", 600) as f32))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(gradient_start.opacity(0.55), 0.),
-                    linear_color_stop(gradient_start.opacity(0.), 1.),
-                )),
-        )
+        // With Islands the frame gradient shows through the toolbar.
+        .when(!theme.is_islands(), |d| d.bg(main_toolbar::background(theme, active)))
         .text_color(main_toolbar::foreground(theme))
         .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
             if event.click_count == 2 {
@@ -55,10 +57,10 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
                 window.start_window_move();
             }
         })
-        .when_mac(|d| d.child(div().w(px(TRAFFIC_LIGHTS_WIDTH)).flex_none()))
+        .child(div().w(px(TRAFFIC_LIGHTS_WIDTH)).flex_none())
         .child(
             dropdown("project-widget", theme)
-                .child(project_avatar(&model.project_name, project_color, theme))
+                .child(project_avatar(&model.project_name, model.color_index(), theme))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(model.project_name.clone()))
                 .child(icon(general::CHEVRON_DOWN)),
         )
@@ -74,8 +76,10 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
                 .child("Current File")
                 .child(icon(general::CHEVRON_DOWN)),
         )
-        .child(toolbar_button("run", run::RUN, theme))
-        .child(toolbar_button("debug", run::DEBUG, theme))
+        // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
+        // cannot run.
+        .child(toolbar_button("run", run::RUN, theme).disabled(true, disabled))
+        .child(toolbar_button("debug", run::DEBUG, theme).disabled(true, disabled))
         .child(toolbar_button("run-more", general::MORE_VERTICAL, theme))
         .child(div().w(px(8.)))
         .child(toolbar_button("search-everywhere", general::SEARCH_20, theme).icon_size(px(20.)))
@@ -83,16 +87,60 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
         .child(div().w(px(8.)))
 }
 
-trait WhenMac {
-    fn when_mac(self, f: impl FnOnce(Self) -> Self) -> Self
-    where
-        Self: Sized;
+/// Where the project widget's icon is centered, which is where the frame gradient peaks
+/// (`ProjectWidgetGradientLocationService`).
+pub fn project_icon_center(theme: &Theme) -> Pixels {
+    px(TRAFFIC_LIGHTS_WIDTH) + main_toolbar::dropdown::border_insets(theme).left + px(PROJECT_ICON_SIZE / 2.)
 }
 
-impl WhenMac for Stateful<Div> {
-    fn when_mac(self, f: impl FnOnce(Self) -> Self) -> Self {
-        if cfg!(target_os = "macos") { f(self) } else { self }
-    }
+/// The Islands frame gradient (`IslandsGradientPainter.doGradientPaint`): behind the toolbar and
+/// the stripes, the window color brightens toward the project color, which peaks below the
+/// project icon and fades out to the right over `RecentProject.MainToolbarGradient.width` and
+/// downward over its `height`.
+///
+/// IntelliJ renders this into an image per pixel (`renderFrameGradientImage`): each pixel is the
+/// horizontal two-segment ramp blended toward the window color by its height. Here the ramp is two
+/// horizontal gradients and the downward fade a vertical gradient over them, which is the same
+/// interpolation.
+pub fn project_gradient(model: &MainToolbarModel, theme: &Theme) -> Option<AnyElement> {
+    let center = theme.color_opt(&format!("RecentProject.Color{}.MainToolbarGradientStart", model.color_index()))?;
+    let main = window_theme::background(theme);
+    let blended = blend(main, center, 0.85 * center.a);
+    let center_x = project_icon_center(theme);
+    let length = px(theme.int("RecentProject.MainToolbarGradient.width", 700) as f32);
+    let height = px(theme.int("RecentProject.MainToolbarGradient.height", 200) as f32);
+
+    let layer = || div().absolute().top_0().h(height);
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(layer().left_0().w(center_x).bg(linear_gradient(
+                90.,
+                linear_color_stop(main, 0.),
+                linear_color_stop(blended, 1.),
+            )))
+            .child(layer().left(center_x).w(length).bg(linear_gradient(
+                90.,
+                linear_color_stop(blended, 0.),
+                linear_color_stop(main, 1.),
+            )))
+            .child(layer().left_0().w(center_x + length).bg(linear_gradient(
+                180.,
+                linear_color_stop(main.opacity(0.), 0.),
+                linear_color_stop(main, 1.),
+            )))
+            .into_any_element(),
+    )
+}
+
+/// `ColorUtil.blendColorsInRgb`: `from` moved `ratio` of the way to `to`, opaque.
+fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
+    let (a, b) = (from.to_rgb(), to.to_rgb());
+    let mix = |x: f32, y: f32| x + (y - x) * ratio;
+    Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
 }
 
 /// A toolbar combo-box widget: rounded hover background, `MainToolbar.Dropdown.borderInsets`
@@ -124,40 +172,70 @@ fn toolbar_button(id: &'static str, path: &'static str, theme: &Theme) -> Action
         .pressed_background(main_toolbar::icon_pressed_background(theme))
 }
 
-/// The project's colored square with its initials (`ProjectIcon` in the recent projects list).
+/// The project icon (`AvatarUtils.generateColoredAvatar`): a square with corners of 0.4 of its
+/// size, a diagonal gradient from the bottom left (the palette's end color) to the top right (its
+/// start color), and the initials in white demibold monospace at 13/20 of the size.
 fn project_avatar(name: &str, color: usize, theme: &Theme) -> impl IntoElement + use<> {
-    let start = theme.color_or(&format!("RecentProject.Color{color}.Avatar.Start"), 0xE08855);
-    let end = theme.color_or(&format!("RecentProject.Color{color}.Avatar.End"), 0xE9806F);
+    let start = theme.color_or(&format!("RecentProject.Color{color}.Avatar.Start"), 0xCE443C);
+    let end = theme.color_or(&format!("RecentProject.Color{color}.Avatar.End"), 0xE77E41);
+    let size = PROJECT_ICON_SIZE;
     div()
-        .size(px(20.))
+        .size(px(size))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
-        .bg(linear_gradient(135., linear_color_stop(start, 0.), linear_color_stop(end, 1.)))
+        .rounded(px(size * 0.4 / 2.))
+        .bg(linear_gradient(45., linear_color_stop(end, 0.), linear_color_stop(start, 1.)))
         .text_color(gpui::white())
-        .text_size(px(10.))
-        .font_weight(FontWeight::BOLD)
-        .child(project_initials(name))
+        .font_family(theme.editor_font_family.clone())
+        .text_size(px((13. * size / 20.).floor()))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(initials(name))
 }
 
-/// Up to two letters: the first letters of the first two words, or the first two letters of a
-/// single word.
-fn project_initials(name: &str) -> String {
-    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let initials: String = match words.as_slice() {
-        [] => String::new(),
-        [word] => word.chars().take(2).collect(),
-        [first, second, ..] => first.chars().take(1).chain(second.chars().take(1)).collect(),
-    };
-    initials.to_uppercase()
+/// Port of `AvatarUtils.initials`: two camel-case initials (`MyProject` is `MP`), else the first
+/// letters of the first and last words split on spaces, commas, dashes, underscores or dots
+/// (`intellij-community` is `IC`), else the single initial (`jolt` is `J`).
+fn initials(text: &str) -> String {
+    let filtered = text.trim();
+    let camel_case = from_camel_case(text);
+    if camel_case.chars().count() == 2 {
+        return camel_case;
+    }
+    let delimiters: [&[char]; 6] = [&[' '], &[','], &['-'], &['_'], &['.'], &['`', '\'', '"']];
+    let words = delimiters.iter().find_map(|delimiters| split_at_least_two_non_empty(filtered, delimiters));
+    match words {
+        Some(words) => {
+            let first = words.first().and_then(|w| w.chars().next());
+            let last = words.last().and_then(|w| w.chars().next());
+            first.into_iter().chain(last).collect::<String>().to_uppercase()
+        }
+        None => camel_case,
+    }
 }
 
-/// Which of the nine project colors (`RecentProject.Color1` to `Color9`) a project gets.
-fn project_color_index(name: &str) -> usize {
-    let hash = name.bytes().fold(0u32, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as u32));
-    (hash % 9) as usize + 1
+fn split_at_least_two_non_empty(text: &str, delimiters: &[char]) -> Option<Vec<String>> {
+    let words: Vec<String> = text
+        .split(delimiters)
+        .map(|word| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .collect();
+    (words.len() >= 2).then_some(words)
+}
+
+/// `generateFromCamelCase`: from the first letter, the run of letters and digits, keeping the
+/// first character and the upper-case ones, at most two.
+fn from_camel_case(text: &str) -> String {
+    text.chars()
+        .skip_while(|c| !c.is_alphabetic())
+        .take_while(|c| c.is_alphanumeric())
+        .enumerate()
+        .filter(|(index, c)| *index == 0 || c.is_uppercase())
+        .map(|(_, c)| c)
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
 }
 
 #[cfg(test)]
@@ -165,9 +243,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initials() {
-        assert_eq!(project_initials("jolt"), "JO");
-        assert_eq!(project_initials("intellij-community"), "IC");
-        assert_eq!(project_initials(""), "");
+    fn initials_follow_avatar_utils() {
+        assert_eq!(initials("jolt"), "J");
+        assert_eq!(initials("MyProject"), "MP");
+        assert_eq!(initials("intellij-community"), "IC");
+        assert_eq!(initials("John-Smith-Harris"), "JH");
+        assert_eq!(initials("My-Project"), "MP");
     }
 }

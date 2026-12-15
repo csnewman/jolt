@@ -58,6 +58,7 @@ platform/icons/src/expui/fileTypes/markdown.svg
 platform/icons/src/expui/fileTypes/xml.svg
 platform/icons/src/expui/fileTypes/yaml.svg
 platform/icons/src/expui/fileTypes/gitignore.svg
+platform/icons/src/expui/fileTypes/ignored.svg
 platform/icons/src/expui/fileTypes/shell.svg
 platform/icons/src/expui/fileTypes/html.svg
 platform/icons/src/expui/fileTypes/css.svg

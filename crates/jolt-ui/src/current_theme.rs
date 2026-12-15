@@ -36,6 +36,10 @@ pub mod window {
         t.color_chain(&["Label.infoForeground", "Component.infoForeground"], 0x6F737A)
     }
 
+    pub fn disabled_foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["Label.disabledForeground", "*.disabledForeground"], 0x5A5D63)
+    }
+
     pub fn separator(t: &Theme) -> Hsla {
         t.color_or("Separator.separatorColor", 0x393B40)
     }
@@ -172,20 +176,23 @@ pub mod tool_window {
             t.color_or("ToolWindow.Stripe.separatorColor", 0x393B40)
         }
 
-        /// `StripeToolbar.Button.size`: the cell each stripe button takes.
-        pub fn button_size(t: &Theme) -> Pixels {
-            t.size("StripeToolbar.Button.size", Size::new(40, 40)).width
+        /// `StripeToolbar.Button.size`: the cell each stripe button takes (37x40 in Islands).
+        pub fn button_size(t: &Theme) -> gpui::Size<Pixels> {
+            t.size("StripeToolbar.Button.size", Size::new(40, 40))
         }
 
         pub fn icon_size(t: &Theme) -> Pixels {
             t.px("StripeToolbar.Button.iconSize", 20)
         }
 
-        /// Space between the cell edge and the button's background.
-        pub fn icon_padding(t: &Theme) -> Pixels {
-            px(t.defaults()
-                .insets("StripeToolbar.Button.leftStripeIcon.padding")
-                .map_or(5, |insets| insets.top) as f32)
+        /// Space between the cell edge and the button's background, for the left or right stripe.
+        pub fn icon_padding(t: &Theme, left: bool) -> Edges<Pixels> {
+            let key = if left {
+                "StripeToolbar.Button.leftStripeIcon.padding"
+            } else {
+                "StripeToolbar.Button.rightStripeIcon.padding"
+            };
+            t.insets(key, Insets::all(5))
         }
 
         pub fn button_radius(t: &Theme) -> Pixels {
@@ -202,6 +209,15 @@ pub mod tool_window {
 
         pub fn button_selected_foreground(t: &Theme) -> Hsla {
             t.color_or("ToolWindow.Button.selectedForeground", 0xFFFFFF)
+        }
+
+        /// A visible tool window without focus shows its button pushed (`SquareStripeButtonLook`).
+        pub fn button_pushed_background(t: &Theme) -> Hsla {
+            super::super::action_button::pressed_background(t)
+        }
+
+        pub fn button_pushed_border(t: &Theme) -> Hsla {
+            t.color_or("ActionButton.pressedBorderColor", 0x5C6164)
         }
     }
 }

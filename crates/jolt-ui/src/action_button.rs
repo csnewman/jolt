@@ -5,7 +5,7 @@
 //! directly instead of an `AnAction`.
 
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -24,6 +24,8 @@ pub struct ActionButton {
     hover_background: Option<Hsla>,
     pressed_background: Option<Hsla>,
     selected: Option<(Hsla, Hsla)>,
+    pushed: Option<(Hsla, Hsla)>,
+    disabled: Option<Hsla>,
     on_click: Option<ClickHandler>,
 }
 
@@ -38,6 +40,8 @@ impl ActionButton {
             hover_background: None,
             pressed_background: None,
             selected: None,
+            pushed: None,
+            disabled: None,
             on_click: None,
         }
     }
@@ -74,6 +78,18 @@ impl ActionButton {
         self
     }
 
+    /// Shows the button pushed (a `PUSHED` look): a `background` fill and a `border` line.
+    pub fn pushed(mut self, pushed: bool, background: Hsla, border: Hsla) -> Self {
+        self.pushed = pushed.then_some((background, border));
+        self
+    }
+
+    /// Shows the button disabled, its icon painted in `color`, and ignores clicks.
+    pub fn disabled(mut self, disabled: bool, color: Hsla) -> Self {
+        self.disabled = disabled.then_some(color);
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
         self
@@ -97,15 +113,22 @@ impl RenderOnce for ActionButton {
             .justify_center()
             .size(size)
             .rounded(radius);
-        match self.selected {
-            Some((background, foreground)) => {
+        if let Some(color) = self.disabled {
+            return button.child(icon.tint(color));
+        }
+        match (self.selected, self.pushed) {
+            (Some((background, foreground)), _) => {
                 button = button.bg(background);
                 icon = icon.tint(foreground);
             }
-            None => {
+            (None, Some((background, border))) => {
+                button = button.bg(background).border_1().border_color(border);
+            }
+            (None, None) => {
                 button = button.hover(move |style| style.bg(hover)).active(move |style| style.bg(pressed));
             }
         }
+        button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if let Some(handler) = self.on_click {
             button = button.on_click(handler);
         }
