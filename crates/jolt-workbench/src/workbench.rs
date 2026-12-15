@@ -72,6 +72,12 @@ impl Workbench {
         }
     }
 
+    /// Opens `path` in the editor area.
+    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.editors.update(cx, |editors, cx| editors.open(path, window, cx));
+        cx.notify();
+    }
+
     /// Shows a tool window and hides the one sharing its place, or hides it if it is showing.
     fn toggle_tool_window(&mut self, id: &'static str, cx: &mut Context<Self>) {
         let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return };

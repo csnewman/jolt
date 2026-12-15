@@ -1,4 +1,5 @@
-//! Jolt: opens the project given on the command line, or the current directory.
+//! Jolt: `jolt [project] [file...]` opens the project (the current directory by default) and the
+//! given files in it, like IntelliJ's command-line launcher.
 
 mod menus;
 
@@ -10,11 +11,10 @@ use gpui_platform::application;
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let root = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().expect("no current directory"));
+    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
+    let root = args.next().unwrap_or_else(|| std::env::current_dir().expect("no current directory"));
     let root = root.canonicalize().unwrap_or(root);
+    let files: Vec<PathBuf> = args.map(|file| if file.is_absolute() { file } else { root.join(file) }).collect();
 
     application().run(move |cx: &mut App| {
         let theme = std::env::var("JOLT_THEME").unwrap_or_else(|_| jolt_theme::default_theme_id(true).to_owned());
@@ -32,7 +32,17 @@ fn main() {
         })
         .detach();
 
-        jolt_workbench::open_project(root.clone(), cx).detach_and_log_err(cx);
+        let window = jolt_workbench::open_project(root.clone(), cx);
+        let files = files.clone();
+        cx.spawn(async move |cx| {
+            let window = window.await?;
+            window.update(cx, |workbench, window, cx| {
+                for file in files {
+                    workbench.open_file(file, window, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }
