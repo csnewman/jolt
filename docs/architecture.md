@@ -45,10 +45,11 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 
 | Crate | Purpose | Ported from |
 |---|---|---|
-| `jolt-theme` | Reads `*.theme.json`, merges the parent chain, resolves named colors and `*` rules into `UiDefaults` | `ide/ui/UITheme.kt`, `UIThemeBean.kt`, `ColorMap.kt`, `uiThemeParser.kt`; `JBColor` |
+| `jolt-theme` | Reads `*.theme.json`, merges the parent chain, resolves named colors and `*` rules into `UiDefaults`; reads editor color schemes (`*.xml`) with their parent schemes | `ide/ui/UITheme.kt`, `UIThemeBean.kt`, `ColorMap.kt`, `uiThemeParser.kt`; `JBColor`; `ColorsSchemeSerDe.java`, `TextAttributesReader.java` |
 | `jolt-icons` | Embedded SVG icons with `_dark` variants and theme color patching | `platform/icons`, the icon `ColorPalette` patcher |
 | `jolt-actions` | Actions and groups read from IntelliJ's bundled action descriptors, their texts from its message bundles and shortcuts from its keymaps; menus built from groups | `ActionPluginRegistrar.kt`, `DefaultActionGroup.java`, `MacOSDefaultKeymap.kt` |
 | `jolt-ui` | gpui building blocks: the active theme, `JBUI.CurrentTheme` metrics, icons, action buttons, separators; later popups, lists, trees, scrollbars, text fields | `platform/util/ui`, `platform/platform-api` UI components, Jewel |
+| `jolt-editor` | The text editor: rope-backed documents with IntelliJ's file size limits, line metrics, the New UI gutter, and painting of only the visible lines (text, line numbers, caret row, right margin, caret) | `editor/impl/view/EditorView.java`, `EditorPainter.java`, `EditorCaretPainter.java`, `EditorGutterLayout.java`, `EditorGutterComponentImpl.java` |
 | `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 
@@ -56,11 +57,11 @@ Planned crates, added when their milestone starts:
 
 - Running actions: `AnAction` implementations, `Presentation` updates and the data context, so menu
   items, toolbars and context menus do something.
-- `jolt-editor`: the editor component, with editor color schemes. It must stay fast on giant files:
-  a rope-backed document with a line index (no per-line strings for the whole file), layout and text
-  shaping only for visible lines, and IntelliJ's thresholds: above `idea.max.intellisense.filesize`
-  (2.5 MB) language features turn off and the file is not sent to language servers; above
-  `idea.max.content.load.filesize` (20 MB) the file opens read-only in a paged, memory-mapped viewer.
+- Large files: above `idea.max.content.load.filesize` (20 MB) a file is not loaded as a document but
+  opens read-only in a paged, memory-mapped viewer; above `idea.max.intellisense.filesize` (2.5 MB)
+  language features stay off and the file is not sent to language servers (`jolt-editor` already
+  marks such documents). The editor keeps to a rope with no per-line strings for the whole file,
+  and lays out and shapes only visible lines (very long lines only where visible).
 - `jolt-lsp`: language intelligence through the Language Server Protocol. Jolt does not port IntelliJ's
   language support (its PSI, indexes and language plugins); language servers provide highlighting
   (semantic tokens), completion, diagnostics, navigation, folding, code actions and refactorings.
