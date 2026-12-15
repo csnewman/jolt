@@ -1,0 +1,97 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/SimpleColoredComponent.java (getTextBaseLine)
+// - platform/util/ui/src/com/intellij/util/ui/UIUtil.java (getStringY)
+
+//! Where Swing puts text. IntelliJ lays text out with Java's integer font metrics and places
+//! baselines with a few fixed formulas; these reproduce them so gpui text lands on the same pixels.
+
+use gpui::{App, FontWeight, Pixels, SharedString, px};
+
+/// A font's metrics in whole pixels, rounded as Java's font metrics round them: a value is rounded
+/// up once its fraction reaches 0.05 (`(int) (value + 0.95)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub ascent: i32,
+    pub descent: i32,
+    pub leading: i32,
+    /// `FontMetrics.getHeight()`: ascent + descent + leading.
+    pub height: i32,
+    exact_ascent: f32,
+    exact_descent: f32,
+}
+
+impl FontMetrics {
+    pub fn new(family: &SharedString, size: Pixels, weight: FontWeight, cx: &App) -> Self {
+        let font = gpui::Font { weight, ..gpui::font(family.clone()) };
+        let text_system = cx.text_system();
+        let id = text_system.resolve_font(&font);
+        let ascent = f32::from(text_system.ascent(id, size)).abs();
+        let descent = f32::from(text_system.descent(id, size)).abs();
+        // gpui does not expose the line gap; the bundled fonts (Inter, JetBrains Mono) have none.
+        Self::from_exact(ascent, descent, 0.)
+    }
+
+    fn from_exact(ascent: f32, descent: f32, leading: f32) -> Self {
+        let round = |value: f32| (value + 0.95) as i32;
+        let rounded_ascent = round(ascent);
+        let rounded_descent = round(descent);
+        let leading_int = round(descent + leading) - rounded_descent;
+        Self {
+            ascent: rounded_ascent,
+            descent: rounded_descent,
+            leading: leading_int,
+            height: rounded_ascent + rounded_descent + leading_int,
+            exact_ascent: ascent,
+            exact_descent: descent,
+        }
+    }
+
+    /// `SimpleColoredComponent.getTextBaseLine` on the JetBrains Runtime: the baseline of text in a
+    /// component `height` tall (trees, lists, tabs, breadcrumbs).
+    pub fn colored_component_baseline(&self, height: i32) -> i32 {
+        (height - self.height + 1).div_euclid(2) + self.ascent + self.leading
+    }
+
+    /// `UIUtil.getStringY`, plus the leading `TextPanel` adds on the JetBrains Runtime: the
+    /// baseline of text centered by its logical bounds in a component `height` tall.
+    pub fn string_y(&self, height: i32) -> i32 {
+        let center = (height / 2) as f32;
+        let bounds_height = self.exact_ascent + self.exact_descent;
+        (center - bounds_height / 2. + self.exact_ascent) as i32 + self.leading
+    }
+
+    /// The line height to give gpui text placed with [`Self::top_for_baseline`].
+    pub fn line_height(&self) -> Pixels {
+        px(self.exact_ascent + self.exact_descent)
+    }
+
+    /// The top of a gpui text line of [`Self::line_height`] whose baseline is at `baseline`.
+    /// gpui puts the baseline at `top + (line_height - ascent - descent) / 2 + ascent`.
+    pub fn top_for_baseline(&self, baseline: i32) -> Pixels {
+        px(baseline as f32 - self.exact_ascent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_like_java() {
+        // Inter at 13: ascent 12.59, descent 3.14.
+        let metrics = FontMetrics::from_exact(12.59, 3.14, 0.);
+        assert_eq!((metrics.ascent, metrics.descent, metrics.height), (13, 4, 17));
+        let metrics = FontMetrics::from_exact(12.04, 3.04, 0.);
+        assert_eq!((metrics.ascent, metrics.descent), (12, 3));
+    }
+
+    #[test]
+    fn baselines() {
+        let metrics = FontMetrics::from_exact(12.59, 3.14, 0.);
+        // (24 - 17 + 1) / 2 + 13
+        assert_eq!(metrics.colored_component_baseline(24), 17);
+        // 29 / 2 = 14; 14 - 7.865 + 12.59 = 18.7
+        assert_eq!(metrics.string_y(29), 18);
+    }
+}

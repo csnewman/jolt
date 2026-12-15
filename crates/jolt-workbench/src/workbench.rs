@@ -24,12 +24,14 @@ use gpui::{
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use jolt_ui::current_theme::{islands, status_bar, tool_window, window as window_theme};
+use jolt_ui::current_theme::{islands, status_bar as status_bar_theme, tool_window, window as window_theme};
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, separator, toolbar_separator};
 
 use crate::editor_area::EditorArea;
 use crate::island::island;
+use crate::project_view::file_icon;
+use crate::status_bar::{self, Crumb};
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::project_view::{OpenFile, ProjectView};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
@@ -342,8 +344,8 @@ impl Workbench {
                 self.right_width = (viewport.width - stripe - position.x).min(max).max(min);
             }
             Anchor::Bottom => {
-                let bottom = viewport.height - status_bar::height(theme);
-                let max = viewport.height - status_bar::height(theme) - px(200.);
+                let bottom = viewport.height - status_bar_theme::height(theme);
+                let max = viewport.height - status_bar_theme::height(theme) - px(200.);
                 self.bottom_height = (bottom - position.y).min(max).max(min);
             }
         }
@@ -351,64 +353,22 @@ impl Workbench {
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let foreground = status_bar::breadcrumbs_foreground(theme);
-        let mut crumbs: Vec<SharedString> = vec![self.toolbar.project_name.clone()];
+        let mut crumbs = vec![Crumb { icon: nodes::MODULE_8X8, text: self.toolbar.project_name.clone() }];
         let active_path = self.editors.read(cx).active_path().map(|path| path.to_path_buf());
         if let Some(path) = &active_path {
-            crumbs.extend(path.iter().map(|part| SharedString::from(part.to_string_lossy().into_owned())));
+            let parts: Vec<String> = path.iter().map(|part| part.to_string_lossy().into_owned()).collect();
+            for (index, part) in parts.iter().enumerate() {
+                let icon = if index + 1 == parts.len() { file_icon(part) } else { nodes::FOLDER };
+                crumbs.push(Crumb { icon, text: part.clone().into() });
+            }
         }
-        let last = crumbs.len() - 1;
-
-        let widget = |id: &'static str, text: &'static str| {
-            let hover = status_bar::widget_hover_background(theme);
-            let hover_fg = status_bar::widget_hover_foreground(theme);
-            div()
-                .id(id)
-                .h(px(22.))
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .rounded(px(4.))
-                .text_color(status_bar::widget_foreground(theme))
-                .hover(move |s| s.bg(hover).text_color(hover_fg))
-                .child(text)
+        // The editor widgets: caret position, line separator, encoding, indent.
+        let widgets = if active_path.is_some() {
+            ["1:1", "LF", "UTF-8", "4 spaces"].into_iter().map(SharedString::from).collect()
+        } else {
+            Vec::new()
         };
-
-        div()
-            .h(status_bar::height(theme))
-            .flex_none()
-            .flex()
-            .items_center()
-            .pl(px(12.))
-            .pr(px(10.))
-            // The widgets sit 2px above the bar's center.
-            .pb(px(4.))
-            .bg(status_bar::background(theme))
-            .text_color(foreground)
-            .children(crumbs.into_iter().enumerate().flat_map(|(index, crumb)| {
-                let item = div()
-                    .px(px(2.))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .when(index == 0, |d| d.child(icon(nodes::MODULE_8X8).size(px(8.))))
-                    .child(crumb)
-                    .into_any_element();
-                if index < last {
-                    vec![item, icon(general::CHEVRON_RIGHT).into_any_element()]
-                } else {
-                    vec![item]
-                }
-            }))
-            .child(div().flex_1())
-            .when(active_path.is_some(), |d| {
-                d.gap(px(2.))
-                    .child(widget("caret", "1:1"))
-                    .child(widget("line-separator", "LF"))
-                    .child(widget("encoding", "UTF-8"))
-                    .child(widget("indent", "4 spaces"))
-            })
+        status_bar::render(crumbs, widgets, cx)
     }
 }
 

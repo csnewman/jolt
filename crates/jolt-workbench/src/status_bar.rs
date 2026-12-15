@@ -1,0 +1,156 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/IdeStatusBarImpl.kt (size and borders)
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/TextPanel.kt (text widgets)
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/WidgetEffectRenderer.kt (hover)
+// - platform/navbar/frontend/src/ui/NavBarItemComponent.kt and ui.kt (breadcrumbs)
+// - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.StatusBar)
+
+//! The status bar: breadcrumbs of the open file on the left, text widgets on the right.
+
+use gpui::{
+    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, div, prelude::FluentBuilder as _, px,
+};
+use jolt_ui::current_theme::status_bar;
+use jolt_ui::icons::{general, nodes};
+use jolt_ui::{ActiveTheme, FontMetrics, Insets, Theme, icon};
+
+/// One breadcrumb: its icon and text.
+pub struct Crumb {
+    pub icon: &'static str,
+    pub text: SharedString,
+}
+
+/// `minIconHeight`: 18 + 1 + 1.
+const MIN_ICON_HEIGHT: i32 = 20;
+/// `JBUI.Borders.empty(0, 10)` around the status bar's content.
+const HORIZONTAL_PADDING: f32 = 10.;
+/// `NavBarItemComponent.iconTextGap`.
+const NAV_ICON_TEXT_GAP: f32 = 4.;
+/// `JBUI.CurrentTheme.StatusBar.Widget.border()` in the New UI.
+const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
+/// The corner arc of a hovered widget (`WidgetEffectRenderer.paintHover`).
+const HOVER_ARC: f32 = 4.;
+
+pub fn render(crumbs: Vec<Crumb>, widgets: Vec<SharedString>, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let font_size = theme.ui_font_size + px(theme.int("StatusBar.fontSizeOffset", 0) as f32);
+    let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
+
+    // `IdeStatusBarImpl.getPreferredSize`: the top border, then the larger of the icon height and
+    // `TextPanel.computeTextHeight()` with the widget insets.
+    let top_border = theme.int("StatusBar.topBorderWidth", 1);
+    let content_height = MIN_ICON_HEIGHT.max(metrics.height + WIDGET_INSETS.top + WIDGET_INSETS.bottom);
+
+    div()
+        .h(px((top_border + content_height) as f32))
+        .flex_none()
+        .flex()
+        .bg(status_bar::background(theme))
+        .when(top_border > 0, |d| d.border_t(px(top_border as f32)).border_color(status_bar::border_color(theme)))
+        .pl(px(HORIZONTAL_PADDING))
+        .pr(px(HORIZONTAL_PADDING))
+        .text_size(font_size)
+        .child(breadcrumbs(crumbs, &metrics, theme))
+        .child(div().flex_1())
+        // `rightPanel.border = JBUI.Borders.emptyLeft(1)`.
+        .child(
+            div()
+                .flex()
+                .pl(px(1.))
+                .children(widgets.into_iter().enumerate().map(|(index, text)| widget(index, text, content_height, &metrics, theme))),
+        )
+}
+
+/// The breadcrumbs (`NewNavBarPanel`): a `FlowLayout(LEFT, 0, 0)` row inside
+/// `StatusBar.Breadcrumbs.navBarInsets`, so items sit at the top inset at their preferred height
+/// rather than centered in the bar.
+///
+/// Each item (`NavBarItemComponent`, New UI) is a chevron unless it is the first, then
+/// `StatusBar.Breadcrumbs.chevronInset`, the icon, `iconTextGap` and the text, inside the item's
+/// `ipad` (`StatusBar.Breadcrumbs.itemBackgroundInsets`). Its preferred height
+/// (`SimpleColoredComponent.computePreferredHeight`) is the `ipad` plus the larger of the icon and
+/// the font height; icons and chevrons are centered on that height and the text baseline follows
+/// `getTextBaseLine` within the item less its `ipad`.
+fn breadcrumbs(crumbs: Vec<Crumb>, metrics: &FontMetrics, theme: &Theme) -> Div {
+    let nav_insets = theme.defaults().insets("StatusBar.Breadcrumbs.navBarInsets").unwrap_or(Insets::new(3, 0, 4, 4));
+    let ipad = theme.defaults().insets("StatusBar.Breadcrumbs.itemBackgroundInsets").unwrap_or(Insets::new(2, 4, 2, 4));
+    let chevron_inset = theme.int("StatusBar.Breadcrumbs.chevronInset", 0);
+    const ICON: i32 = 16;
+    let item_height = ipad.top + ipad.bottom + ICON.max(metrics.height);
+    let baseline = ipad.top + metrics.colored_component_baseline(item_height - ipad.top - ipad.bottom);
+
+    div()
+        .flex()
+        .flex_none()
+        .items_start()
+        .pt(px(nav_insets.top as f32))
+        .pl(px(nav_insets.left as f32))
+        .pr(px(nav_insets.right as f32))
+        .text_color(status_bar::breadcrumbs_foreground(theme))
+        .children(crumbs.into_iter().enumerate().map(|(index, crumb)| {
+            let is_module = crumb.icon == nodes::MODULE_8X8;
+            let icon_size = if is_module { 8 } else { ICON };
+            // The 8x8 module icon is drawn one pixel below center.
+            let icon_top = (item_height - icon_size) / 2 + if is_module { 1 } else { 0 };
+            div()
+                .h(px(item_height as f32))
+                .flex()
+                .flex_none()
+                .items_start()
+                .when(index > 0, |d| {
+                    d.child(div().mt(px(((item_height - ICON) / 2) as f32)).child(icon(general::CHEVRON_RIGHT)))
+                        .child(div().w(px(chevron_inset as f32)))
+                })
+                .child(div().w(px(ipad.left as f32)))
+                .child(div().mt(px(icon_top as f32)).child(icon(crumb.icon).size(px(icon_size as f32))))
+                .child(div().w(px(NAV_ICON_TEXT_GAP)))
+                .child(text_at_baseline(crumb.text, baseline, metrics))
+                .child(div().w(px(ipad.right as f32)))
+        }))
+}
+
+/// A text widget (`TextPanel`): the widget insets left and right, the text centered on its logical
+/// bounds over the full status bar height, and a rounded hover background inset by
+/// `StatusBar.Widget.hoverInsets`.
+fn widget(index: usize, text: SharedString, height: i32, metrics: &FontMetrics, theme: &Theme) -> impl IntoElement {
+    let hover_insets = theme.defaults().insets("StatusBar.Widget.hoverInsets").unwrap_or(Insets::new(3, 4, 1, 4));
+    let hover_background = status_bar::widget_hover_background(theme);
+    let hover_foreground = status_bar::widget_hover_foreground(theme);
+    let group = SharedString::from(format!("status-widget-{index}"));
+    div()
+        .id(("status-widget", index))
+        .group(group.clone())
+        .relative()
+        .h(px(height as f32))
+        .flex()
+        .flex_none()
+        .pl(px(WIDGET_INSETS.left as f32))
+        .pr(px(WIDGET_INSETS.right as f32))
+        .text_color(status_bar::widget_foreground(theme))
+        .hover(move |s| s.text_color(hover_foreground))
+        .child(
+            div()
+                .absolute()
+                .top(px(hover_insets.top as f32))
+                .bottom(px(hover_insets.bottom as f32))
+                .left(px(hover_insets.left as f32))
+                .right(px(hover_insets.right as f32))
+                .rounded(px(HOVER_ARC / 2.))
+                .invisible()
+                .group_hover(group, move |s| s.visible().bg(hover_background)),
+        )
+        .child(text_at_baseline(text, metrics.string_y(height), metrics))
+}
+
+/// Single-line text placed so its baseline is `baseline` pixels below the top of its row.
+fn text_at_baseline(text: SharedString, baseline: i32, metrics: &FontMetrics) -> impl IntoElement {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .mt(metrics.top_for_baseline(baseline))
+        .line_height(metrics.line_height())
+        .child(text)
+}
+

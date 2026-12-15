@@ -7,12 +7,14 @@ mod action_button;
 pub mod current_theme;
 pub mod fonts;
 mod icon;
+pub mod text_metrics;
 mod theme;
 
 pub use action_button::ActionButton;
 pub use icon::{Icon, icon};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
+pub use text_metrics::FontMetrics;
 pub use theme::{ActiveTheme, Theme, edges, hsla};
 
 use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};

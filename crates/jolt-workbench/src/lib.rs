@@ -4,6 +4,7 @@ mod editor_area;
 mod island;
 mod main_toolbar;
 mod project_view;
+mod status_bar;
 mod tool_window;
 mod workbench;
 
