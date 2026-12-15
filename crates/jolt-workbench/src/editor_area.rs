@@ -226,7 +226,6 @@ impl Render for EditorArea {
         let focused = self.focus_handle.contains_focused(window, cx);
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
-        let background = editor_tabs::background(theme);
         let tabs_height = editor_tabs::height(theme);
         let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.render_tab(index, focused, cx)).collect();
 
@@ -241,7 +240,6 @@ impl Render for EditorArea {
             .size_full()
             .flex()
             .flex_col()
-            .bg(background)
             .when(!tabs.is_empty(), |d| {
                 d.child(
                     div()
