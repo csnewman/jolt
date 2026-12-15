@@ -87,6 +87,11 @@ pub mod main_toolbar {
         t.color_chain(&["MainToolbar.foreground", "Label.foreground"], 0xDFE1E5)
     }
 
+    /// `JBUI.CurrentTheme.MainToolbar.borderColor` (transparent with Islands).
+    pub fn border_color(t: &Theme) -> Hsla {
+        t.color_chain(&["MainToolbar.borderColor", "Borders.color"], 0x393B40)
+    }
+
     /// The toolbar height: the height of a title pane button (`TitlePane.Button.preferredSize`).
     pub fn height(t: &Theme) -> Pixels {
         t.size("TitlePane.Button.preferredSize", Size::new(40, 40)).height
@@ -274,6 +279,14 @@ pub mod editor_tabs {
 
     /// `IslandsTabPainter.firstTabOffset`: before the first tab.
     pub const FIRST_TAB_OFFSET: Pixels = px(3.);
+
+    /// `IslandsTabTheme.borderColor`: the line under the tab row.
+    pub fn under_tabs_border_color(t: &Theme) -> Hsla {
+        t.color_chain(
+            &["EditorTabs.underTabsBorderColor", "EditorTabs.borderColor", "DefaultTabs.borderColor", "Borders.color"],
+            0x393B40,
+        )
+    }
 
     /// `JBTabsImpl.getActionsInsets` for horizontal tabs in the New UI: around the tab row actions.
     pub fn actions_insets(_t: &Theme) -> Edges<Pixels> {

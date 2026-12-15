@@ -183,7 +183,8 @@ impl EditorArea {
     }
 
     /// The tab row: the labels from `FIRST_TAB_OFFSET`, overlapping by the border thickness
-    /// (`JBTabsImpl.tabHGap`), and the entry point button (⋮) at the right end.
+    /// (`JBTabsImpl.tabHGap`), the entry point button (⋮) at the right end, and the border lines
+    /// of `JBEditorTabsBorder`.
     fn render_tab_row(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let active = window.is_window_active() && self.focus_handle.contains_focused(window, cx);
@@ -208,6 +209,29 @@ impl EditorArea {
                     .gap(-editor_tabs::TOP_BORDER)
                     .overflow_x_scroll()
                     .children(tabs),
+            )
+            // `JBEditorTabsBorder.paintBorder`: a line along the top in the main toolbar border
+            // color, and one under the last row of labels, at the row height plus the first label's
+            // y less the thickness. IntelliJ leaves the bottom one out when the editor's top
+            // component has a border of its own (`EditorTabbedContainer.shouldPaintBottomBorder`),
+            // which no Jolt editor has yet.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(editor_tabs::TOP_BORDER)
+                    .bg(jolt_ui::current_theme::main_toolbar::border_color(theme)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(row_height)
+                    .left_0()
+                    .right_0()
+                    .h(editor_tabs::TOP_BORDER)
+                    .bg(editor_tabs::under_tabs_border_color(theme)),
             )
             // `getEntryPointRect` then `centerEntryPointToolbarPosition`, which moves it 2px right.
             .child(
