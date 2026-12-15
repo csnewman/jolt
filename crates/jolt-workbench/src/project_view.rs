@@ -10,11 +10,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, actions, div, px, uniform_list,
+    UniformListScrollHandle, Window, actions, canvas, div, px, uniform_list,
 };
 use jolt_ui::FontMetrics;
+use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use jolt_ui::current_theme::{tree, window};
 use jolt_ui::icons::{file_types, general, nodes};
 use jolt_ui::{ActiveTheme, icon};
@@ -51,6 +52,7 @@ pub struct ProjectView {
     selected: Option<usize>,
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
+    scrollbar: Entity<Scrollbar>,
 }
 
 impl EventEmitter<OpenFile> for ProjectView {}
@@ -63,6 +65,19 @@ impl Focusable for ProjectView {
 
 impl ProjectView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let scroll_handle = UniformListScrollHandle::new();
+        let scrollbar = {
+            let handle = scroll_handle.clone();
+            let this = cx.weak_entity();
+            cx.new(move |_| {
+                Scrollbar::new(Axis::Vertical, false, move |offset, _, cx| {
+                    let base = handle.0.borrow().base_handle.clone();
+                    let current = base.offset();
+                    base.set_offset(gpui::point(current.x, -offset));
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+            })
+        };
         let mut view = Self {
             root_location: display_location(&root).into(),
             expanded: HashSet::from([root.clone()]),
@@ -70,7 +85,8 @@ impl ProjectView {
             rows: Vec::new(),
             selected: Some(0),
             focus_handle: cx.focus_handle(),
-            scroll_handle: UniformListScrollHandle::new(),
+            scroll_handle,
+            scrollbar,
         };
         view.rebuild_rows();
         view
@@ -258,8 +274,14 @@ impl Render for ProjectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.contains_focused(window, cx);
         let foreground = tree::foreground(cx.theme());
+        // The tree's scroll pane: the range the list laid out, for the overlay scroll bar.
+        let range = self.scrollbar.read(cx).range();
+        let handle = self.scroll_handle.clone();
+        let scrollbar = self.scrollbar.clone();
         div()
             .id("project-view")
+            .relative()
+            .on_mouse_move(move |_, _, cx| scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_next))
@@ -282,6 +304,23 @@ impl Render for ProjectView {
                 .pb(tree::insets(cx.theme()).bottom)
                 .size_full(),
             )
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, _, _| {
+                        let base = handle.0.borrow().base_handle.clone();
+                        let viewport = bounds.size.height;
+                        range.set(ScrollRange {
+                            content: viewport + base.max_offset().y,
+                            viewport,
+                            offset: -base.offset().y,
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false))
     }
 }
 

@@ -1,0 +1,637 @@
+// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/components/DefaultScrollBarUI.kt
+// - platform/platform-api/src/com/intellij/ui/components/MacScrollBarUI.kt
+// - platform/platform-api/src/com/intellij/ui/components/ScrollBarPainter.java
+// - platform/platform-api/src/com/intellij/ui/components/ScrollBarAnimationBehavior.kt
+// - platform/platform-api/src/com/intellij/ui/components/TwoWayAnimator.kt
+// - platform/util/ui/src/com/intellij/ui/MixedColorProducer.java
+
+//! Scroll bars in the macOS overlay style (`MacScrollBarUI` on a non-opaque `JBScrollBar`): an
+//! 11px thumb that appears when the content scrolls and fades out 700ms later, widening to 14px
+//! with a faint track while the pointer is over it. The owner lays the bar over its content along
+//! the right or bottom edge (`JBScrollPane.Layout`), tells it the scrolled range each frame, and is
+//! asked to scroll when the bar is dragged or clicked.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    App, Bounds, BorderStyle, Context, DispatchPhase, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, point, px,
+    quad, size,
+};
+use jolt_theme::Color;
+
+use crate::{ActiveTheme, Theme, hsla};
+
+/// `MacScrollBarUI`'s thickness: 14 when expanded, 11 at rest.
+pub const THICKNESS: Pixels = px(14.);
+const THICKNESS_MIN: f32 = 11.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Vertical,
+    Horizontal,
+}
+
+/// The scroll model (`BoundedRangeModel`): content length, visible length and offset along the axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollRange {
+    pub content: Pixels,
+    pub viewport: Pixels,
+    pub offset: Pixels,
+}
+
+impl ScrollRange {
+    pub fn max_offset(&self) -> Pixels {
+        (self.content - self.viewport).max(px(0.))
+    }
+}
+
+type ScrollTo = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
+
+/// A scroll bar. The owner keeps it as a child view and writes the range into [`Scrollbar::range`]
+/// before the bar paints (for example while painting its content).
+pub struct Scrollbar {
+    axis: Axis,
+    range: Rc<Cell<ScrollRange>>,
+    scroll_to: ScrollTo,
+    /// Read colors from the editor color scheme (`ColorKey.FUNCTION_KEY` of editor scroll bars).
+    scheme_colors: bool,
+    track: TwoWayAnimator,
+    thumb: TwoWayAnimator,
+    track_hovered: bool,
+    hide_requests: usize,
+    drag: Option<f32>,
+    paging: Option<Paging>,
+    /// A page the scroll timer asked for, done at the next render (which has a window).
+    paging_scroll: Option<Pixels>,
+    /// The offset and track bounds at the last paint, to notice moves as `updateThumbBounds` does.
+    last: Rc<Cell<(Pixels, Bounds<Pixels>)>>,
+}
+
+#[derive(Clone, Copy)]
+struct Paging {
+    reversed: bool,
+    mouse: Point<Pixels>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Track,
+    Thumb,
+}
+
+impl Scrollbar {
+    pub fn new(
+        axis: Axis,
+        scheme_colors: bool,
+        scroll_to: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            axis,
+            range: Rc::new(Cell::new(ScrollRange::default())),
+            scroll_to: Rc::new(scroll_to),
+            scheme_colors,
+            // `ScrollBarPainter`: 11 frames, forward after 150ms over 125ms, backward after 300ms over 125ms.
+            track: TwoWayAnimator::new(150, 125, 300, 125),
+            thumb: TwoWayAnimator::new(150, 125, 300, 125),
+            track_hovered: false,
+            hide_requests: 0,
+            drag: None,
+            paging: None,
+            paging_scroll: None,
+            last: Rc::new(Cell::new((px(-1.), Bounds::default()))),
+        }
+    }
+
+    /// Where the owner writes the scrolled range.
+    pub fn range(&self) -> Rc<Cell<ScrollRange>> {
+        self.range.clone()
+    }
+
+    /// `MacScrollBarAnimationBehavior.onThumbMove`: the content moved, so show the thumb at once
+    /// and hide it 700ms after the last move unless the pointer is over the track.
+    pub fn thumb_moved(&mut self, cx: &mut Context<Self>) {
+        if !self.track_hovered && self.thumb.value() == 0. {
+            self.track.rewind(false);
+        }
+        self.thumb.rewind(true);
+        self.thumb.epoch += 1;
+        self.hide_requests += 1;
+        let request = self.hide_requests;
+        let hide = !self.track_hovered;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(700)).await;
+            this.update(cx, |this, cx| {
+                if this.hide_requests == request && hide {
+                    this.animate(Which::Thumb, false, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The pointer moved somewhere over the scroll pane: a shown thumb stays shown
+    /// (`MacScrollBarUI.MOVEMENT_LISTENER`).
+    pub fn pane_mouse_moved(&mut self, cx: &mut Context<Self>) {
+        if self.thumb.value() > 0. {
+            self.thumb_moved(cx);
+        }
+    }
+
+    /// `MacScrollBarAnimationBehavior.onTrackHover`.
+    fn track_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.track_hovered == hovered {
+            return;
+        }
+        self.track_hovered = hovered;
+        if hovered {
+            self.animate(Which::Track, true, cx);
+        } else {
+            self.animate(Which::Thumb, false, cx);
+        }
+    }
+
+    fn animator(&mut self, which: Which) -> &mut TwoWayAnimator {
+        match which {
+            Which::Track => &mut self.track,
+            Which::Thumb => &mut self.thumb,
+        }
+    }
+
+    /// `TwoWayAnimator.start`: from rest, after the pause; reversing midway, at once; at the end
+    /// already, nothing (and any pending start is dropped).
+    fn animate(&mut self, which: Which, forward: bool, cx: &mut Context<Self>) {
+        let animator = self.animator(which);
+        animator.epoch += 1;
+        let epoch = animator.epoch;
+        let (at_start, at_end) = if forward {
+            (animator.frame == 0, animator.frame == MAX_FRAME)
+        } else {
+            (animator.frame == MAX_FRAME, animator.frame == 0)
+        };
+        if at_end {
+            return;
+        }
+        let (pause, duration) = if forward {
+            (animator.pause_forward, animator.duration_forward)
+        } else {
+            (animator.pause_backward, animator.duration_backward)
+        };
+        let pause = if at_start { pause } else { 0 };
+        let step = Duration::from_millis(duration / FRAMES as u64);
+        cx.spawn(async move |this, cx| {
+            if pause > 0 {
+                cx.background_executor().timer(Duration::from_millis(pause)).await;
+            }
+            loop {
+                let more = this
+                    .update(cx, |this, cx| {
+                        let animator = this.animator(which);
+                        if animator.epoch != epoch {
+                            return false;
+                        }
+                        if forward {
+                            animator.frame = (animator.frame + 1).min(MAX_FRAME);
+                        } else {
+                            animator.frame = animator.frame.saturating_sub(1);
+                        }
+                        cx.notify();
+                        if forward { animator.frame < MAX_FRAME } else { animator.frame > 0 }
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+                cx.background_executor().timer(step).await;
+            }
+        })
+        .detach();
+    }
+
+    /// `isTrackClickable` and `isThumbShown` for a non-opaque bar on macOS.
+    fn track_clickable(&self) -> bool {
+        self.track.value() > 0. && self.thumb.value() > 0.
+    }
+
+    fn mouse_down(&mut self, position: Point<Pixels>, geometry: &Geometry, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let thumb_shown = self.thumb.value() > 0.;
+        let on_thumb = geometry.thumb.is_some_and(|thumb| thumb.contains(&position));
+        if !self.track_clickable() && !(thumb_shown && on_thumb) {
+            // Clicks through an invisible bar reach the content.
+            return false;
+        }
+        if let (true, Some(thumb)) = (on_thumb, geometry.thumb) {
+            self.drag = Some(self.along(position) - self.along(thumb.origin));
+        } else if geometry.track.contains(&position) {
+            // macOS "click in the scroll bar to jump to the next page", the default.
+            let thumb_start = geometry.thumb.map(|thumb| self.along(thumb.origin));
+            let reversed = match thumb_start {
+                Some(start) => self.along(position) < start,
+                None => self.along(position) < self.along(geometry.track.center()),
+            };
+            self.page(reversed, window, cx);
+            self.paging = Some(Paging { reversed, mouse: position });
+            self.start_paging_timer(cx);
+        }
+        true
+    }
+
+    fn along(&self, point: Point<Pixels>) -> f32 {
+        f32::from(match self.axis {
+            Axis::Vertical => point.y,
+            Axis::Horizontal => point.x,
+        })
+    }
+
+    /// `Listener.scroll`: by the block increment, the visible length.
+    fn page(&self, reversed: bool, window: &mut Window, cx: &mut App) {
+        let range = self.range.get();
+        let delta = if reversed { -range.viewport } else { range.viewport };
+        let target = (range.offset + delta).clamp(px(0.), range.max_offset());
+        if target != range.offset {
+            (self.scroll_to)(target, window, cx);
+        }
+    }
+
+    /// The scroll timer: after 300ms, a page every 60ms while the pointer stays past the thumb.
+    fn start_paging_timer(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut delay = 300;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                delay = 60;
+                let more = this
+                    .update(cx, |this, cx| {
+                        let Some(paging) = this.paging else { return false };
+                        let geometry = Geometry::new(this.last.get().1, this.axis, this.range.get(), this.track.value());
+                        let Some(thumb) = geometry.thumb else { return false };
+                        let mouse = this.along(paging.mouse);
+                        let start = this.along(thumb.origin);
+                        let end = start + f32::from(match this.axis {
+                            Axis::Vertical => thumb.size.height,
+                            Axis::Horizontal => thumb.size.width,
+                        });
+                        let past = if paging.reversed { mouse < start } else { mouse > end };
+                        if past {
+                            let range = this.range.get();
+                            let delta = if paging.reversed { -range.viewport } else { range.viewport };
+                            this.paging_scroll = Some((range.offset + delta).clamp(px(0.), range.max_offset()));
+                            cx.notify();
+                        }
+                        past
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn drag_to(&mut self, position: Point<Pixels>, geometry: &Geometry, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(offset), Some(thumb)) = (self.drag, geometry.thumb) else { return };
+        let track_start = self.along(geometry.track.origin);
+        let (track_len, thumb_len) = match self.axis {
+            Axis::Vertical => (geometry.track.size.height, thumb.size.height),
+            Axis::Horizontal => (geometry.track.size.width, thumb.size.width),
+        };
+        let thumb_min = track_start;
+        let thumb_max = track_start + f32::from(track_len - thumb_len);
+        let pos = (self.along(position) - offset).clamp(thumb_min, thumb_max);
+        let range = self.range.get();
+        let value_max = f32::from(range.max_offset());
+        // `setValueFrom`: the end of the track is the end of the range; elsewhere, proportional.
+        let value = if pos >= thumb_max { value_max } else { convert(value_max, pos - thumb_min, thumb_max - thumb_min) };
+        self.thumb_moved(cx);
+        (self.scroll_to)(px(value), window, cx);
+    }
+
+    fn colors(&self, theme: &Theme) -> Colors {
+        let color = |key: &str, light: u32, dark: u32| -> Hsla {
+            let from_scheme = if self.scheme_colors { theme.editor_scheme().color(key) } else { None };
+            let value = from_scheme
+                .map(hsla)
+                .or_else(|| theme.color_opt(key))
+                .unwrap_or_else(|| hsla(argb(if theme.is_dark() { dark } else { light })));
+            value
+        };
+        Colors {
+            track: color("ScrollBar.Mac.Transparent.trackColor", 0x00808080, 0x00808080),
+            track_hovered: color("ScrollBar.Mac.Transparent.hoverTrackColor", 0x1A808080, 0x1A808080),
+            thumb: color("ScrollBar.Mac.Transparent.thumbColor", 0x00000000, 0x00808080),
+            thumb_hovered: color("ScrollBar.Mac.Transparent.hoverThumbColor", 0x80000000, 0x8C808080),
+            thumb_border: color("ScrollBar.Mac.Transparent.thumbBorderColor", 0x00000000, 0x00262626),
+            thumb_border_hovered: color("ScrollBar.Mac.Transparent.hoverThumbBorderColor", 0x80000000, 0x8C262626),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Colors {
+    track: Hsla,
+    track_hovered: Hsla,
+    thumb: Hsla,
+    thumb_hovered: Hsla,
+    thumb_border: Hsla,
+    thumb_border_hovered: Hsla,
+}
+
+fn argb(value: u32) -> Color {
+    Color::rgba((value >> 16) as u8, (value >> 8) as u8, value as u8, (value >> 24) as u8)
+}
+
+/// `MixedColorProducer.produce`: each ARGB channel moved `mixer` of the way, rounded.
+fn mix(first: Hsla, second: Hsla, mixer: f32) -> Hsla {
+    if mixer <= 0. {
+        return first;
+    }
+    if mixer >= 1. {
+        return second;
+    }
+    let (a, b) = (first.to_rgb(), second.to_rgb());
+    let channel = |x: f32, y: f32| {
+        let (x, y) = ((x * 255.).round(), (y * 255.).round());
+        (x + (mixer * (y - x)).round()) / 255.
+    };
+    gpui::Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: channel(a.a, b.a) }.into()
+}
+
+/// `DefaultScrollBarUI.convert`: `value` of `old_range` scaled to `new_range`, rounded.
+fn convert(new_range: f32, value: f32, old_range: f32) -> f32 {
+    (0.5 + new_range * value / old_range).floor()
+}
+
+const FRAMES: usize = 11;
+const MAX_FRAME: usize = FRAMES - 1;
+
+struct TwoWayAnimator {
+    frame: usize,
+    epoch: usize,
+    pause_forward: u64,
+    duration_forward: u64,
+    pause_backward: u64,
+    duration_backward: u64,
+}
+
+impl TwoWayAnimator {
+    fn new(pause_forward: u64, duration_forward: u64, pause_backward: u64, duration_backward: u64) -> Self {
+        Self { frame: 0, epoch: 0, pause_forward, duration_forward, pause_backward, duration_backward }
+    }
+
+    fn value(&self) -> f32 {
+        self.frame as f32 / MAX_FRAME as f32
+    }
+
+    /// `rewind`: jump to an end, stopping any animation.
+    fn rewind(&mut self, forward: bool) {
+        self.epoch += 1;
+        self.frame = if forward { MAX_FRAME } else { 0 };
+    }
+}
+
+/// The track and thumb bounds (`DefaultScrollBarUI.paint` and `updateThumbBounds`).
+#[derive(Clone, Copy)]
+struct Geometry {
+    track: Bounds<Pixels>,
+    thumb: Option<Bounds<Pixels>>,
+}
+
+impl Geometry {
+    fn new(bounds: Bounds<Pixels>, axis: Axis, range: ScrollRange, _track_frame: f32) -> Self {
+        // The track is no thicker than the bar's thickness, against the far edge.
+        let mut track = bounds;
+        match axis {
+            Axis::Vertical => {
+                let excess = (track.size.width - THICKNESS).max(px(0.));
+                track.origin.x += excess;
+                track.size.width -= excess;
+            }
+            Axis::Horizontal => {
+                let excess = (track.size.height - THICKNESS).max(px(0.));
+                track.origin.y += excess;
+                track.size.height -= excess;
+            }
+        }
+        let content = f32::from(range.content);
+        let extent = f32::from(range.viewport);
+        let value = f32::from(range.offset);
+        let track_len = f32::from(match axis {
+            Axis::Vertical => track.size.height,
+            Axis::Horizontal => track.size.width,
+        });
+        let thumb = (content > 0.).then(|| {
+            let length = convert(track_len, extent, content).max(2. * f32::from(THICKNESS));
+            (track_len > length).then(|| {
+                let max = track_len - length;
+                let pos = if value < content - extent { convert(max, value, content - extent) } else { max };
+                let pos = pos.clamp(0., max);
+                match axis {
+                    Axis::Vertical => Bounds::new(point(track.origin.x, track.origin.y + px(pos)), size(track.size.width, px(length))),
+                    Axis::Horizontal => Bounds::new(point(track.origin.x + px(pos), track.origin.y), size(px(length), track.size.height)),
+                }
+            })
+        });
+        Self { track, thumb: thumb.flatten() }
+    }
+
+    /// `DefaultScrollBarUI.paint(painter)`: the painted part of `bounds`, narrower by the track
+    /// offset while the track is collapsed (`getTrackOffset`).
+    fn painted(bounds: Bounds<Pixels>, axis: Axis, track_frame: f32) -> Bounds<Pixels> {
+        let thickness = match axis {
+            Axis::Vertical => bounds.size.width,
+            Axis::Horizontal => bounds.size.height,
+        };
+        let offset = f32::from(thickness) - THICKNESS_MIN;
+        let offset = if offset <= 0. {
+            0.
+        } else if track_frame <= 0. {
+            offset
+        } else if track_frame >= 1. {
+            0.
+        } else {
+            (0.5 + offset * (1. - track_frame)).floor()
+        };
+        let mut painted = bounds;
+        match axis {
+            Axis::Vertical => {
+                painted.origin.x += px(offset);
+                painted.size.width -= px(offset);
+            }
+            Axis::Horizontal => {
+                painted.origin.y += px(offset);
+                painted.size.height -= px(offset);
+            }
+        }
+        painted
+    }
+}
+
+impl Render for Scrollbar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(target) = self.paging_scroll.take() {
+            let scroll_to = self.scroll_to.clone();
+            cx.defer_in(window, move |_, window, cx| scroll_to(target, window, cx));
+        }
+        let entity = cx.entity();
+        let axis = self.axis;
+        let range = self.range.clone();
+        let last = self.last.clone();
+        let colors = self.colors(cx.theme());
+        let track_frame = self.track.value();
+        let thumb_frame = self.thumb.value();
+        div().size_full().child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let range = range.get();
+                    let geometry = Geometry::new(bounds, axis, range, track_frame);
+                    // `updateThumbBounds` animates the thumb when the value or the track moves.
+                    let (last_offset, last_bounds) = last.get();
+                    if last_offset != range.offset || last_bounds != geometry.track {
+                        let first = last_offset < px(0.);
+                        last.set((range.offset, geometry.track));
+                        if !first {
+                            let entity = entity.clone();
+                            cx.defer(move |cx| entity.update(cx, |this, cx| this.thumb_moved(cx)));
+                        }
+                    }
+
+                    // `MacScrollBarUI.paintTrack`: only while both the track and the thumb show.
+                    if track_frame > 0. && thumb_frame > 0. {
+                        let fill = mix(colors.track, colors.track_hovered, track_frame);
+                        if fill.a > 0. {
+                            window.paint_quad(gpui::fill(Geometry::painted(geometry.track, axis, track_frame), fill));
+                        }
+                    }
+                    // `ScrollBarPainter.Thumb.paint` with the Mac margin: 1 with a border, 2 without,
+                    // and fully rounded ends.
+                    if let Some(thumb) = geometry.thumb
+                        && thumb_frame > 0.
+                    {
+                        let fill = mix(colors.thumb, colors.thumb_hovered, thumb_frame);
+                        let border = mix(colors.thumb_border, colors.thumb_border_hovered, thumb_frame);
+                        let has_border = fill != border;
+                        let margin = px(if has_border { 1. } else { 2. });
+                        let painted = Geometry::painted(thumb, axis, track_frame);
+                        let inner = Bounds::new(
+                            point(painted.origin.x + margin, painted.origin.y + margin),
+                            size(painted.size.width - margin * 2., painted.size.height - margin * 2.),
+                        );
+                        let radius = inner.size.width.min(inner.size.height) / 2.;
+                        window.paint_quad(quad(
+                            inner,
+                            radius,
+                            fill,
+                            if has_border { px(1.) } else { px(0.) },
+                            border,
+                            BorderStyle::Solid,
+                        ));
+                    }
+
+                    let handler_entity = entity.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        let geometry = Geometry::new(bounds, axis, range, track_frame);
+                        handler_entity.update(cx, |this, cx| {
+                            if this.drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
+                                this.drag_to(event.position, &geometry, window, cx);
+                            } else {
+                                if let Some(paging) = this.paging.as_mut() {
+                                    paging.mouse = event.position;
+                                }
+                                this.track_hover(geometry.track.contains(&event.position), cx);
+                            }
+                        });
+                    });
+                    let handler_entity = entity.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left || !bounds.contains(&event.position) {
+                            return;
+                        }
+                        let geometry = Geometry::new(bounds, axis, range, track_frame);
+                        let handled = handler_entity.update(cx, |this, cx| this.mouse_down(event.position, &geometry, window, cx));
+                        if handled {
+                            cx.stop_propagation();
+                        }
+                    });
+                    let handler_entity = entity.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        handler_entity.update(cx, |this, _| {
+                            this.drag = None;
+                            this.paging = None;
+                        });
+                    });
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
+/// Lays `scrollbar` over the right edge (vertical) or bottom edge (horizontal) of a relatively
+/// positioned parent, as `JBScrollPane.Layout` places overlay scroll bars. A horizontal bar leaves
+/// room for a vertical one when both show.
+pub fn overlay(scrollbar: &Entity<Scrollbar>, axis: Axis, leave_corner: bool) -> gpui::Div {
+    let bar = div().absolute().child(scrollbar.clone());
+    match axis {
+        Axis::Vertical => bar.top_0().bottom_0().right_0().w(THICKNESS),
+        Axis::Horizontal => bar.left_0().bottom_0().h(THICKNESS).right(if leave_corner { THICKNESS } else { px(0.) }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(0.)), size(THICKNESS, px(height)))
+    }
+
+    #[test]
+    fn no_thumb_when_everything_fits() {
+        let range = ScrollRange { content: px(300.), viewport: px(400.), offset: px(0.) };
+        assert!(Geometry::new(bar(400.), Axis::Vertical, range, 0.).thumb.is_none());
+    }
+
+    #[test]
+    fn thumb_length_and_position_follow_the_range() {
+        // A 400px track over 1000px of content: the thumb is 160px; halfway down the range, it is
+        // halfway down the rest of the track.
+        let range = ScrollRange { content: px(1000.), viewport: px(400.), offset: px(300.) };
+        let thumb = Geometry::new(bar(400.), Axis::Vertical, range, 0.).thumb.unwrap();
+        assert_eq!(thumb.size.height, px(160.));
+        assert_eq!(thumb.origin.y, px(120.));
+        // At the end of the range the thumb touches the end of the track.
+        let end = ScrollRange { offset: px(600.), ..range };
+        let thumb = Geometry::new(bar(400.), Axis::Vertical, end, 0.).thumb.unwrap();
+        assert_eq!(thumb.origin.y + thumb.size.height, px(400.));
+    }
+
+    #[test]
+    fn thumb_is_at_least_twice_the_thickness() {
+        let range = ScrollRange { content: px(100_000.), viewport: px(400.), offset: px(0.) };
+        let thumb = Geometry::new(bar(400.), Axis::Vertical, range, 0.).thumb.unwrap();
+        assert_eq!(thumb.size.height, THICKNESS * 2.);
+    }
+
+    #[test]
+    fn collapsed_track_paints_eleven_pixels() {
+        let painted = Geometry::painted(bar(400.), Axis::Vertical, 0.);
+        assert_eq!(painted.size.width, px(11.));
+        assert_eq!(painted.origin.x, px(3.));
+        let expanded = Geometry::painted(bar(400.), Axis::Vertical, 1.);
+        assert_eq!(expanded.size.width, THICKNESS);
+    }
+}
