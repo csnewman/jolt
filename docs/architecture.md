@@ -54,7 +54,12 @@ Planned crates, added when their milestone starts:
 - Running actions: `AnAction` implementations, `Presentation` updates and the data context, so menu
   items, toolbars and context menus do something.
 - `jolt-editor`: the editor component, with editor color schemes.
-- Core crates (virtual file system, indexing, the code model) once the UI shell stands.
+- `jolt-lsp`: language intelligence through the Language Server Protocol. Jolt does not port IntelliJ's
+  language support (its PSI, indexes and language plugins); language servers provide highlighting
+  (semantic tokens), completion, diagnostics, navigation, folding, code actions and refactorings.
+  IntelliJ's UI for these is still the model: LSP results feed the same editor color scheme keys
+  (`DEFAULT_KEYWORD`, `DEFAULT_STRING` and so on), gutter areas, popups and action IDs.
+- Core crates (virtual file system, project model, VCS) once the UI shell stands.
 
 Dependencies only point down the table: `jolt-theme` and `jolt-icons` have no gpui dependency, so
 they stay fast to build and test.
