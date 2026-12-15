@@ -4,14 +4,18 @@
 //! `_dark` variant of an icon when there is one, and a theme's `icons.ColorPalette` can replace
 //! colors inside icons (see [`patch_colors`]).
 
+mod gray;
 mod patch;
+mod stroke;
 pub mod expui;
 
 use std::borrow::Cow;
 
 use rust_embed::RustEmbed;
 
-pub use patch::patch_colors;
+pub use gray::GrayFilter;
+pub use patch::{gray_out, patch_colors};
+pub use stroke::stroke_icon;
 
 #[derive(RustEmbed)]
 #[folder = "icons/"]

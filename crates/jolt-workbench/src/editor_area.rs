@@ -191,7 +191,7 @@ impl EditorArea {
         let hint = |action: &'static str, keys: &'static str| {
             div()
                 .flex()
-                .gap(px(5.))
+                .gap(px(10.))
                 .child(div().text_color(text).child(action))
                 .child(div().text_color(shortcut).child(keys))
         };

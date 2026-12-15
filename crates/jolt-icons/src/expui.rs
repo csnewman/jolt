@@ -38,6 +38,7 @@ icons! {
         CHEVRON_DOWN = "expui/general/chevronDown.svg",
         CHEVRON_RIGHT = "expui/general/chevronRight.svg",
         ADD = "expui/general/add.svg",
+        DROPDOWN = "expui/general/dropdown.svg",
         MORE_VERTICAL = "expui/general/moreVertical.svg",
         HIDE = "expui/general/hide.svg",
         LOCATE = "expui/general/locate.svg",
@@ -54,6 +55,7 @@ icons! {
     nodes {
         FOLDER = "expui/nodes/folder.svg",
         MODULE = "expui/nodes/module.svg",
+        MODULE_8X8 = "expui/nodes/module8x8.svg",
         SOURCE_ROOT = "expui/nodes/sourceRoot.svg",
         EXCLUDE_ROOT = "expui/nodes/excludeRoot.svg",
     }

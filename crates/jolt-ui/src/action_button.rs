@@ -25,7 +25,9 @@ pub struct ActionButton {
     pressed_background: Option<Hsla>,
     selected: Option<(Hsla, Hsla)>,
     pushed: Option<(Hsla, Hsla)>,
-    disabled: Option<Hsla>,
+    disabled: bool,
+    stroke: Option<Hsla>,
+    dropdown: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -41,7 +43,9 @@ impl ActionButton {
             pressed_background: None,
             selected: None,
             pushed: None,
-            disabled: None,
+            disabled: false,
+            stroke: None,
+            dropdown: false,
             on_click: None,
         }
     }
@@ -72,7 +76,7 @@ impl ActionButton {
         self
     }
 
-    /// Shows the button as selected: a `background` fill with the icon tinted `foreground`.
+    /// Shows the button as selected: a `background` fill with the icon stroked in `foreground`.
     pub fn selected(mut self, selected: bool, background: Hsla, foreground: Hsla) -> Self {
         self.selected = selected.then_some((background, foreground));
         self
@@ -84,9 +88,22 @@ impl ActionButton {
         self
     }
 
-    /// Shows the button disabled, its icon painted in `color`, and ignores clicks.
-    pub fn disabled(mut self, disabled: bool, color: Hsla) -> Self {
-        self.disabled = disabled.then_some(color);
+    /// Shows the button disabled, with the icon's disabled look, and ignores clicks.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Draws the icon as outlines in `color` (`toStrokeIcon`), as the run widget does.
+    pub fn stroke(mut self, color: Hsla) -> Self {
+        self.stroke = Some(color);
+        self
+    }
+
+    /// Marks the button as opening a popup: a small triangle in the icon's bottom right corner
+    /// (`ActionButtonLook.paintDownArrow`, one pixel right of and below the icon).
+    pub fn dropdown(mut self, dropdown: bool) -> Self {
+        self.dropdown = dropdown;
         self
     }
 
@@ -105,6 +122,9 @@ impl RenderOnce for ActionButton {
         let pressed = self.pressed_background.unwrap_or_else(|| action_button::pressed_background(theme));
 
         let mut icon = icon(self.icon).size(self.icon_size);
+        if let Some(color) = self.stroke {
+            icon = icon.stroke(color);
+        }
         let mut button = div()
             .id(self.id)
             .flex()
@@ -113,13 +133,13 @@ impl RenderOnce for ActionButton {
             .justify_center()
             .size(size)
             .rounded(radius);
-        if let Some(color) = self.disabled {
-            return button.child(icon.tint(color));
+        if self.disabled {
+            return button.child(icon.disabled(true));
         }
         match (self.selected, self.pushed) {
             (Some((background, foreground)), _) => {
                 button = button.bg(background);
-                icon = icon.tint(foreground);
+                icon = icon.stroke(foreground);
             }
             (None, Some((background, border))) => {
                 button = button.bg(background).border_1().border_color(border);
@@ -131,6 +151,16 @@ impl RenderOnce for ActionButton {
         button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if let Some(handler) = self.on_click {
             button = button.on_click(handler);
+        }
+        if self.dropdown {
+            let icon_size = self.icon_size;
+            return button.child(
+                div()
+                    .relative()
+                    .size(icon_size)
+                    .child(icon)
+                    .child(div().absolute().left(px(1.)).top(px(1.)).child(crate::icon(crate::icons::general::DROPDOWN).size(icon_size))),
+            );
         }
         button.child(icon)
     }

@@ -26,7 +26,7 @@ use gpui::{
 };
 use jolt_ui::current_theme::{islands, status_bar, tool_window, window as window_theme};
 use jolt_ui::icons::{general, nodes};
-use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, separator};
+use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, separator, toolbar_separator};
 
 use crate::editor_area::EditorArea;
 use crate::main_toolbar::{self, MainToolbarModel};
@@ -73,9 +73,10 @@ impl Workbench {
             tool_windows: layout::default_layout(),
             project_view,
             editors,
-            left_width: px(320.),
-            right_width: px(320.),
-            bottom_height: px(260.),
+            // `WindowInfoImpl.DEFAULT_WEIGHT` and the Project tool window's 0.25, of the frame.
+            left_width: window.viewport_size().width * 0.25,
+            right_width: window.viewport_size().width * 0.25,
+            bottom_height: window.viewport_size().height * 0.33,
             _subscriptions: vec![subscription, editors_changed],
         }
     }
@@ -159,7 +160,8 @@ impl Workbench {
 
         let cell = tool_window::stripe::button_size(theme);
         let mut stripe = div()
-            .w(cell.width)
+            // The stripe's border toward the content: 1px, transparent in Islands.
+            .w(cell.width + px(1.))
             .flex_none()
             .h_full()
             .flex()
@@ -215,16 +217,18 @@ impl Workbench {
         let active = self.is_active(tw.id, window, cx);
         let group = SharedString::from(format!("tool-window-{}", tw.id));
         let label_insets = tool_window::header_label_insets(theme);
+        let header_height = tool_window::header_height(theme);
+        let button_size = jolt_ui::current_theme::action_button::size(theme);
         let id = tw.id;
         let is_project = id == layout::PROJECT;
 
         let header = div()
-            .h(tool_window::header_height(theme))
+            .h(header_height)
             .flex_none()
             .flex()
             .items_center()
             .pl(label_insets.left)
-            .pr(px(6.))
+            .pr(tool_window::header_toolbar_insets(theme).right)
             .gap(px(2.))
             .child(
                 div()
@@ -237,15 +241,19 @@ impl Workbench {
                     .when(is_project, |d| d.child(icon(general::CHEVRON_DOWN))),
             )
             .child(div().flex_1())
-            // The header toolbar shows while the tool window is active or under the mouse.
+            // The header toolbar shows while the tool window is active or under the mouse. Swing
+            // places it at a whole pixel: (header height - button size) / 2, rounded down.
             .child(
                 div()
+                    .self_start()
+                    .mt(((header_height - button_size) / 2.).floor())
                     .flex()
                     .items_center()
-                    .gap(px(2.))
                     .when(!active, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
                     .when(is_project, |d| {
-                        d.child(ActionButton::new("project-locate", general::LOCATE))
+                        d.child(ActionButton::new("project-new", general::ADD).dropdown(true))
+                            .child(toolbar_separator(theme))
+                            .child(ActionButton::new("project-locate", general::LOCATE))
                             .child(ActionButton::new("project-expand", general::EXPAND_ALL))
                             .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL))
                     })
@@ -366,7 +374,10 @@ impl Workbench {
             .flex_none()
             .flex()
             .items_center()
-            .px(px(10.))
+            .pl(px(12.))
+            .pr(px(10.))
+            // The widgets sit 2px above the bar's center.
+            .pb(px(4.))
             .bg(status_bar::background(theme))
             .text_color(foreground)
             .children(crumbs.into_iter().enumerate().flat_map(|(index, crumb)| {
@@ -375,7 +386,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .when(index == 0, |d| d.child(icon(nodes::MODULE)))
+                    .when(index == 0, |d| d.child(icon(nodes::MODULE_8X8).size(px(8.))))
                     .child(crumb)
                     .into_any_element();
                 if index < last {
@@ -453,12 +464,20 @@ fn stripe_button_size(theme: &Theme, left: bool) -> Pixels {
 }
 
 /// A rounded panel on the window background (`IslandsUICustomization.paintIslandAreaRaw`).
+///
+/// IntelliJ insets each island by half of `Island.borderWidth`, but draws the island's border line
+/// on the last pixel of that inset on the right, so islands reach one pixel further right.
+///
+/// IntelliJ also paints a border line in `Island.borderColor` over the island's edge without
+/// taking layout space; the Islands themes set it to the island's own background, so it is left out.
 fn island(theme: &Theme) -> Div {
+    let margin = islands::margin(theme);
     div()
-        .m(islands::margin(theme))
+        .mt(margin)
+        .ml(margin)
+        .mb(margin)
+        .mr(margin - px(1.))
         .rounded(islands::radius(theme))
-        .border_1()
-        .border_color(islands::border_color(theme))
         .bg(tool_window::background(theme))
         .overflow_hidden()
 }

@@ -36,8 +36,8 @@ impl Theme {
             icon_palette,
             compact,
             generation,
-            // IntelliJ uses the system font at 13pt on macOS.
-            ui_font_family: ".SystemUIFont".into(),
+            // The New UI uses Inter at 13 on every platform (`LafManagerImpl.useInterFont`).
+            ui_font_family: crate::fonts::UI_FONT_FAMILY.into(),
             ui_font_size: px(13.),
             // IntelliJ's default editor font, bundled (see `fonts`).
             editor_font_family: crate::fonts::EDITOR_FONT_FAMILY.into(),
@@ -90,6 +90,11 @@ impl Theme {
 
     pub fn icon_palette(&self) -> &[(Color, Color)] {
         &self.icon_palette
+    }
+
+    /// The filter for disabled icons: the theme's `grayFilter` (`UIUtil.getGrayFilter`).
+    pub fn gray_filter(&self) -> jolt_icons::GrayFilter {
+        self.defaults.string("grayFilter").and_then(jolt_icons::GrayFilter::parse).unwrap_or_default()
     }
 
     /// Whether the theme asks for the Islands frame (`Islands` = 1).

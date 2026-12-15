@@ -120,6 +120,20 @@ pub mod main_toolbar {
     }
 }
 
+pub mod run_widget {
+    use super::*;
+
+    /// The stroke color of the Run and Debug buttons (`RunWidget.runIconColor`).
+    pub fn run_icon_color(t: &Theme) -> Hsla {
+        t.color_or("RunWidget.runIconColor", 0x5FAD65)
+    }
+
+    /// The stroke color of the other run widget buttons (`RunWidget.iconColor`).
+    pub fn icon_color(t: &Theme) -> Hsla {
+        t.color_or("RunWidget.iconColor", 0xFFFFFF)
+    }
+}
+
 pub mod action_button {
     use super::*;
 
@@ -139,6 +153,11 @@ pub mod action_button {
     pub fn radius(t: &Theme) -> Pixels {
         super::radius(t.int("ActionButton.arc", 8))
     }
+
+    /// `JBUI.CurrentTheme.Toolbar.SEPARATOR_COLOR`.
+    pub fn separator(t: &Theme) -> Hsla {
+        t.color_chain(&["ToolBar.separatorColor", "Separator.separatorColor"], 0x43454A)
+    }
 }
 
 pub mod tool_window {
@@ -148,8 +167,9 @@ pub mod tool_window {
         t.color_chain(&["ToolWindow.background", "*.background"], 0x2B2D30)
     }
 
+    /// `JBUI.CurrentTheme.ToolWindow.headerHeight` (`defaultHeaderHeight` is 41).
     pub fn header_height(t: &Theme) -> Pixels {
-        t.px("ToolWindow.Header.height", 40)
+        t.px("ToolWindow.Header.height", 41)
     }
 
     pub fn header_foreground(t: &Theme) -> Hsla {

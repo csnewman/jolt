@@ -12,14 +12,35 @@ mod theme;
 pub use action_button::ActionButton;
 pub use icon::{Icon, icon};
 pub use jolt_icons::expui as icons;
+pub use jolt_theme::{Insets, Size};
 pub use theme::{ActiveTheme, Theme, edges, hsla};
 
-use gpui::{App, Hsla, IntoElement, Styled, div};
+use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 
 /// Loads the bundled fonts and makes `theme_id` the active theme. Call once at startup.
 pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> {
     fonts::load(cx);
     Theme::set(theme_id, cx)
+}
+
+/// A toolbar separator (`ActionToolbarImpl.MySeparator`): 7px wide with a line 3px in, from 2px
+/// below the top of a toolbar button to 3px above its bottom.
+pub fn toolbar_separator(theme: &Theme) -> impl IntoElement {
+    let height = current_theme::action_button::size(theme);
+    div()
+        .w(gpui::px(7.))
+        .h(height)
+        .flex_none()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .left(gpui::px(3.))
+                .top(gpui::px(2.))
+                .w(gpui::px(1.))
+                .h(height - gpui::px(5.))
+                .bg(current_theme::action_button::separator(theme)),
+        )
 }
 
 /// A one pixel line, `vertical` or horizontal.

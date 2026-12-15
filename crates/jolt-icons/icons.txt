@@ -27,14 +27,18 @@ platform/icons/src/expui/general/windowsMenu@20x20.svg
 platform/icons/src/expui/general/moreHorizontal@20x20.svg
 platform/icons/src/expui/general/vcs.svg
 platform/icons/src/expui/run/run.svg
+platform/icons/src/expui/run/run_stroke.svg
 platform/icons/src/expui/run/debug.svg
+platform/icons/src/expui/run/debug_stroke.svg
 platform/icons/src/expui/run/widget/build.svg
 
 # General actions
 platform/icons/src/expui/general/chevronDown.svg
 platform/icons/src/expui/general/chevronRight.svg
 platform/icons/src/expui/general/add.svg
+platform/icons/src/expui/general/dropdown.svg
 platform/icons/src/expui/general/moreVertical.svg
+platform/icons/src/expui/general/moreVertical_stroke.svg
 platform/icons/src/expui/general/hide.svg
 platform/icons/src/expui/general/locate.svg
 platform/icons/src/expui/general/expandAll.svg
@@ -45,6 +49,7 @@ platform/icons/src/expui/general/closeSmallHovered.svg
 # Project view nodes
 platform/icons/src/expui/nodes/folder.svg
 platform/icons/src/expui/nodes/module.svg
+platform/icons/src/expui/nodes/module8x8.svg
 platform/icons/src/expui/nodes/sourceRoot.svg
 platform/icons/src/expui/nodes/excludeRoot.svg
 

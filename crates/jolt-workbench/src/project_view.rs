@@ -226,11 +226,12 @@ impl ProjectView {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .pl(indent)
+                    .pl(indent + px(1.))
                     .rounded(px(4.))
                     .when(selected, |d| d.bg(selection))
                     .child(chevron)
-                    .child(icon(node_icon))
+                    // The node icon sits 5px after the expand arrow and 3px before the text.
+                    .child(div().ml(px(1.)).mr(px(-1.)).child(icon(node_icon)))
                     .child(label),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -263,7 +264,8 @@ impl Render for ProjectView {
                     }),
                 )
                 .track_scroll(&self.scroll_handle)
-                .pt(px(5.))
+                // `Tree.border`.
+                .pt(px(4.))
                 .size_full(),
             )
     }

@@ -75,11 +75,18 @@ done
 echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc -w <<< "$bundles" | tr -d ' ') bundles"
 
 # JetBrains Mono (SIL Open Font License 1.1), the weights Jolt uses. OFL.txt and README.md next to
-# them are kept: OFL.txt comes from the font's own repository.
+# the fonts are kept: OFL.txt comes from each font's own repository.
 fonts_dst="$root/crates/jolt-ui/fonts/jetbrains-mono"
 for weight in Regular Italic Bold BoldItalic SemiBold; do
   copy "platform/jewel/int-ui/int-ui-standalone/src/main/resources/fonts/jetbrains-mono/JetBrainsMono-$weight.ttf" \
     "$fonts_dst/JetBrainsMono-$weight.ttf"
+done
+
+# Inter (SIL Open Font License 1.1), the New UI's UI font, in the weights Jolt uses.
+fonts_dst="$root/crates/jolt-ui/fonts/inter"
+for weight in Regular Italic Medium SemiBold Bold; do
+  copy "platform/jewel/int-ui/int-ui-standalone/src/main/resources/fonts/inter/Inter-$weight.ttf" \
+    "$fonts_dst/Inter-$weight.ttf"
 done
 
 commit="$(git -C "$upstream" rev-parse HEAD)"

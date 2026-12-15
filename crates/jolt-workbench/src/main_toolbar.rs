@@ -3,6 +3,7 @@
 // - platform/util/ui/src/com/intellij/util/ui/AvatarUtils.kt (project initials and avatar)
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsGradientPainter.kt
 // - platform/platform-impl/src/com/intellij/ide/ProjectWindowCustomizerService.kt (gradient colors)
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/ToolbarComboButtonUI.kt (widget layout)
 
 //! The main toolbar across the top of the frame: on macOS it shares the window title bar with
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
@@ -12,12 +13,18 @@ use gpui::{
     ParentElement, Pixels, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
-use jolt_ui::current_theme::{main_toolbar, window as window_theme};
+use jolt_ui::current_theme::{main_toolbar, run_widget, window as window_theme};
 use jolt_ui::icons::{general, run};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
 
-/// Width kept free for the macOS traffic lights.
-const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 76. } else { 0. };
+/// Width kept free for the macOS window buttons (`macWindowButtonsGap`: 26 + 52).
+const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
+
+/// Space between the toolbar's widgets (`MainToolbar`'s `HorizontalLayout` gap).
+const LAYOUT_GAP: f32 = 10.;
+
+/// Space before the first widget of the left group.
+const LEFT_GROUP_INSET: f32 = 5.;
 
 /// `ide.project.icon.size`.
 const PROJECT_ICON_SIZE: f32 = 20.;
@@ -39,7 +46,8 @@ impl MainToolbarModel {
 pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let active = window.is_window_active();
-    let disabled = window_theme::disabled_foreground(theme);
+    let run_color = run_widget::run_icon_color(theme);
+    let icon_color = run_widget::icon_color(theme);
 
     div()
         .id("main-toolbar")
@@ -57,35 +65,39 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
                 window.start_window_move();
             }
         })
-        .child(div().w(px(TRAFFIC_LIGHTS_WIDTH)).flex_none())
+        .child(div().w(px(TRAFFIC_LIGHTS_WIDTH + LEFT_GROUP_INSET)).flex_none())
         .child(
-            dropdown("project-widget", theme)
-                .child(project_avatar(&model.project_name, model.color_index(), theme))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(model.project_name.clone()))
-                .child(icon(general::CHEVRON_DOWN)),
+            combo("project-widget", theme, Some(project_avatar(&model.project_name, model.color_index(), theme).into_any_element()), model.project_name.clone()),
         )
         .children(model.branch.clone().map(|branch| {
-            dropdown("vcs-widget", theme)
-                .child(icon(general::VCS))
-                .child(branch)
-                .child(icon(general::CHEVRON_DOWN))
+            div().flex().flex_none().child(div().w(px(LAYOUT_GAP))).child(
+                combo("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch),
+            )
         }))
         .child(div().flex_1())
-        .child(
-            dropdown("run-widget", theme)
-                .child("Current File")
-                .child(icon(general::CHEVRON_DOWN)),
-        )
+        // The run widget (`RunToolbarMainActionGroup`): configuration selector, then the executor
+        // buttons, more actions, and a hidden placeholder that keeps room for the Stop button so the
+        // toolbar does not shift when something starts (`InactiveStopActionPlaceholder`).
+        .child(combo("run-widget", theme, None, "Current File".into()))
         // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
         // cannot run.
-        .child(toolbar_button("run", run::RUN, theme).disabled(true, disabled))
-        .child(toolbar_button("debug", run::DEBUG, theme).disabled(true, disabled))
-        .child(toolbar_button("run-more", general::MORE_VERTICAL, theme))
-        .child(div().w(px(8.)))
-        .child(toolbar_button("search-everywhere", general::SEARCH_20, theme).icon_size(px(20.)))
-        .child(toolbar_button("settings", general::SETTINGS_20, theme).icon_size(px(20.)))
-        .child(div().w(px(8.)))
+        // The run widget draws its icons as strokes (`RedesignedRunWidget`).
+        .child(toolbar_button("run", run::RUN, RUN_WIDGET_CELL, theme, |b| b.stroke(run_color).disabled(true)))
+        .child(toolbar_button("debug", run::DEBUG, RUN_WIDGET_CELL, theme, |b| b.stroke(run_color).disabled(true)))
+        .child(toolbar_button("run-more", general::MORE_VERTICAL, RUN_WIDGET_CELL, theme, |b| b.stroke(icon_color)))
+        .child(div().w(px(STOP_PLACEHOLDER_AND_GAP)).flex_none())
+        .child(toolbar_button("search-everywhere", general::SEARCH_20, ICON_CELL, theme, |b| b.icon_size(px(20.))))
+        .child(toolbar_button("settings", general::SETTINGS_20, ICON_CELL, theme, |b| b.icon_size(px(20.))))
 }
+
+/// The width of a main toolbar icon button with its `MainToolbar.Icon.insets` (5 each side).
+const ICON_CELL: f32 = 40.;
+
+/// The width of a run widget button.
+const RUN_WIDGET_CELL: f32 = 34.;
+
+/// The hidden Stop placeholder and the gap to the next group, as wide as IntelliJ lays them out.
+const STOP_PLACEHOLDER_AND_GAP: f32 = 50.;
 
 /// Where the project widget's icon is centered, which is where the frame gradient peaks
 /// (`ProjectWidgetGradientLocationService`).
@@ -143,10 +155,27 @@ fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
     Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
 }
 
-/// A toolbar combo-box widget: rounded hover background, `MainToolbar.Dropdown.borderInsets`
+/// A toolbar combo widget (`ToolbarComboButtonUI`): the left icon, the text `iconTextGap` (6) after
+/// it, and the chevron `BEFORE_CHEVRON_GAP` (2) after the text.
+fn combo(id: &'static str, theme: &Theme, left_icon: Option<AnyElement>, text: SharedString) -> Stateful<Div> {
+    const ICON_TEXT_GAP: f32 = 6.;
+    const BEFORE_CHEVRON_GAP: f32 = 2.;
+    let mut combo = dropdown(id, theme);
+    if let Some(left_icon) = left_icon {
+        combo = combo.child(left_icon).child(div().w(px(ICON_TEXT_GAP)).flex_none());
+    }
+    combo
+        .child(div().whitespace_nowrap().child(text))
+        .child(div().w(px(BEFORE_CHEVRON_GAP)).flex_none())
+        .child(icon(general::CHEVRON_DOWN))
+}
+
+/// The frame of a toolbar combo widget: rounded hover background, `MainToolbar.Dropdown.borderInsets`
 /// padding. Clicks on it do not drag the window.
 fn dropdown(id: &'static str, theme: &Theme) -> Stateful<Div> {
     let insets = main_toolbar::dropdown::border_insets(theme);
+    // Like the icon buttons, combo widgets sit within `MainToolbar.Icon.insets` vertically.
+    let icon_insets = theme.insets("MainToolbar.Icon.insets", jolt_ui::Insets::all(5));
     let hover = main_toolbar::dropdown::hover_background(theme);
     let pressed = main_toolbar::dropdown::pressed_background(theme);
     div()
@@ -155,21 +184,40 @@ fn dropdown(id: &'static str, theme: &Theme) -> Stateful<Div> {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
         .pl(insets.left)
         .pr(insets.right)
+        .mt(icon_insets.top - icon_insets.bottom)
         .rounded(main_toolbar::dropdown::radius(theme))
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(pressed))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-fn toolbar_button(id: &'static str, path: &'static str, theme: &Theme) -> ActionButton {
-    ActionButton::new(id, path)
-        .size(main_toolbar::button_size(theme))
+/// An icon button in a cell `width` wide. Vertically the button sits within
+/// `MainToolbar.Icon.insets` (6 above, 4 below in Islands), so it is one pixel below center.
+fn toolbar_button(
+    id: &'static str,
+    path: &'static str,
+    width: f32,
+    theme: &Theme,
+    configure: impl FnOnce(ActionButton) -> ActionButton,
+) -> impl IntoElement {
+    let size = main_toolbar::button_size(theme);
+    let insets = theme.insets("MainToolbar.Icon.insets", jolt_ui::Insets::all(5));
+    let button = ActionButton::new(id, path)
+        .size(size)
         .radius(main_toolbar::button_radius(theme))
         .hover_background(main_toolbar::icon_hover_background(theme))
-        .pressed_background(main_toolbar::icon_pressed_background(theme))
+        .pressed_background(main_toolbar::icon_pressed_background(theme));
+    div()
+        .w(px(width))
+        .h(main_toolbar::height(theme))
+        .flex_none()
+        .flex()
+        .justify_center()
+        .pt(insets.top)
+        .pb(insets.bottom)
+        .child(configure(button))
 }
 
 /// The project icon (`AvatarUtils.generateColoredAvatar`): a square with corners of 0.4 of its

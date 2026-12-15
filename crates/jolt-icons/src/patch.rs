@@ -6,6 +6,8 @@ use std::borrow::Cow;
 
 use jolt_theme::Color;
 
+use crate::GrayFilter;
+
 const ATTRIBUTES: [(&str, &str); 3] = [
     ("fill=\"", "fill-opacity"),
     ("stroke=\"", "stroke-opacity"),
@@ -16,12 +18,23 @@ const ATTRIBUTES: [(&str, &str); 3] = [
 /// `from` color in `palette` replaced by its `to` color. A `to` color with alpha also gets the
 /// matching opacity attribute. Returns the input unchanged when nothing matches.
 pub fn patch_colors<'a>(svg: &'a [u8], palette: &[(Color, Color)]) -> Cow<'a, [u8]> {
-    let Ok(text) = std::str::from_utf8(svg) else {
-        return Cow::Borrowed(svg);
-    };
     if palette.is_empty() {
         return Cow::Borrowed(svg);
     }
+    map_colors(svg, |color| palette.iter().find(|(from, _)| same_rgb(*from, color)).map(|(_, to)| *to))
+}
+
+/// Returns `svg` with its colors passed through `filter`, the disabled look of an icon.
+pub fn gray_out<'a>(svg: &'a [u8], filter: &GrayFilter) -> Cow<'a, [u8]> {
+    map_colors(svg, |color| Some(filter.filter(color)))
+}
+
+/// Replaces the hex colors of the `fill`, `stroke` and `stop-color` attributes with what `map`
+/// returns for them; `None` keeps a color.
+pub(crate) fn map_colors<'a>(svg: &'a [u8], map: impl Fn(Color) -> Option<Color>) -> Cow<'a, [u8]> {
+    let Ok(text) = std::str::from_utf8(svg) else {
+        return Cow::Borrowed(svg);
+    };
 
     let mut out = String::with_capacity(text.len() + 32);
     let mut rest = text;
@@ -32,10 +45,7 @@ pub fn patch_colors<'a>(svg: &'a [u8], palette: &[(Color, Color)]) -> Cow<'a, [u
         let value = &rest[value_start..value_start + value_len];
         out.push_str(&rest[..value_start]);
 
-        let replacement = Color::from_hex(value)
-            .filter(|_| value.starts_with('#'))
-            .and_then(|color| palette.iter().find(|(from, _)| same_rgb(*from, color)))
-            .map(|(_, to)| *to);
+        let replacement = crate::stroke::parse(value).and_then(&map);
         match replacement {
             Some(to) => {
                 changed = true;
