@@ -30,3 +30,14 @@ pub fn load(cx: &App) {
         log::error!("cannot load the bundled fonts: {error:#}");
     }
 }
+
+/// The OpenType features of UI text. Java2D lays out text without any (no kerning, ligatures or
+/// contextual alternates) unless a font asks for them, and IntelliJ's UI fonts don't.
+pub fn ui_font_features() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("kern".into(), 0), ("liga".into(), 0), ("calt".into(), 0)]))
+}
+
+/// The UI font as a gpui font, with [`ui_font_features`].
+pub fn ui_font(family: &gpui::SharedString) -> gpui::Font {
+    gpui::Font { features: ui_font_features(), ..gpui::font(family.clone()) }
+}

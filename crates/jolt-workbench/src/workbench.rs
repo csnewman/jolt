@@ -464,6 +464,7 @@ impl Render for Workbench {
             .on_drag_move(cx.listener(Self::drag_divider))
             .children(gradient)
             .font_family(font_family)
+            .font_features(jolt_ui::fonts::ui_font_features())
             .text_size(font_size)
             .text_color(foreground)
             .child(toolbar)

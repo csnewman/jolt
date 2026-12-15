@@ -12,7 +12,7 @@
 use gpui::{Edges, Hsla, Pixels, px};
 use jolt_theme::{Insets, Size};
 
-use crate::Theme;
+use crate::{Theme, edges};
 
 /// IntelliJ's `arc` values are corner diameters; gpui wants radii.
 fn radius(arc: i32) -> Pixels {
@@ -254,65 +254,119 @@ pub mod tool_window {
 }
 
 pub mod editor_tabs {
+    //! `JBUI.CurrentTheme.EditorTabs`, the editor tab layout of `JBEditorTabs` and `TabLabel`, and
+    //! the colors of `IslandsTabPainter`.
+
     use super::*;
 
     pub fn background(t: &Theme) -> Hsla {
         t.color_chain(&["EditorTabs.background", "ToolWindow.background"], 0x1E1F22)
     }
 
-    /// Height of the tab row (`JBUI.CurrentTheme.TabbedPane.TAB_HEIGHT` in the New UI).
-    pub fn height(t: &Theme) -> Pixels {
-        t.px("EditorTabs.tabHeight", if t.is_compact() { 32 } else { 40 })
+    /// `editorTabRowHeight()`: the tool window header height, which the tab labels fill.
+    pub fn row_height(t: &Theme) -> Pixels {
+        super::tool_window::header_height(t)
     }
 
-    /// `EditorTabs.tabInsets`. The Islands theme uses negative vertical insets; only the
-    /// horizontal ones apply here.
+    /// `TabTheme.topBorderThickness`: the tabs border above the labels, also the
+    /// `layoutInsets.top` the labels and the editor below them start after.
+    pub const TOP_BORDER: Pixels = px(1.);
+
+    /// `IslandsTabPainter.firstTabOffset`: before the first tab.
+    pub const FIRST_TAB_OFFSET: Pixels = px(3.);
+
+    /// `JBTabsImpl.getActionsInsets` for horizontal tabs in the New UI: around the tab row actions.
+    pub fn actions_insets(_t: &Theme) -> Edges<Pixels> {
+        edges(Insets::new(0, 5, 0, 8))
+    }
+
+    /// `EditorTabs.tabInsets`: the tab label's insets (negative vertically in the New UI).
     pub fn tab_insets(t: &Theme) -> Edges<Pixels> {
-        t.insets("EditorTabs.tabInsets", Insets::new(-4, 12, -4, 12))
+        t.insets("EditorTabs.tabInsets", Insets::new(-7, 8, -7, 8))
     }
 
+    /// `EditorTabs.tabContentActionsRightInsets`: around the label content when the close button
+    /// is on the right.
+    pub fn content_insets(t: &Theme) -> Edges<Pixels> {
+        t.insets("EditorTabs.tabContentActionsRightInsets", Insets::new(0, 4, 0, 6))
+    }
+
+    /// `EditorTabbedContainer`'s `iconTextGap`.
+    pub const ICON_TEXT_GAP: Pixels = px(4.);
+
+    /// The text of tabs other than the selected one.
     pub fn foreground(t: &Theme) -> Hsla {
-        t.color_chain(&["EditorTabs.foreground", "Label.foreground"], 0xDFE1E5)
+        t.color_chain(&["Label.foreground", "*.foreground"], 0xDFE1E5)
     }
 
-    pub fn selected_foreground(t: &Theme) -> Hsla {
-        t.color_chain(&["EditorTabs.underlinedTabForeground", "EditorTabs.selectedForeground", "Label.foreground"], 0xFFFFFF)
-    }
-
-    /// Islands tab painter: the selected tab's fill and border, when the editor is focused.
-    pub fn selected_background(t: &Theme, active: bool) -> Hsla {
+    /// The selected tab's text: `underlinedTabForeground` while the tabs have focus, else
+    /// `underlinedTabInactiveForeground` (`TabLabel.getActiveTextColor`, `IslandsTabTheme`).
+    pub fn selected_foreground(t: &Theme, active: bool) -> Hsla {
         if active {
-            t.color_or("EditorTabs.underlinedTabBackground", 0x343E51)
+            t.color_opt("EditorTabs.underlinedTabForeground")
+                .or_else(|| t.color_opt("DefaultTabs.underlinedTabForeground"))
+                .unwrap_or_else(|| foreground(t))
         } else {
-            t.color_or("EditorTabs.inactiveUnderlinedTabBackground", 0x2B2D30)
+            t.color_opt("EditorTabs.underlinedTabInactiveForeground")
+                .unwrap_or_else(|| hsla_rgb(if t.is_dark() { 0xFFFFFF } else { 0x000000 }))
         }
     }
 
-    pub fn selected_border(t: &Theme, active: bool) -> Hsla {
-        if active {
-            t.color_or("EditorTabs.underlinedBorderColor", 0x7F99C3)
-        } else {
-            t.color_or("EditorTabs.inactiveUnderlinedTabBorderColor", 0x7F99C3)
+    /// `EditorTabs.unselectedAlpha`: the icon opacity of tabs that are neither selected nor hovered.
+    pub fn unselected_alpha(t: &Theme) -> f32 {
+        t.float("EditorTabs.unselectedAlpha", 1.)
+    }
+
+    /// `EditorTabs.unselectedBlend`: how far the text of such tabs goes from the background to its
+    /// color (`EditorTabLabel.editLabelForeground`).
+    pub fn unselected_blend(t: &Theme) -> f32 {
+        t.float("EditorTabs.unselectedBlend", 1.)
+    }
+
+    /// `IslandsTabPainter.getColors`: the fill and border of a tab, either possibly absent.
+    pub fn pill_colors(t: &Theme, active: bool, hovered: bool, selected: bool) -> (Option<Hsla>, Option<Hsla>) {
+        let dark = t.is_dark();
+        let hover = || Some(t.color_opt("EditorTabs.hoverBackground").unwrap_or_else(|| hsla_argb(if dark { 0x80343E51 } else { 0x80E5EEFF })));
+        let inactive_border =
+            || Some(t.color_opt("EditorTabs.inactiveUnderlinedTabBorderColor").unwrap_or_else(|| hsla_argb(0x807F99C3)));
+        match (selected, active, hovered) {
+            (true, true, _) => (
+                Some(t.color_or("EditorTabs.underlinedTabBackground", if dark { 0x343E51 } else { 0xE5EEFF })),
+                Some(t.color_or("EditorTabs.underlinedBorderColor", 0x7F99C3)),
+            ),
+            (true, false, true) => (hover(), inactive_border()),
+            (true, false, false) => (t.color_opt("EditorTabs.inactiveUnderlinedTabBackground"), inactive_border()),
+            (false, _, true) => (hover(), t.color_opt("EditorTabs.hoverBorderColor")),
+            (false, _, false) => (t.color_opt("EditorTabs.regularBackground"), t.color_opt("EditorTabs.regularBorderColor")),
         }
     }
 
-    pub fn hover_background(t: &Theme) -> Hsla {
-        t.color_or("EditorTabs.hoverBackground", 0x343E51)
-    }
-
-    /// Height of a tab's rounded background: 28, or 24 in compact mode (`IslandsTabPainter`).
+    /// `IslandsTabPainter.paintTab`: the tab's rounded rectangle is this tall at most...
     pub fn pill_height(t: &Theme) -> Pixels {
         px(if t.is_compact() { 24. } else { 28. })
     }
 
-    /// Horizontal gap around a tab's rounded background (`IslandsTabPainter.getHOffsetUnscaled`).
+    /// ...leaves at least this much of the label above and below it...
+    pub fn pill_min_v_offset(t: &Theme) -> Pixels {
+        px(if t.is_compact() { 4. } else { 8. })
+    }
+
+    /// ...and is this far in from the label's sides (`getHOffsetUnscaled`).
     pub fn pill_h_offset(t: &Theme) -> Pixels {
         px(if t.is_compact() { 2. } else { 4. })
     }
 
-    /// The rounded background uses the main toolbar button arc.
+    /// Its arc is the main toolbar button's.
     pub fn pill_radius(t: &Theme) -> Pixels {
         super::main_toolbar::button_radius(t)
+    }
+
+    fn hsla_rgb(rgb: u32) -> Hsla {
+        crate::hsla(jolt_theme::Color::from_rgb(rgb))
+    }
+
+    fn hsla_argb(argb: u32) -> Hsla {
+        crate::hsla(jolt_theme::Color::rgba((argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8))
     }
 }
 

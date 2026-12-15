@@ -73,6 +73,11 @@ impl FontMetrics {
     }
 }
 
+/// `FontMetrics.stringWidth`: Java rounds the advance sum to the nearest pixel.
+pub fn string_width(advance: Pixels) -> Pixels {
+    px((f32::from(advance) + 0.5).floor())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,21 +1,25 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsTabPainter.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorEmptyTextPainter.java
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorTabbedContainer.kt (EditorTabLabel)
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/TabLabel.kt
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (layoutComp, entry point position)
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayout.java
 
 //! The editor area: editor tabs over the open file's editor.
 
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, TextRun, Window, div, point, prelude::FluentBuilder as _, px, relative, size,
 };
 use jolt_editor::{Editor, Opened};
 use jolt_ui::current_theme::{editor, editor_tabs};
 use jolt_ui::icons::general;
-use jolt_ui::{ActiveTheme, icon};
+use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::project_view::file_icon;
 
@@ -100,21 +104,47 @@ impl EditorArea {
         Some(tab.path.strip_prefix(&self.root).unwrap_or(&tab.path))
     }
 
-    fn render_tab(&self, index: usize, focused: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// A tab label (`EditorTabLabel`): the Islands rounded rectangle behind the file icon, name and
+    /// close button. The label fills the tab row; its insets are negative vertically, and the
+    /// content is centered in what they give (`Centerizer`).
+    fn render_tab(&self, index: usize, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let tab = &self.tabs[index];
         let selected = self.active == Some(index);
         let group = SharedString::from(format!("editor-tab-{index}"));
-        let insets = editor_tabs::tab_insets(theme);
-        let hover = editor_tabs::hover_background(theme);
-        let foreground =
-            if selected { editor_tabs::selected_foreground(theme) } else { editor_tabs::foreground(theme) };
+        let geometry = TabGeometry::new(&tab.name, window, cx);
+
+        let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
+        // Tabs that are neither selected nor hovered are dimmed (`EditorTabLabel.paintDimmed`).
+        let dimmed = blend(editor_tabs::background(theme), text, editor_tabs::unselected_blend(theme));
+        let alpha = editor_tabs::unselected_alpha(theme);
+        let (fill, border) = editor_tabs::pill_colors(theme, active, false, selected);
+        let (hover_fill, hover_border) = editor_tabs::pill_colors(theme, active, true, selected);
+
+        let pill = div()
+            .absolute()
+            .left(geometry.pill.origin.x)
+            .top(geometry.pill.origin.y)
+            .w(geometry.pill.size.width)
+            .h(geometry.pill.size.height)
+            .rounded(editor_tabs::pill_radius(theme))
+            .border_1()
+            .border_color(border.unwrap_or(gpui::transparent_black()))
+            .when_some(fill, |d, fill| d.bg(fill))
+            .group_hover(group.clone(), move |s| {
+                let s = s.border_color(hover_border.unwrap_or(gpui::transparent_black()));
+                match hover_fill {
+                    Some(fill) => s.bg(fill),
+                    None => s,
+                }
+            });
 
         let close = div()
             .id(("close-tab", index))
-            .flex_none()
+            .absolute()
+            .left(geometry.close_x)
+            .top(geometry.icon_y)
             .size(px(16.))
-            .rounded(px(3.))
             .child(icon(general::CLOSE_SMALL))
             .when(!selected, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -122,36 +152,71 @@ impl EditorArea {
 
         div()
             .id(("editor-tab", index))
-            .group(group)
+            .group(group.clone())
+            .relative()
+            .flex_none()
+            .w(geometry.width)
             .h_full()
-            .flex()
-            .items_center()
-            .px(editor_tabs::pill_h_offset(theme))
+            .child(pill)
             .child(
                 div()
-                    .h(editor_tabs::pill_height(theme))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .pl(insets.left)
-                    .pr(px(4.))
-                    .rounded(editor_tabs::pill_radius(theme))
-                    .border_1()
-                    .text_color(foreground)
-                    .map(|d| {
-                        if selected {
-                            d.bg(editor_tabs::selected_background(theme, focused))
-                                .border_color(editor_tabs::selected_border(theme, focused))
-                        } else {
-                            d.border_color(gpui::transparent_black()).hover(move |s| s.bg(hover))
-                        }
-                    })
-                    .child(icon(file_icon(&tab.name)))
-                    .child(div().whitespace_nowrap().child(tab.name.clone()))
-                    .child(close),
+                    .absolute()
+                    .left(geometry.icon_x)
+                    .top(geometry.icon_y)
+                    .when(!selected, |d| d.opacity(alpha).group_hover(group.clone(), |s| s.opacity(1.)))
+                    .child(icon(file_icon(&tab.name))),
             )
+            .child(
+                div()
+                    .absolute()
+                    .left(geometry.text_x)
+                    .top(geometry.text_top)
+                    .line_height(geometry.text_line_height)
+                    .whitespace_nowrap()
+                    .text_color(if selected { text } else { dimmed })
+                    .when(!selected, |d| d.group_hover(group, move |s| s.text_color(text)))
+                    .child(tab.name.clone()),
+            )
+            .child(close)
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close(index, cx)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(index, window, cx)))
+    }
+
+    /// The tab row: the labels from `FIRST_TAB_OFFSET`, overlapping by the border thickness
+    /// (`JBTabsImpl.tabHGap`), and the entry point button (⋮) at the right end.
+    fn render_tab_row(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let active = window.is_window_active() && self.focus_handle.contains_focused(window, cx);
+        let row_height = editor_tabs::row_height(theme);
+        let actions = editor_tabs::actions_insets(theme);
+        let button = jolt_ui::current_theme::action_button::size(theme);
+        let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.render_tab(index, active, window, cx)).collect();
+        div()
+            .id("editor-tabs")
+            .relative()
+            .flex_none()
+            .h(editor_tabs::TOP_BORDER + row_height)
+            .child(
+                div()
+                    .id("editor-tab-labels")
+                    .absolute()
+                    .top(editor_tabs::TOP_BORDER)
+                    .left(editor_tabs::FIRST_TAB_OFFSET)
+                    .right(actions.left + button + actions.right)
+                    .h(row_height)
+                    .flex()
+                    .gap(-editor_tabs::TOP_BORDER)
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            // `getEntryPointRect` then `centerEntryPointToolbarPosition`, which moves it 2px right.
+            .child(
+                div()
+                    .absolute()
+                    .right(actions.right - px(2.))
+                    .top(editor_tabs::TOP_BORDER + ((row_height - button) / 2.).floor())
+                    .child(ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL)),
+            )
     }
 
     fn render_notice(&self, text: SharedString, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -208,36 +273,98 @@ impl EditorArea {
 
 impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus_handle.contains_focused(window, cx);
+        let window: &Window = window;
         let cx: &Context<Self> = cx;
-        let theme = cx.theme();
-        let tabs_height = editor_tabs::height(theme);
-        let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.render_tab(index, focused, cx)).collect();
-
         let content = match self.active.and_then(|index| self.tabs.get(index)).map(|tab| &tab.content) {
             Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
             Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
             None => self.render_empty(cx).into_any_element(),
         };
 
+        // The editor starts below the tab row (`JBTabsImpl.layoutComp`: the layout insets plus the
+        // header height).
         div()
             .id("editor-area")
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()
             .flex_col()
-            .when(!tabs.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("editor-tabs")
-                        .h(tabs_height)
-                        .flex_none()
-                        .flex()
-                        .pl(px(3.))
-                        .overflow_x_scroll()
-                        .children(tabs),
-                )
-            })
+            .when(!self.tabs.is_empty(), |d| d.child(self.render_tab_row(window, cx)))
             .child(div().flex_1().min_h_0().child(content))
     }
+}
+
+/// Where the parts of a tab label go, from its top-left corner.
+struct TabGeometry {
+    width: Pixels,
+    pill: Bounds<Pixels>,
+    icon_x: Pixels,
+    icon_y: Pixels,
+    text_x: Pixels,
+    text_top: Pixels,
+    text_line_height: Pixels,
+    close_x: Pixels,
+}
+
+impl TabGeometry {
+    fn new(name: &SharedString, window: &Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        let row_height = editor_tabs::row_height(theme);
+        let insets = editor_tabs::tab_insets(theme);
+        let content = editor_tabs::content_insets(theme);
+        let icon_size = px(16.);
+
+        // The label content (`SimpleColoredComponent`, no ipad) is as tall as the text or the
+        // icon, centered in the label less its insets; the icon is centered in it too.
+        let content_top = insets.top;
+        let content_height = f32::from(row_height - insets.top - insets.bottom) as i32;
+        let component_height = metrics.height.max(16);
+        let component_y = f32::from(content_top) as i32 + (content_height / 2 - component_height / 2);
+        let icon_y = component_y + (component_height - 16) / 2;
+        let baseline = component_y + metrics.colored_component_baseline(component_height);
+
+        let run = TextRun {
+            len: name.len(),
+            font: jolt_ui::fonts::ui_font(&theme.ui_font_family),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        // `SimpleColoredComponent.computePreferredSize` rounds the icon, gap and text width up.
+        let text_width = window.text_system().shape_line(name.clone(), theme.ui_font_size, &[run], None).width.ceil();
+
+        let icon_x = insets.left + content.left;
+        let text_x = icon_x + icon_size + editor_tabs::ICON_TEXT_GAP;
+        let close_x = text_x + text_width + content.right;
+        let width = close_x + icon_size + insets.right;
+
+        // `IslandsTabPainter.paintTab`.
+        let h_offset = editor_tabs::pill_h_offset(theme);
+        let full_height = editor_tabs::pill_height(theme);
+        let v_offset = (row_height - full_height).max(editor_tabs::pill_min_v_offset(theme));
+        let pill = Bounds::new(
+            point(h_offset, (v_offset / 2.).floor()),
+            size(width - h_offset * 2., row_height - v_offset),
+        );
+
+        Self {
+            width,
+            pill,
+            icon_x,
+            icon_y: px(icon_y as f32),
+            text_x,
+            text_top: metrics.top_for_baseline(baseline),
+            text_line_height: metrics.line_height(),
+            close_x,
+        }
+    }
+}
+
+/// `ColorUtil.blendColorsInRgb`: `ratio` of the way from `from` to `to`.
+fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
+    let (a, b) = (from.to_rgb(), to.to_rgb());
+    let mix = |x: f32, y: f32| x + (y - x) * ratio;
+    gpui::Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
 }
