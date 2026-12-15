@@ -1,6 +1,8 @@
 //! Jolt: `jolt [project] [file...]` opens the project (the current directory by default) and the
 //! given files in it, like IntelliJ's command-line launcher.
 
+#[cfg(feature = "debug-port")]
+mod debug_port;
 mod menus;
 
 use std::path::PathBuf;
@@ -43,6 +45,8 @@ fn main() {
             })
         })
         .detach_and_log_err(cx);
+        #[cfg(feature = "debug-port")]
+        debug_port::start(cx);
         cx.activate(true);
     });
 }

@@ -16,3 +16,8 @@ jolt-theme.workspace = true
 jolt-ui.workspace = true
 jolt-workbench.workspace = true
 log.workspace = true
+
+[features]
+# A control port for development (see `debug_port`): input events and frame captures over a Unix
+# socket named by `JOLT_DEBUG_SOCKET`. Not for release builds.
+debug-port = ["gpui_platform/test-support"]

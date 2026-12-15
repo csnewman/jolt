@@ -85,6 +85,15 @@ they stay fast to build and test.
 5. **Editor shell**: text rendering with the Islands editor color scheme, gutter, caret, selection.
 6. **Dialogs**: the settings dialog shell and the welcome screen.
 
+## Testing the UI
+
+Build with the `debug-port` feature and set `JOLT_DEBUG_SOCKET` to a socket path to control a running
+Jolt: `cargo run -p jolt --features debug-port` with `JOLT_DEBUG_SOCKET=/tmp/jolt.sock`. The port takes
+one command per line (`move`, `down`, `up`, `click`, `scroll`, `key`, `capture PATH`, `size`; see
+`crates/jolt/src/debug_port.rs`). It feeds input straight to the window and renders frames offscreen,
+so it works while the screen is locked. `JOLT_SCROLLBAR_STYLE=legacy` or `overlay` fixes the scroll
+bar style, which otherwise follows the system's.
+
 ## Conventions
 
 - Files ported from IntelliJ start with the original copyright line and a line naming the source:

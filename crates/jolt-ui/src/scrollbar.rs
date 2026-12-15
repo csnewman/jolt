@@ -7,11 +7,15 @@
 // - platform/platform-api/src/com/intellij/ui/components/TwoWayAnimator.kt
 // - platform/util/ui/src/com/intellij/ui/MixedColorProducer.java
 
-//! Scroll bars in the macOS overlay style (`MacScrollBarUI` on a non-opaque `JBScrollBar`): an
-//! 11px thumb that appears when the content scrolls and fades out 700ms later, widening to 14px
-//! with a faint track while the pointer is over it. The owner lays the bar over its content along
-//! the right or bottom edge (`JBScrollPane.Layout`), tells it the scrolled range each frame, and is
-//! asked to scroll when the bar is dragged or clicked.
+//! macOS scroll bars (`MacScrollBarUI`), in the style the system prefers (`NSScroller`):
+//! - overlay (a non-opaque `JBScrollBar`): an 11px thumb over the content that appears when it
+//!   scrolls and fades out 700ms later, widening to 14px with a faint track while hovered;
+//! - legacy (opaque, as with "Show scroll bars: Always" or a mouse attached): a 14px bar beside the
+//!   content whose 10px thumb always shows and brightens while hovered.
+//!
+//! The owner places the bar along the right or bottom edge (`JBScrollPane.Layout`), leaving room for
+//! it in the legacy style, tells it the scrolled range each frame, and is asked to scroll when the
+//! bar is dragged or clicked.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -26,9 +30,66 @@ use jolt_theme::Color;
 
 use crate::{ActiveTheme, Theme, hsla};
 
-/// `MacScrollBarUI`'s thickness: 14 when expanded, 11 at rest.
+/// `MacScrollBarUI`'s thickness: 14, and 11 for a collapsed overlay track.
 pub const THICKNESS: Pixels = px(14.);
 const THICKNESS_MIN: f32 = 11.;
+
+/// The scroll bar style the system prefers (`MacScrollbarStyle`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    Overlay,
+    Legacy,
+}
+
+struct CurrentStyle(Style);
+
+impl gpui::Global for CurrentStyle {}
+
+/// The current style.
+pub fn style(cx: &App) -> Style {
+    cx.try_global::<CurrentStyle>().map_or(Style::Overlay, |current| current.0)
+}
+
+/// Follows the system's scroll bar style (`MacScrollBarUI.CURRENT_STYLE`), which changes when a
+/// mouse is attached or the setting changes.
+pub fn watch_style(cx: &mut App) {
+    // `JOLT_SCROLLBAR_STYLE=legacy|overlay` fixes the style, for development.
+    let forced = match std::env::var("JOLT_SCROLLBAR_STYLE").as_deref() {
+        Ok("legacy") => Some(Style::Legacy),
+        Ok("overlay") => Some(Style::Overlay),
+        _ => None,
+    };
+    if let Some(style) = forced {
+        cx.set_global(CurrentStyle(style));
+        return;
+    }
+    cx.set_global(CurrentStyle(preferred_style()));
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.update(|cx| {
+                let style = preferred_style();
+                if style != self::style(cx) {
+                    cx.set_global(CurrentStyle(style));
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
+fn preferred_style() -> Style {
+    use objc2_app_kit::{NSScroller, NSScrollerStyle};
+    let Some(main_thread) = objc2::MainThreadMarker::new() else { return Style::Overlay };
+    if NSScroller::preferredScrollerStyle(main_thread) == NSScrollerStyle::Legacy { Style::Legacy } else { Style::Overlay }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn preferred_style() -> Style {
+    Style::Legacy
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
@@ -115,6 +176,9 @@ impl Scrollbar {
     /// `MacScrollBarAnimationBehavior.onThumbMove`: the content moved, so show the thumb at once
     /// and hide it 700ms after the last move unless the pointer is over the track.
     pub fn thumb_moved(&mut self, cx: &mut Context<Self>) {
+        if style(cx) == Style::Legacy {
+            return;
+        }
         if !self.track_hovered && self.thumb.value() == 0. {
             self.track.rewind(false);
         }
@@ -150,7 +214,10 @@ impl Scrollbar {
             return;
         }
         self.track_hovered = hovered;
-        if hovered {
+        if style(cx) == Style::Legacy {
+            self.animate(Which::Track, hovered, cx);
+            self.animate(Which::Thumb, hovered, cx);
+        } else if hovered {
             self.animate(Which::Track, true, cx);
         } else {
             self.animate(Which::Thumb, false, cx);
@@ -214,15 +281,16 @@ impl Scrollbar {
         .detach();
     }
 
-    /// `isTrackClickable` and `isThumbShown` for a non-opaque bar on macOS.
-    fn track_clickable(&self) -> bool {
-        self.track.value() > 0. && self.thumb.value() > 0.
+    /// `isTrackClickable`: always for an opaque bar, while hovered and shown for an overlay one.
+    fn track_clickable(&self, style: Style) -> bool {
+        style == Style::Legacy || (self.track.value() > 0. && self.thumb.value() > 0.)
     }
 
     fn mouse_down(&mut self, position: Point<Pixels>, geometry: &Geometry, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let thumb_shown = self.thumb.value() > 0.;
+        let style = style(cx);
+        let thumb_shown = style == Style::Legacy || self.thumb.value() > 0.;
         let on_thumb = geometry.thumb.is_some_and(|thumb| thumb.contains(&position));
-        if !self.track_clickable() && !(thumb_shown && on_thumb) {
+        if !self.track_clickable(style) && !(thumb_shown && on_thumb) {
             // Clicks through an invisible bar reach the content.
             return false;
         }
@@ -313,23 +381,41 @@ impl Scrollbar {
         (self.scroll_to)(px(value), window, cx);
     }
 
-    fn colors(&self, theme: &Theme) -> Colors {
+    /// `ScrollBarPainter`'s colors: the editor color scheme's for editor scroll bars, else the
+    /// theme's, else the defaults; the `Transparent` keys for an overlay bar.
+    fn colors(&self, theme: &Theme, style: Style) -> Colors {
         let color = |key: &str, light: u32, dark: u32| -> Hsla {
             let from_scheme = if self.scheme_colors { theme.editor_scheme().color(key) } else { None };
-            let value = from_scheme
+            from_scheme
                 .map(hsla)
                 .or_else(|| theme.color_opt(key))
-                .unwrap_or_else(|| hsla(argb(if theme.is_dark() { dark } else { light })));
-            value
+                .unwrap_or_else(|| hsla(argb(if theme.is_dark() { dark } else { light })))
         };
-        Colors {
-            track: color("ScrollBar.Mac.Transparent.trackColor", 0x00808080, 0x00808080),
-            track_hovered: color("ScrollBar.Mac.Transparent.hoverTrackColor", 0x1A808080, 0x1A808080),
-            thumb: color("ScrollBar.Mac.Transparent.thumbColor", 0x00000000, 0x00808080),
-            thumb_hovered: color("ScrollBar.Mac.Transparent.hoverThumbColor", 0x80000000, 0x8C808080),
-            thumb_border: color("ScrollBar.Mac.Transparent.thumbBorderColor", 0x00000000, 0x00262626),
-            thumb_border_hovered: color("ScrollBar.Mac.Transparent.hoverThumbBorderColor", 0x80000000, 0x8C262626),
+        match style {
+            Style::Overlay => Colors {
+                track: color("ScrollBar.Mac.Transparent.trackColor", 0x00808080, 0x00808080),
+                track_hovered: color("ScrollBar.Mac.Transparent.hoverTrackColor", 0x1A808080, 0x1A808080),
+                thumb: color("ScrollBar.Mac.Transparent.thumbColor", 0x00000000, 0x00808080),
+                thumb_hovered: color("ScrollBar.Mac.Transparent.hoverThumbColor", 0x80000000, 0x8C808080),
+                thumb_border: color("ScrollBar.Mac.Transparent.thumbBorderColor", 0x00000000, 0x00262626),
+                thumb_border_hovered: color("ScrollBar.Mac.Transparent.hoverThumbBorderColor", 0x80000000, 0x8C262626),
+            },
+            Style::Legacy => Colors {
+                track: color("ScrollBar.Mac.trackColor", 0x00808080, 0x00808080),
+                track_hovered: color("ScrollBar.Mac.hoverTrackColor", 0x00808080, 0x00808080),
+                thumb: color("ScrollBar.Mac.thumbColor", 0x33000000, 0x59808080),
+                thumb_hovered: color("ScrollBar.Mac.hoverThumbColor", 0x80000000, 0x8C808080),
+                thumb_border: color("ScrollBar.Mac.thumbBorderColor", 0x33000000, 0x59262626),
+                thumb_border_hovered: color("ScrollBar.Mac.hoverThumbBorderColor", 0x80000000, 0x8C262626),
+            },
         }
+    }
+
+    /// Whether the bar takes room from the content: an opaque bar that has a thumb
+    /// (`verticalScrollBarNeedsSpace` with an as-needed policy).
+    pub fn takes_space(&self, cx: &App) -> bool {
+        let range = self.range.get();
+        style(cx) == Style::Legacy && range.content > range.viewport
     }
 }
 
@@ -443,12 +529,14 @@ impl Geometry {
 
     /// `DefaultScrollBarUI.paint(painter)`: the painted part of `bounds`, narrower by the track
     /// offset while the track is collapsed (`getTrackOffset`).
-    fn painted(bounds: Bounds<Pixels>, axis: Axis, track_frame: f32) -> Bounds<Pixels> {
+    fn painted(bounds: Bounds<Pixels>, axis: Axis, track_frame: f32, style: Style) -> Bounds<Pixels> {
         let thickness = match axis {
             Axis::Vertical => bounds.size.width,
             Axis::Horizontal => bounds.size.height,
         };
-        let offset = f32::from(thickness) - THICKNESS_MIN;
+        // An opaque track never collapses: its least thickness is its thickness.
+        let minimal = if style == Style::Legacy { f32::from(THICKNESS) } else { THICKNESS_MIN };
+        let offset = f32::from(thickness) - minimal;
         let offset = if offset <= 0. {
             0.
         } else if track_frame <= 0. {
@@ -483,7 +571,8 @@ impl Render for Scrollbar {
         let axis = self.axis;
         let range = self.range.clone();
         let last = self.last.clone();
-        let colors = self.colors(cx.theme());
+        let style = style(cx);
+        let colors = self.colors(cx.theme(), style);
         let track_frame = self.track.value();
         let thumb_frame = self.thumb.value();
         div().size_full().child(
@@ -503,36 +592,43 @@ impl Render for Scrollbar {
                         }
                     }
 
-                    // `MacScrollBarUI.paintTrack`: only while both the track and the thumb show.
-                    if track_frame > 0. && thumb_frame > 0. {
+                    // `MacScrollBarUI.paintTrack`: always for an opaque bar, else only while both the
+                    // track and the thumb show.
+                    if style == Style::Legacy || (track_frame > 0. && thumb_frame > 0.) {
                         let fill = mix(colors.track, colors.track_hovered, track_frame);
                         if fill.a > 0. {
-                            window.paint_quad(gpui::fill(Geometry::painted(geometry.track, axis, track_frame), fill));
+                            window.paint_quad(gpui::fill(Geometry::painted(geometry.track, axis, track_frame, style), fill));
                         }
                     }
-                    // `ScrollBarPainter.Thumb.paint` with the Mac margin: 1 with a border, 2 without,
-                    // and fully rounded ends.
+                    // `paintThumb`: an opaque bar's thumb always shows, 1px in ("small"); then
+                    // `ScrollBarPainter.Thumb.paint` with the Mac margin, 1 with a border and 2
+                    // without, and fully rounded ends.
                     if let Some(thumb) = geometry.thumb
-                        && thumb_frame > 0.
+                        && (style == Style::Legacy || thumb_frame > 0.)
                     {
                         let fill = mix(colors.thumb, colors.thumb_hovered, thumb_frame);
                         let border = mix(colors.thumb_border, colors.thumb_border_hovered, thumb_frame);
                         let has_border = fill != border;
-                        let margin = px(if has_border { 1. } else { 2. });
-                        let painted = Geometry::painted(thumb, axis, track_frame);
+                        let small = if style == Style::Legacy { 1. } else { 0. };
+                        let margin = px(small + if has_border { 1. } else { 2. });
+                        let painted = Geometry::painted(thumb, axis, track_frame, style);
                         let inner = Bounds::new(
                             point(painted.origin.x + margin, painted.origin.y + margin),
                             size(painted.size.width - margin * 2., painted.size.height - margin * 2.),
                         );
                         let radius = inner.size.width.min(inner.size.height) / 2.;
-                        window.paint_quad(quad(
-                            inner,
-                            radius,
-                            fill,
-                            if has_border { px(1.) } else { px(0.) },
-                            border,
-                            BorderStyle::Solid,
-                        ));
+                        // `RectanglePainter.paint`: with an outline, the fill is 1px inside it with an
+                        // arc 2 smaller, and the outline is stroked inside the bounds.
+                        if has_border {
+                            let fill_bounds = Bounds::new(
+                                point(inner.origin.x + px(1.), inner.origin.y + px(1.)),
+                                size(inner.size.width - px(2.), inner.size.height - px(2.)),
+                            );
+                            window.paint_quad(gpui::fill(fill_bounds, fill).corner_radii(radius - px(1.)));
+                            window.paint_quad(quad(inner, radius, gpui::transparent_black(), px(1.), border, BorderStyle::Solid));
+                        } else {
+                            window.paint_quad(gpui::fill(inner, fill).corner_radii(radius));
+                        }
                     }
 
                     let handler_entity = entity.clone();
@@ -628,10 +724,10 @@ mod tests {
 
     #[test]
     fn collapsed_track_paints_eleven_pixels() {
-        let painted = Geometry::painted(bar(400.), Axis::Vertical, 0.);
+        let painted = Geometry::painted(bar(400.), Axis::Vertical, 0., Style::Overlay);
         assert_eq!(painted.size.width, px(11.));
         assert_eq!(painted.origin.x, px(3.));
-        let expanded = Geometry::painted(bar(400.), Axis::Vertical, 1.);
+        let expanded = Geometry::painted(bar(400.), Axis::Vertical, 1., Style::Overlay);
         assert_eq!(expanded.size.width, THICKNESS);
     }
 }

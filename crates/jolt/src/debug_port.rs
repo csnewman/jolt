@@ -1,0 +1,156 @@
+//! A control port for development and testing, built with the `debug-port` feature and enabled by
+//! setting `JOLT_DEBUG_SOCKET` to a socket path. Each connection sends lines and gets one reply
+//! line per command (`ok`, a value, or `error: ...`). Coordinates are window points.
+//!
+//! - `move X Y`, `down X Y`, `up X Y`, `click X Y`: mouse input; `move` while the button is down drags.
+//! - `scroll X Y DX DY`: a precise (pixel) scroll at a point.
+//! - `key KEYSTROKE`: a key press such as `cmd-o` or `down`.
+//! - `capture PATH`: renders the current frame offscreen and saves it as a PNG, which works when
+//!   the screen is locked or the window is hidden. Every command draws a frame first, since none
+//!   are drawn while the screen is locked.
+//! - `size`: the window's content size.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use gpui::{
+    App, AsyncApp, Keystroke, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window, point, px,
+};
+
+type Request = (String, mpsc::Sender<String>);
+
+pub fn start(cx: &mut App) {
+    let Ok(path) = std::env::var("JOLT_DEBUG_SOCKET") else { return };
+    let _ = std::fs::remove_file(&path);
+    let listener = match UnixListener::bind(&path) {
+        Ok(listener) => listener,
+        Err(error) => {
+            log::error!("debug port: cannot listen on {path}: {error}");
+            return;
+        }
+    };
+    log::info!("debug port listening on {path}");
+    let (requests, incoming) = mpsc::channel::<Request>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let requests = requests.clone();
+            std::thread::spawn(move || {
+                let Ok(mut writer) = stream.try_clone() else { return };
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    let (reply, answer) = mpsc::channel();
+                    if requests.send((line, reply)).is_err() {
+                        return;
+                    }
+                    let answer = answer.recv().unwrap_or_else(|_| "error: no answer".into());
+                    if writeln!(writer, "{answer}").is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let mut state = State::default();
+        loop {
+            while let Ok((line, reply)) = incoming.try_recv() {
+                let answer = cx.update(|cx| state.handle(&line, cx));
+                let _ = reply.send(answer);
+            }
+            cx.background_executor().timer(Duration::from_millis(5)).await;
+        }
+    })
+    .detach();
+}
+
+#[derive(Default)]
+struct State {
+    pressed: Option<MouseButton>,
+}
+
+impl State {
+    fn handle(&mut self, line: &str, cx: &mut App) -> String {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let Some((&command, args)) = parts.split_first() else { return "error: empty command".into() };
+        let number = |index: usize| args.get(index).and_then(|value| value.parse::<f32>().ok());
+        let Some(window) = cx.windows().first().copied() else { return "error: no window".into() };
+        let result = window.update(cx, |_, window: &mut Window, cx: &mut App| -> Result<String, String> {
+            let at = || match (number(0), number(1)) {
+                (Some(x), Some(y)) => Ok(point(px(x), px(y))),
+                _ => Err("expected X Y".to_string()),
+            };
+            match command {
+                "move" => {
+                    let position = at()?;
+                    let event = MouseMoveEvent { position, pressed_button: self.pressed, modifiers: Modifiers::default() };
+                    window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                }
+                "down" | "up" | "click" => {
+                    let position = at()?;
+                    if command != "up" {
+                        self.pressed = Some(MouseButton::Left);
+                        let event = MouseDownEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                            first_mouse: false,
+                        };
+                        window.dispatch_event(PlatformInput::MouseDown(event), cx);
+                    }
+                    if command != "down" {
+                        self.pressed = None;
+                        let event =
+                            MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
+                        window.dispatch_event(PlatformInput::MouseUp(event), cx);
+                    }
+                }
+                "scroll" => {
+                    let position = at()?;
+                    let (dx, dy) = (number(2).unwrap_or(0.), number(3).unwrap_or(0.));
+                    let event = ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    };
+                    window.dispatch_event(PlatformInput::Scroll(event), cx);
+                }
+                "key" => {
+                    let source: &'static str = Box::leak(args.join(" ").into_boxed_str());
+                    let keystroke = Keystroke::parse(source).map_err(|error| error.to_string())?;
+                    let down = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
+                    window.dispatch_event(PlatformInput::KeyDown(down), cx);
+                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                }
+                "capture" => {
+                    let path = args.first().ok_or("expected PATH")?;
+                    // The display link stops while the screen is locked: draw the frame here.
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let image = window.render_to_image().map_err(|error| error.to_string())?;
+                    image.save(path).map_err(|error| error.to_string())?;
+                    return Ok(format!("{}x{}", image.width(), image.height()));
+                }
+                "size" => {
+                    let size = window.viewport_size();
+                    return Ok(format!("{}x{}", f32::from(size.width), f32::from(size.height)));
+                }
+                _ => return Err(format!("unknown command {command}")),
+            }
+            // Draw as the platform would on its next frame, so hit testing for the next event and
+            // captures see the result even when no frames are presented.
+            window.refresh();
+            window.draw(cx).clear(cx);
+            Ok("ok".into())
+        });
+        match result {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(error)) => format!("error: {error}"),
+            Err(error) => format!("error: {error}"),
+        }
+    }
+}

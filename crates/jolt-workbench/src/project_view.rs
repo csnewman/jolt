@@ -302,6 +302,8 @@ impl Render for ProjectView {
                 .track_scroll(&self.scroll_handle)
                 .pt(tree::insets(cx.theme()).top)
                 .pb(tree::insets(cx.theme()).bottom)
+                // An opaque scroll bar takes its width from the viewport.
+                .pr(if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) })
                 .size_full(),
             )
             .child(
