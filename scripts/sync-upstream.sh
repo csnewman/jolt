@@ -43,6 +43,18 @@ do
   copy "$path" "$themes_dst/$(basename "$path")"
 done
 
+# Editor color schemes: the bundled Default and Darcula schemes and the New UI and Islands schemes.
+schemes_dst="$root/crates/jolt-theme/schemes"
+clear_copies "$schemes_dst"
+for path in \
+  platform/platform-resources/src/DefaultColorSchemesManager.xml \
+  platform/platform-resources/src/themes/expUI/expUI_darkScheme.xml \
+  platform/platform-resources/src/themes/expUI/expUI_lightScheme.xml \
+  platform/platform-resources/src/themes/islands/IslandSchemeDark.xml
+do
+  copy "$path" "$schemes_dst/$(basename "$path")"
+done
+
 # Icons listed in crates/jolt-icons/icons.txt, each with its _dark variant.
 icons_dst="$root/crates/jolt-icons/icons"
 clear_copies "$icons_dst"

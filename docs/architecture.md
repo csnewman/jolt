@@ -35,6 +35,9 @@ Only the open-source code is a reference. Paid JetBrains products (IntelliJ IDEA
 RustRover and the others, trials included) are not studied for Jolt's features or UI. To compare
 Jolt with the real thing, run IntelliJ built from the `intellij-community` source.
 
+Check every change against IntelliJ built from source as it is made, both its look (compare
+screenshots pixel by pixel, all states: focused and not, files open and not) and its behavior.
+
 Theme keys such as `MainToolbar.background` are looked up verbatim, so the theme files work unchanged.
 IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies the display scale.
 
@@ -53,7 +56,11 @@ Planned crates, added when their milestone starts:
 
 - Running actions: `AnAction` implementations, `Presentation` updates and the data context, so menu
   items, toolbars and context menus do something.
-- `jolt-editor`: the editor component, with editor color schemes.
+- `jolt-editor`: the editor component, with editor color schemes. It must stay fast on giant files:
+  a rope-backed document with a line index (no per-line strings for the whole file), layout and text
+  shaping only for visible lines, and IntelliJ's thresholds: above `idea.max.intellisense.filesize`
+  (2.5 MB) language features turn off and the file is not sent to language servers; above
+  `idea.max.content.load.filesize` (20 MB) the file opens read-only in a paged, memory-mapped viewer.
 - `jolt-lsp`: language intelligence through the Language Server Protocol. Jolt does not port IntelliJ's
   language support (its PSI, indexes and language plugins); language servers provide highlighting
   (semantic tokens), completion, diagnostics, navigation, folding, code actions and refactorings.
