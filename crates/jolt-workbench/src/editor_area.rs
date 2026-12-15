@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, TextRun, Window, div, point, prelude::FluentBuilder as _, px, relative, size,
+    StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    size,
 };
 use jolt_editor::{Editor, Opened};
 use jolt_ui::current_theme::{editor, editor_tabs};
@@ -254,44 +255,21 @@ impl EditorArea {
             .child(text)
     }
 
-    /// The hints painted on an empty editor area (`EditorEmptyTextPainter`): 16pt text with 1.8
-    /// line spacing, the lines left-aligned in a block centered horizontally, the first baseline
-    /// at 37.5% of the height. Each hint is the action and its shortcut.
+    /// The hints painted on an empty editor area (`EditorEmptyTextPainter` with `UIUtil.TextPainter`):
+    /// the label font at 16, lines `(height + leading) * 1.8` apart, the first baseline at 37.5% of
+    /// the area's height, and the lines left-aligned in a block 10px wider on each side than the
+    /// widest line, centered horizontally. Each line is an action and its shortcut, which follows
+    /// the action text and a space (two in dark themes); dark themes draw the action text over a
+    /// shadow one pixel right and down.
     fn render_empty(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let text = editor::empty_text_foreground(theme);
-        let shortcut = editor::empty_text_shortcut_foreground(theme);
-        let line_height = px(36.);
-        let hint = |action: &'static str, keys: &'static str| {
-            div()
-                .flex()
-                .gap(px(10.))
-                .child(div().text_color(text).child(action))
-                .child(div().text_color(shortcut).child(keys))
+        let style = EmptyTextStyle {
+            family: theme.ui_font_family.clone(),
+            text: editor::empty_text_foreground(theme),
+            shortcut: editor::empty_text_shortcut_foreground(theme),
+            shadow: theme.is_dark().then(|| gpui::hsla(0., 0., 0., 100. / 255.)),
         };
-        div().size_full().relative().child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                // Moves the first line up so its baseline, not its top, sits at 37.5%.
-                .top(relative(0.375))
-                .mt(-(line_height / 2. + px(6.)))
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .text_size(px(16.))
-                        .line_height(line_height)
-                        .child(hint("Search Everywhere", "⇧ ⇧"))
-                        .child(hint("Go to File", "⇧⌘O"))
-                        .child(hint("Recent Files", "⌘E"))
-                        .child(hint("Navigation Bar", "⌘↑"))
-                        .child(div().text_color(text).child("Drop files here to open them")),
-                ),
-        )
+        canvas(|_, _, _| {}, move |bounds, _, window, cx| style.paint(bounds, window, cx)).size_full()
     }
 }
 
@@ -315,6 +293,73 @@ impl Render for EditorArea {
             .flex_col()
             .when(!self.tabs.is_empty(), |d| d.child(self.render_tab_row(window, cx)))
             .child(div().flex_1().min_h_0().child(content))
+    }
+}
+
+/// The lines of the empty editor area (`DefaultEditorEmptyTextProvider`): Search Everywhere, Project
+/// View (only while the Project tool window is hidden, not yet tracked here), Go to File, Recent
+/// Files, Navigation Bar, then the drop hint. The shortcuts are the macOS keymap's.
+const EMPTY_TEXT_LINES: &[(&str, &str)] = &[
+    ("Search Everywhere", "⇧ ⇧"),
+    ("Go to File", "⇧⌘O"),
+    ("Recent Files", "⌘E"),
+    ("Navigation Bar", "⌘↑"),
+    ("Drop files here to open them", ""),
+];
+
+/// `UIUtil.TextPainter`'s line spacing for the empty editor text.
+const EMPTY_TEXT_LINE_SPACING: f32 = 1.8;
+
+struct EmptyTextStyle {
+    family: SharedString,
+    text: Hsla,
+    shortcut: Hsla,
+    shadow: Option<Hsla>,
+}
+
+impl EmptyTextStyle {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let size = px(16.);
+        let font = jolt_ui::fonts::ui_font(&self.family);
+        let metrics = FontMetrics::new(&self.family, size, FontWeight::NORMAL, cx);
+        let shape = |text: String, color: Hsla, window: &Window| {
+            let run = TextRun { len: text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(text.into(), size, &[run], None)
+        };
+        // `FontMetrics.stringWidth` of each line without its shortcut tags.
+        let java_width = |text: String, window: &Window| -> i32 {
+            f32::from(jolt_ui::text_metrics::string_width(shape(text, self.text, window).width)) as i32
+        };
+        let line_text = |(action, shortcut): &(&str, &str)| {
+            if shortcut.is_empty() { action.to_string() } else { format!("{action} {shortcut}") }
+        };
+        let max_width = EMPTY_TEXT_LINES.iter().map(|line| java_width(line_text(line), window)).max().unwrap_or(0);
+
+        let width = f32::from(bounds.size.width) as i32;
+        let height = f32::from(bounds.size.height) as i32;
+        let x = (width - (max_width + 20)) / 2 + 10;
+        let mut baseline = (height as f64 * 0.375) as i32;
+        let line_height = metrics.line_height();
+        for (action, shortcut) in EMPTY_TEXT_LINES {
+            // The text before the shortcut keeps the space that separates them.
+            let text = if shortcut.is_empty() { action.to_string() } else { format!("{action} ") };
+            let origin = |dx: i32, dy: i32| {
+                point(bounds.origin.x + px((x + dx) as f32), bounds.origin.y + metrics.top_for_baseline(baseline + dy))
+            };
+            if let Some(shadow) = self.shadow {
+                shape(text.clone(), shadow, window).paint(origin(1, 1), line_height, TextAlign::Left, None, window, cx).ok();
+            }
+            shape(text.clone(), self.text, window).paint(origin(0, 0), line_height, TextAlign::Left, None, window, cx).ok();
+            if !shortcut.is_empty() {
+                let extra = if self.shadow.is_some() { " " } else { "" };
+                let offset = java_width(format!("{text}{extra}"), window);
+                shape(shortcut.to_string(), self.shortcut, window)
+                    .paint(origin(offset, 0), line_height, TextAlign::Left, None, window, cx)
+                    .ok();
+            }
+            // `yOffset += (height + leading) * lineSpacing`, an int plus a float truncated.
+            baseline = (baseline as f32 + (metrics.height + metrics.leading) as f32 * EMPTY_TEXT_LINE_SPACING) as i32;
+        }
     }
 }
 

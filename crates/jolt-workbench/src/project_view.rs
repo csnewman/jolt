@@ -1,3 +1,9 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java
+// - platform/ui.tree/src/com/intellij/ui/tree/ui/DefaultTreeUI.java (row and selection bounds)
+// - platform/platform-api/src/com/intellij/ui/SimpleColoredComponent.java (renderer insets)
+
 //! The Project tool window: a tree of the project's files.
 
 use std::collections::HashSet;
@@ -8,6 +14,7 @@ use gpui::{
     IntoElement, KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     UniformListScrollHandle, Window, actions, div, px, uniform_list,
 };
+use jolt_ui::FontMetrics;
 use jolt_ui::current_theme::{tree, window};
 use jolt_ui::icons::{file_types, general, nodes};
 use jolt_ui::{ActiveTheme, icon};
@@ -175,7 +182,6 @@ impl ProjectView {
         let theme = cx.theme();
         let row = &self.rows[index];
         let selected = self.selected == Some(index);
-        let indent = tree::child_indent(theme) * row.depth as f32;
         let expanded = row.is_dir && self.expanded.contains(&row.path);
 
         let chevron = if row.is_dir {
@@ -191,7 +197,7 @@ impl ProjectView {
                 }))
                 .into_any_element()
         } else {
-            div().flex_none().size(px(16.)).into_any_element()
+            div().into_any_element()
         };
 
         let (node_icon, is_root) = if index == 0 {
@@ -212,26 +218,34 @@ impl ProjectView {
         }
 
         let selection = tree::selection_background(theme, focused);
+        let geometry = RowGeometry::new(row.depth + 1, row.is_dir, cx);
         div()
             .id(("row", index))
-            .h(tree::row_height(theme))
+            .relative()
+            .h(geometry.height)
             .w_full()
-            .px(px(12.))
-            .flex()
-            .items_center()
+            // `DefaultTreeUI.paint`: the selection spans the tree less `HORIZONTAL_SELECTION_OFFSET`
+            // (12) on each side, with `Tree.Selection.arc` corners.
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(HORIZONTAL_SELECTION_OFFSET))
+                        .right(px(HORIZONTAL_SELECTION_OFFSET))
+                        .rounded(tree::selection_radius(theme))
+                        .bg(selection),
+                )
+            })
+            .children(geometry.control_x.map(|x| div().absolute().left(x).top(geometry.icon_y).child(chevron)))
+            .child(div().absolute().left(geometry.icon_x).top(geometry.icon_y).child(icon(node_icon)))
             .child(
                 div()
-                    .h_full()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .pl(indent + px(1.))
-                    .rounded(px(4.))
-                    .when(selected, |d| d.bg(selection))
-                    .child(chevron)
-                    // The node icon sits 5px after the expand arrow and 3px before the text.
-                    .child(div().ml(px(1.)).mr(px(-1.)).child(icon(node_icon)))
+                    .absolute()
+                    .left(geometry.text_x)
+                    .top(geometry.text_top)
+                    .line_height(geometry.text_line_height)
                     .child(label),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -264,14 +278,68 @@ impl Render for ProjectView {
                     }),
                 )
                 .track_scroll(&self.scroll_handle)
-                // `Tree.border`.
-                .pt(px(4.))
+                .pt(tree::insets(cx.theme()).top)
+                .pb(tree::insets(cx.theme()).bottom)
                 .size_full(),
             )
     }
 }
 
 use gpui::prelude::FluentBuilder as _;
+
+/// `DefaultTreeUI.HORIZONTAL_SELECTION_OFFSET`.
+const HORIZONTAL_SELECTION_OFFSET: f32 = 12.;
+/// `ClassicPainter.GAP`: the least space between the expand control and the renderer.
+const CLASSIC_PAINTER_GAP: i32 = 2;
+/// The expand control's width: the New UI chevron icons are 16px.
+const CONTROL_WIDTH: i32 = 16;
+
+/// Where a row's parts go, from the tree's left edge (`ClassicPainter` offsets after the tree's
+/// insets, then the renderer's `SimpleColoredComponent` defaults: ipad 1,2, icon-text gap 2, an
+/// empty 1px border before the text).
+struct RowGeometry {
+    height: gpui::Pixels,
+    control_x: Option<gpui::Pixels>,
+    icon_x: gpui::Pixels,
+    icon_y: gpui::Pixels,
+    text_x: gpui::Pixels,
+    text_top: gpui::Pixels,
+    text_line_height: gpui::Pixels,
+}
+
+impl RowGeometry {
+    /// `depth` counts the hidden root, as `TreeUtil.getNodeDepth` does: the project node is 1.
+    fn new(depth: usize, expandable: bool, cx: &App) -> Self {
+        const IPAD_LEFT: i32 = 2;
+        const ICON_TEXT_GAP: i32 = 2;
+        const BORDER_LEFT: i32 = 1;
+        const ICON: i32 = 16;
+        let theme = cx.theme();
+        let insets_left = f32::from(tree::insets(theme).left) as i32;
+        let left = (CONTROL_WIDTH / 2).max(tree::left_child_indent(theme));
+        let right = tree::right_child_indent(theme).max(0);
+        let depth = depth as i32;
+        let levels = (depth - 1) * (left + right);
+        // `getControlOffset` and `getRendererOffset`.
+        let control = expandable.then(|| levels + left - CONTROL_WIDTH / 2);
+        let renderer = levels + (CONTROL_WIDTH + left - CONTROL_WIDTH / 2 + CLASSIC_PAINTER_GAP).max(left + right);
+        let renderer_x = insets_left + renderer;
+
+        let height = f32::from(tree::row_height(theme)) as i32;
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        let baseline = metrics.colored_component_baseline(height);
+        Self {
+            height: px(height as f32),
+            control_x: control.map(|x| px((insets_left + x) as f32)),
+            icon_x: px((renderer_x + IPAD_LEFT) as f32),
+            // Both the control and the icon are centered vertically in the row.
+            icon_y: px(((height - ICON) / 2) as f32),
+            text_x: px((renderer_x + IPAD_LEFT + ICON + ICON_TEXT_GAP + BORDER_LEFT) as f32),
+            text_top: metrics.top_for_baseline(baseline),
+            text_line_height: metrics.line_height(),
+        }
+    }
+}
 
 /// File names IntelliJ hides by default (`FileTypeManagerImpl.DEFAULT_IGNORED`).
 const IGNORED: &[&str] = &[

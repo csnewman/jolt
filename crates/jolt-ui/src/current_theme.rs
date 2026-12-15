@@ -87,6 +87,12 @@ pub mod main_toolbar {
         t.color_chain(&["MainToolbar.foreground", "Label.foreground"], 0xDFE1E5)
     }
 
+    /// `MainToolbar.Icon.insets` (`mainToolbarButtonInsets`): the empty border of main toolbar
+    /// buttons and combo widgets, around the area their hover background fills.
+    pub fn icon_insets(t: &Theme) -> Edges<Pixels> {
+        t.insets("MainToolbar.Icon.insets", Insets::all(0))
+    }
+
     /// `JBUI.CurrentTheme.MainToolbar.borderColor` (transparent with Islands).
     pub fn border_color(t: &Theme) -> Hsla {
         t.color_chain(&["MainToolbar.borderColor", "Borders.color"], 0x393B40)
@@ -147,6 +153,29 @@ pub mod run_widget {
     /// The stroke color of the other run widget buttons (`RunWidget.iconColor`).
     pub fn icon_color(t: &Theme) -> Hsla {
         t.color_or("RunWidget.iconColor", 0xFFFFFF)
+    }
+
+    /// The least size of a run widget button: `RunWidget.actionButtonWidth` by
+    /// `RunWidget.toolbarHeight`.
+    pub fn button_size(t: &Theme) -> gpui::Size<Pixels> {
+        gpui::size(px(t.int("RunWidget.actionButtonWidth", 30) as f32), px(t.int("RunWidget.toolbarHeight", 30) as f32))
+    }
+
+    /// The empty border of run widget buttons: `MainToolbar.Icon.insets` vertically,
+    /// `RunWidget.toolbarBorderDirectionalGap` on the sides (`RedesignedRunWidget`).
+    pub fn button_insets(t: &Theme) -> Edges<Pixels> {
+        let icon = super::main_toolbar::icon_insets(t);
+        let gap = px(t.int("RunWidget.toolbarBorderDirectionalGap", 2) as f32);
+        Edges { top: icon.top, right: gap, bottom: icon.bottom, left: gap }
+    }
+
+    /// The run widget toolbar's border when it is the first component of its group: nothing on the
+    /// left, 16 on the right (`RedesignedRunWidget`).
+    pub const TOOLBAR_RIGHT_INSET: Pixels = px(16.);
+
+    /// The margins of the run configuration selector (`RedesignedRunConfigurationSelector`).
+    pub fn selector_margins(_t: &Theme) -> Edges<Pixels> {
+        edges(Insets::new(0, 10, 0, 6))
     }
 }
 
@@ -425,9 +454,29 @@ pub mod tree {
         t.px("Tree.rowHeight", 24)
     }
 
-    /// Indent per nesting level: `Tree.leftChildIndent` + `Tree.rightChildIndent`.
-    pub fn child_indent(t: &Theme) -> Pixels {
-        px((t.int("Tree.leftChildIndent", 7) + t.int("Tree.rightChildIndent", 11)) as f32)
+    /// `Tree.border`: the tree's insets.
+    pub fn insets(t: &Theme) -> Edges<Pixels> {
+        let border = match t.defaults().get("Tree.border") {
+            Some(jolt_theme::Value::Border(jolt_theme::Border::Empty(insets))) => Some(*insets),
+            Some(jolt_theme::Value::Insets(insets)) => Some(*insets),
+            _ => None,
+        };
+        edges(border.unwrap_or(Insets::all(0)))
+    }
+
+    /// `Tree.leftChildIndent`.
+    pub fn left_child_indent(t: &Theme) -> i32 {
+        t.int("Tree.leftChildIndent", 7)
+    }
+
+    /// `Tree.rightChildIndent`.
+    pub fn right_child_indent(t: &Theme) -> i32 {
+        t.int("Tree.rightChildIndent", 11)
+    }
+
+    /// `JBUI.CurrentTheme.Tree.ARC` (`Tree.Selection.arc`): the selection's corner arc.
+    pub fn selection_radius(t: &Theme) -> Pixels {
+        super::radius(t.int("Tree.Selection.arc", 8))
     }
 
     pub fn foreground(t: &Theme) -> Hsla {
