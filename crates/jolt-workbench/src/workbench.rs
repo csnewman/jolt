@@ -445,10 +445,11 @@ impl Render for Workbench {
         let gradient = if theme.is_islands() { main_toolbar::project_gradient(&self.toolbar, theme) } else { None };
         // The island paints the editor's background: gpui clips children to a rectangle, so a
         // background painted inside would cover the island's corners.
+        // Stretched by its row: a full height plus the island's margins would overflow the row and
+        // push the bottom corners under the status bar.
         let editor = island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone())
             .flex_1()
-            .min_w_0()
-            .h_full();
+            .min_w_0();
         let gap = islands::margin(cx.theme());
         let left_divider = left.is_some().then(|| divider(Anchor::Left, gap));
         let right_divider = right.is_some().then(|| divider(Anchor::Right, gap));
