@@ -31,6 +31,10 @@ reads them with `git show` and records the upstream commit in `upstream.lock`.
 - **Data** (themes, icons, later keymaps, action definitions and editor color schemes) is copied as is
   and read at runtime, the way IntelliJ reads it.
 
+Only the open-source code is a reference. Paid JetBrains products (IntelliJ IDEA Ultimate,
+RustRover and the others, trials included) are not studied for Jolt's features or UI. To compare
+Jolt with the real thing, run IntelliJ built from the `intellij-community` source.
+
 Theme keys such as `MainToolbar.background` are looked up verbatim, so the theme files work unchanged.
 IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies the display scale.
 
