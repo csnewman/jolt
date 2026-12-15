@@ -3,13 +3,15 @@
 use std::sync::Arc;
 
 use gpui::{App, Edges, Global, Hsla, Pixels, Rgba, SharedString, px};
-use jolt_theme::{Color, Insets, Os, Size, ThemeError, UiDefaults, UiTheme};
+use jolt_theme::{Color, EditorColorsScheme, Insets, Os, Size, TextAttributes, ThemeError, UiDefaults, UiTheme};
 
 /// The theme the application paints with, plus the user's appearance settings.
 pub struct Theme {
     theme: Arc<UiTheme>,
     defaults: UiDefaults,
     icon_palette: Arc<[(Color, Color)]>,
+    /// The editor color scheme the theme names (`editorScheme`).
+    editor_scheme: Arc<EditorColorsScheme>,
     compact: bool,
     /// Bumped on every change, so caches keyed by it (such as rendered icons) go stale.
     generation: u64,
@@ -30,10 +32,12 @@ impl Theme {
     fn new(theme: UiTheme, compact: bool, generation: u64) -> Self {
         let defaults = UiDefaults::from_theme(&theme, compact);
         let icon_palette = theme.icon_color_palette().into();
+        let editor_scheme = Arc::new(load_editor_scheme(&theme));
         Self {
             theme: Arc::new(theme),
             defaults,
             icon_palette,
+            editor_scheme,
             compact,
             generation,
             // The New UI uses Inter at 13 on every platform (`LafManagerImpl.useInterFont`).
@@ -102,6 +106,20 @@ impl Theme {
         self.defaults.int("Islands") == Some(1)
     }
 
+    pub fn editor_scheme(&self) -> &Arc<EditorColorsScheme> {
+        &self.editor_scheme
+    }
+
+    /// A color of the editor color scheme, such as `CARET_ROW_COLOR`.
+    pub fn scheme_color(&self, key: &str) -> Option<Hsla> {
+        self.editor_scheme.color(key).map(hsla)
+    }
+
+    /// Text attributes of the editor color scheme, such as `TEXT`.
+    pub fn scheme_attributes(&self, key: &str) -> Option<&TextAttributes> {
+        self.editor_scheme.attributes(key)
+    }
+
     pub fn color_opt(&self, key: &str) -> Option<Hsla> {
         self.defaults.color(key).map(hsla)
     }
@@ -143,6 +161,19 @@ impl Theme {
 }
 
 /// Converts a theme color to gpui's color type.
+/// The scheme a theme names, else the bundled default for its brightness (`EditorColorsManagerImpl`
+/// falls back to Darcula for dark themes and Default for light ones).
+fn load_editor_scheme(theme: &UiTheme) -> EditorColorsScheme {
+    let fallback = if theme.is_dark() { "Darcula" } else { "Default" };
+    let name = theme.editor_scheme().unwrap_or(fallback);
+    jolt_theme::load_editor_scheme(name, Os::current())
+        .or_else(|error| {
+            log::warn!("cannot load editor scheme {name:?}: {error}");
+            jolt_theme::load_editor_scheme(fallback, Os::current())
+        })
+        .unwrap_or_default()
+}
+
 pub fn hsla(color: Color) -> Hsla {
     Rgba {
         r: color.r as f32 / 255.0,

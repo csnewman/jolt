@@ -59,6 +59,17 @@ pub mod islands {
         px((t.int("Island.borderWidth", 6) as f32 / 2.0).ceil())
     }
 
+    /// `Island.ToolWindow.insets`: where tool window content starts inside the island component.
+    pub fn tool_window_insets(t: &Theme) -> Edges<Pixels> {
+        t.insets("Island.ToolWindow.insets", Insets::all(3))
+    }
+
+    /// `Island.Editor.insets`: where the editors start inside the island component. One pixel less
+    /// than the frame, so the editors' outer pixels lie under it.
+    pub fn editor_insets(t: &Theme) -> Edges<Pixels> {
+        t.insets("Island.Editor.insets", Insets::all(2))
+    }
+
     pub fn border_color(t: &Theme) -> Hsla {
         t.color_opt("Island.borderColor").unwrap_or_else(|| super::window::background(t))
     }
@@ -372,16 +383,17 @@ pub mod tree {
 pub mod editor {
     use super::*;
 
+    /// `EditorColorsScheme.getDefaultBackground`: the scheme's `TEXT` background.
     pub fn background(t: &Theme) -> Hsla {
-        super::editor_tabs::background(t)
+        t.scheme_attributes("TEXT").and_then(|text| text.background).map(crate::hsla).unwrap_or_else(|| super::editor_tabs::background(t))
     }
 
+    /// `EditorColorsScheme.getDefaultForeground`: the scheme's `TEXT` foreground.
     pub fn foreground(t: &Theme) -> Hsla {
-        t.color_chain(&["Editor.foreground", "*.foreground"], 0xBCBEC4)
-    }
-
-    pub fn line_number_foreground(t: &Theme) -> Hsla {
-        t.color_chain(&["EditorGutter.foreground", "Label.infoForeground"], 0x4B5059)
+        t.scheme_attributes("TEXT")
+            .and_then(|text| text.foreground)
+            .map(crate::hsla)
+            .unwrap_or_else(|| t.color_chain(&["Editor.foreground", "*.foreground"], 0xBCBEC4))
     }
 
     /// Text of the empty editor's hints (`EditorEmptyTextPainter`).

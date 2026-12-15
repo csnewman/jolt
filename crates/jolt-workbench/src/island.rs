@@ -5,19 +5,30 @@
 //!
 //! IntelliJ gives each island component a frame of half of `Island.borderWidth` and paints over
 //! it after the children: the frame and the four corners in the window color, then a 1px border
-//! in `Island.borderColor` (lines along the edges and circular arcs at the corners). Here the frame
-//! is the element's margin, which shows the window background, and the island paints its own
-//! area and border underneath its content.
+//! in `Island.borderColor` (lines along the edges and circular arcs at the corners). The children
+//! sit inside the component's own insets, `Island.ToolWindow.insets` (3, the frame) or
+//! `Island.Editor.insets` (2, so the editors' outer pixels lie under the frame). Here the frame is
+//! the element's margin, which shows the window background, the content is clipped to the island
+//! area as the frame would cover it, and the border is painted over the content.
 
 use gpui::{
-    Bounds, Div, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Styled, Window, canvas,
+    Bounds, Div, Edges, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Styled, Window, canvas,
     div, fill, point, px, size,
 };
 use jolt_ui::Theme;
 use jolt_ui::current_theme::islands;
 
-/// An island around `content`, filled with `background`.
+/// A tool window island around `content`, filled with `background`.
 pub fn island(theme: &Theme, background: Hsla, content: impl IntoElement) -> Div {
+    island_with_insets(theme, background, islands::tool_window_insets(theme), content)
+}
+
+/// The editor island around `content`, filled with `background`.
+pub fn editor_island(theme: &Theme, background: Hsla, content: impl IntoElement) -> Div {
+    island_with_insets(theme, background, islands::editor_insets(theme), content)
+}
+
+fn island_with_insets(theme: &Theme, background: Hsla, insets: Edges<Pixels>, content: impl IntoElement) -> Div {
     let geometry = Geometry {
         radius: islands::radius(theme),
         border_arc_length: px(theme.int("Island.borderArcLength", 14) as f32),
@@ -25,15 +36,32 @@ pub fn island(theme: &Theme, background: Hsla, content: impl IntoElement) -> Div
         background,
         border: islands::border_color(theme),
     };
+    // The content box, from the island area (the component less its frame).
+    let outset = |inset: Pixels| geometry.offset - inset;
     div()
         .relative()
         .m(geometry.offset)
         .child(
-            canvas(|_, _, _| {}, move |bounds, _, window, _| geometry.paint(bounds, window))
+            canvas(|_, _, _| {}, move |bounds, _, window, _| geometry.paint_area(bounds, window))
                 .absolute()
                 .size_full(),
         )
-        .child(div().size_full().overflow_hidden().child(content.into_any_element()))
+        .child(
+            div().absolute().size_full().overflow_hidden().child(
+                div()
+                    .absolute()
+                    .top(-outset(insets.top))
+                    .left(-outset(insets.left))
+                    .bottom(-outset(insets.bottom))
+                    .right(-outset(insets.right))
+                    .child(content.into_any_element()),
+            ),
+        )
+        .child(
+            canvas(|_, _, _| {}, move |bounds, _, window, _| geometry.paint_border(bounds, window))
+                .absolute()
+                .size_full(),
+        )
 }
 
 #[derive(Clone, Copy)]
@@ -49,15 +77,10 @@ struct Geometry {
 }
 
 impl Geometry {
-    /// `bounds` is the island area: the component without its frame.
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
-        self.paint_area(bounds, window);
-        self.paint_border(bounds, window);
-    }
-
-    /// The island area with its corners cut by quadratic curves from `radius` along one edge to
-    /// `radius` along the other, the corner itself being the control point. This is what remains
-    /// once IntelliJ fills each corner with the window color.
+    /// `bounds` is the island area: the component without its frame. The area has its corners cut
+    /// by quadratic curves from `radius` along one edge to `radius` along the other, the corner
+    /// itself being the control point. This is what remains once IntelliJ fills each corner with
+    /// the window color.
     fn paint_area(&self, bounds: Bounds<Pixels>, window: &mut Window) {
         let r = self.radius;
         // Java2D normalizes antialiased paths to the nearest quarter pixel (floor(x + 0.25) + 0.25),

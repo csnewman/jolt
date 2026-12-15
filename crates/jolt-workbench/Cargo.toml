@@ -9,5 +9,6 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
+jolt-editor.workspace = true
 jolt-ui.workspace = true
 log.workspace = true

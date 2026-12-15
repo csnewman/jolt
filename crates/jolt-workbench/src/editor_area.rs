@@ -3,30 +3,32 @@
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsTabPainter.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorEmptyTextPainter.java
 
-//! The editor area: editor tabs over the open file. Until the editor is ported, files are shown
-//! as plain read-only text.
+//! The editor area: editor tabs over the open file's editor.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use gpui::{
-    App, ClickEvent, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative, uniform_list,
+    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
+use jolt_editor::{Editor, Opened};
 use jolt_ui::current_theme::{editor, editor_tabs};
 use jolt_ui::icons::general;
 use jolt_ui::{ActiveTheme, icon};
 
 use crate::project_view::file_icon;
 
-/// Files larger than this open as a notice instead of text.
-const MAX_FILE_SIZE: u64 = 8 * 1024 * 1024;
+enum TabContent {
+    Editor(Entity<Editor>),
+    /// A file the editor cannot show, and why.
+    Notice(SharedString),
+}
 
 struct EditorTab {
     path: PathBuf,
     name: SharedString,
-    lines: Arc<[SharedString]>,
+    content: TabContent,
 }
 
 pub struct EditorArea {
@@ -52,14 +54,29 @@ impl EditorArea {
             Some(index) => index,
             None => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let lines = read_lines(&path);
+                let content = match jolt_editor::document::open(&path) {
+                    Opened::Text(document) => TabContent::Editor(cx.new(|cx| Editor::new(document, window, cx))),
+                    Opened::TooLarge { size } => TabContent::Notice(
+                        format!("The file is too large to open in the editor ({:.1} MB)", size as f64 / (1024. * 1024.)).into(),
+                    ),
+                    Opened::Binary => TabContent::Notice("The file is not text".into()),
+                    Opened::Error(error) => TabContent::Notice(format!("Cannot open the file: {error}").into()),
+                };
                 let insert_at = self.active.map_or(self.tabs.len(), |active| active + 1);
-                self.tabs.insert(insert_at, EditorTab { path, name: name.into(), lines });
+                self.tabs.insert(insert_at, EditorTab { path, name: name.into(), content });
                 insert_at
             }
         };
+        self.activate(index, window, cx);
+    }
+
+    /// Selects tab `index` and focuses its editor.
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = Some(index);
-        window.focus(&self.focus_handle, cx);
+        match self.tabs.get(index).map(|tab| &tab.content) {
+            Some(TabContent::Editor(editor)) => window.focus(&editor.focus_handle(cx), cx),
+            _ => window.focus(&self.focus_handle, cx),
+        }
         cx.notify();
     }
 
@@ -134,50 +151,18 @@ impl EditorArea {
                     .child(close),
             )
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close(index, cx)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.active = Some(index);
-                window.focus(&this.focus_handle, cx);
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(index, window, cx)))
     }
 
-    fn render_text(&self, index: usize, tab: &EditorTab, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_notice(&self, text: SharedString, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let line_height = line_height(theme.editor_font_size);
-        let digits = tab.lines.len().max(1).to_string().len().max(2);
-        let gutter_width = px(digits as f32 * 8.0 + 32.0);
-        let lines = tab.lines.clone();
-        let number_color = editor::line_number_foreground(theme);
-
         div()
             .size_full()
-            .font_family(theme.editor_font_family.clone())
-            .text_size(theme.editor_font_size)
-            .text_color(editor::foreground(theme))
-            .child(
-                uniform_list(("editor-lines", index), lines.len(), move |range, _window, _cx| {
-                    range
-                        .map(|index| {
-                            div()
-                                .h(line_height)
-                                .flex()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .w(gutter_width)
-                                        .flex_none()
-                                        .pr(px(20.))
-                                        .text_right()
-                                        .text_color(number_color)
-                                        .child((index + 1).to_string()),
-                                )
-                                .child(div().whitespace_nowrap().child(lines[index].clone()))
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .pt(px(4.))
-                .size_full(),
-            )
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(editor::empty_text_foreground(theme))
+            .child(text)
     }
 
     /// The hints painted on an empty editor area (`EditorEmptyTextPainter`): 16pt text with 1.8
@@ -229,8 +214,9 @@ impl Render for EditorArea {
         let tabs_height = editor_tabs::height(theme);
         let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.render_tab(index, focused, cx)).collect();
 
-        let content = match self.active.and_then(|index| Some((index, self.tabs.get(index)?))) {
-            Some((index, tab)) => self.render_text(index, tab, cx).into_any_element(),
+        let content = match self.active.and_then(|index| self.tabs.get(index)).map(|tab| &tab.content) {
+            Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
+            Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
             None => self.render_empty(cx).into_any_element(),
         };
 
@@ -253,28 +239,5 @@ impl Render for EditorArea {
                 )
             })
             .child(div().flex_1().min_h_0().child(content))
-    }
-}
-
-/// IntelliJ's default line spacing is 1.2.
-fn line_height(font_size: Pixels) -> Pixels {
-    (font_size * 1.2 * 1.3).round()
-}
-
-fn read_lines(path: &Path) -> Arc<[SharedString]> {
-    let notice = |text: String| -> Arc<[SharedString]> { Arc::from(vec![SharedString::from(text)]) };
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.len() > MAX_FILE_SIZE => {
-            return notice(format!("File is too large to open ({} bytes)", meta.len()));
-        }
-        Err(error) => return notice(format!("Cannot open file: {error}")),
-        Ok(_) => {}
-    }
-    match std::fs::read(path) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => text.lines().map(|line| SharedString::from(line.replace('\t', "    "))).collect(),
-            Err(_) => notice("Binary file".to_owned()),
-        },
-        Err(error) => notice(format!("Cannot open file: {error}")),
     }
 }

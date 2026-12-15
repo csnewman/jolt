@@ -29,7 +29,7 @@ use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, separator, toolbar_separator};
 
 use crate::editor_area::EditorArea;
-use crate::island::island;
+use crate::island::{editor_island, island};
 use crate::project_view::file_icon;
 use crate::status_bar::{self, Crumb};
 use crate::main_toolbar::{self, MainToolbarModel};
@@ -447,7 +447,7 @@ impl Render for Workbench {
         // background painted inside would cover the island's corners.
         // Stretched by its row: a full height plus the island's margins would overflow the row and
         // push the bottom corners under the status bar.
-        let editor = island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone())
+        let editor = editor_island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone())
             .flex_1()
             .min_w_0();
         let gap = islands::margin(cx.theme());

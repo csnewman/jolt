@@ -1,0 +1,10 @@
+//! The text editor, ported from IntelliJ's editor: documents, line metrics, the gutter and the
+//! painting of text, line numbers and caret. Language features come from language servers.
+
+pub mod document;
+mod editor;
+pub mod gutter;
+pub mod metrics;
+
+pub use document::{Document, Opened};
+pub use editor::{Editor, Position};
