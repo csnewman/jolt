@@ -7,6 +7,7 @@
 mod bean;
 mod color;
 mod color_map;
+mod editor_scheme;
 mod registry;
 mod theme;
 mod value;
@@ -16,6 +17,7 @@ use std::fmt;
 pub use bean::{ThemeBean, import_from_parent_theme, read_theme};
 pub use color::Color;
 pub use color_map::ColorValue;
+pub use editor_scheme::{EditorColorsScheme, EffectType, FontStyle, TextAttributes, load_editor_scheme, read_schemes};
 pub use registry::*;
 pub use theme::{UiDefaults, UiTheme};
 pub use value::{Border, Insets, Size, Value, parse_string_value, parse_ui_theme_value};
@@ -52,6 +54,7 @@ impl Os {
 pub enum ThemeError {
     Json(serde_json::Error),
     NotAnObject,
+    Xml(String),
     NotFound(String),
     ParentCycle(String),
 }
@@ -61,6 +64,7 @@ impl fmt::Display for ThemeError {
         match self {
             ThemeError::Json(error) => write!(f, "invalid theme JSON: {error}"),
             ThemeError::NotAnObject => write!(f, "a theme file must contain a JSON object"),
+            ThemeError::Xml(error) => write!(f, "invalid scheme XML: {error}"),
             ThemeError::NotFound(id) => write!(f, "no theme with id {id:?}"),
             ThemeError::ParentCycle(id) => write!(f, "the parents of theme {id:?} form a cycle"),
         }
