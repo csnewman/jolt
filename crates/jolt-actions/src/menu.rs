@@ -1,0 +1,107 @@
+//! Menus built from action groups, the way IntelliJ expands a group into a menu: popup groups
+//! become submenus, other groups are inlined, and separators are tidied.
+
+use crate::group::Child;
+use crate::registry::{ActionKind, ActionRegistry};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    Action { id: String, text: String },
+    Submenu { id: String, text: String, children: Vec<MenuEntry> },
+    Separator,
+}
+
+impl ActionRegistry {
+    /// The entries of the group `group_id`. Actions and groups with no text, unknown ids, and
+    /// groups that only compute their children at runtime are left out, as are empty submenus.
+    pub fn menu(&self, group_id: &str) -> Vec<MenuEntry> {
+        let mut entries = Vec::new();
+        self.expand(group_id, &mut entries, 0);
+        tidy_separators(entries)
+    }
+
+    fn expand(&self, group_id: &str, out: &mut Vec<MenuEntry>, depth: usize) {
+        let Some(ActionKind::Group { children, .. }) = self.get(group_id).map(|def| &def.kind) else { return };
+        if depth > 16 {
+            return;
+        }
+        for child in children.iter() {
+            let id = match child {
+                Child::Separator(_) => {
+                    out.push(MenuEntry::Separator);
+                    continue;
+                }
+                Child::Action(id) => id,
+            };
+            let Some(def) = self.get(id) else { continue };
+            match &def.kind {
+                ActionKind::Action => {
+                    if let Some(text) = &def.text {
+                        out.push(MenuEntry::Action { id: id.clone(), text: strip_mnemonic(text) });
+                    }
+                }
+                ActionKind::Group { popup, .. } => {
+                    if *popup {
+                        let mut children = Vec::new();
+                        self.expand(id, &mut children, depth + 1);
+                        let children = tidy_separators(children);
+                        if let (Some(text), false) = (&def.text, children.is_empty()) {
+                            out.push(MenuEntry::Submenu { id: id.clone(), text: strip_mnemonic(text), children });
+                        }
+                    } else {
+                        self.expand(id, out, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Drops separators at the start and end and collapses runs of them.
+fn tidy_separators(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+    let mut result: Vec<MenuEntry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry == MenuEntry::Separator && matches!(result.last(), None | Some(MenuEntry::Separator)) {
+            continue;
+        }
+        result.push(entry);
+    }
+    if result.last() == Some(&MenuEntry::Separator) {
+        result.pop();
+    }
+    result
+}
+
+/// Removes the mnemonic marker from a text: `_` before the mnemonic letter, `__` for a literal `_`.
+pub fn strip_mnemonic(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut marked = false;
+    while let Some(c) = chars.next() {
+        if c == '_' {
+            if chars.peek() == Some(&'_') {
+                chars.next();
+                out.push('_');
+                continue;
+            }
+            if !marked {
+                marked = true;
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_mnemonics() {
+        assert_eq!(strip_mnemonic("_File"), "File");
+        assert_eq!(strip_mnemonic("Save _All"), "Save All");
+        assert_eq!(strip_mnemonic("snake__case"), "snake_case");
+    }
+}

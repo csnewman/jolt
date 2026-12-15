@@ -9,6 +9,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+jolt-actions = { path = "crates/jolt-actions" }
 jolt-icons = { path = "crates/jolt-icons" }
 jolt-theme = { path = "crates/jolt-theme" }
 jolt-ui = { path = "crates/jolt-ui" }
@@ -20,5 +21,6 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 indexmap = "2"
 log = "0.4"
+roxmltree = "0.21"
 rust-embed = "8"
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -16,7 +16,7 @@ git -C upstream/intellij-community sparse-checkout set platform license
 # Check out more when needed, for example: git -C upstream/intellij-community sparse-checkout add plugins/terminal
 ```
 
-Files Jolt bundles unmodified (theme JSON, SVG icons) are copied by `scripts/sync-upstream.sh`, which
+Files Jolt bundles unmodified (theme JSON, SVG icons, action descriptors, message bundles, keymaps) are copied by `scripts/sync-upstream.sh`, which
 reads them with `git show` and records the upstream commit in `upstream.lock`.
 
 ## What to port from where
@@ -44,14 +44,15 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 |---|---|---|
 | `jolt-theme` | Reads `*.theme.json`, merges the parent chain, resolves named colors and `*` rules into `UiDefaults` | `ide/ui/UITheme.kt`, `UIThemeBean.kt`, `ColorMap.kt`, `uiThemeParser.kt`; `JBColor` |
 | `jolt-icons` | Embedded SVG icons with `_dark` variants and theme color patching | `platform/icons`, the icon `ColorPalette` patcher |
+| `jolt-actions` | Actions and groups read from IntelliJ's bundled action descriptors, their texts from its message bundles and shortcuts from its keymaps; menus built from groups | `ActionPluginRegistrar.kt`, `DefaultActionGroup.java`, `MacOSDefaultKeymap.kt` |
 | `jolt-ui` | gpui building blocks: the active theme, `JBUI.CurrentTheme` metrics, icons, action buttons, separators; later popups, lists, trees, scrollbars, text fields | `platform/util/ui`, `platform/platform-api` UI components, Jewel |
 | `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 
 Planned crates, added when their milestone starts:
 
-- `jolt-actions`: the action system (`AnAction`, `ActionGroup`, `Presentation`, data context), loaded from
-  IntelliJ's action XML, plus keymaps. Menus, toolbars and context menus are built from it.
+- Running actions: `AnAction` implementations, `Presentation` updates and the data context, so menu
+  items, toolbars and context menus do something.
 - `jolt-editor`: the editor component, with editor color schemes.
 - Core crates (virtual file system, indexing, the code model) once the UI shell stands.
 

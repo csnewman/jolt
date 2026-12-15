@@ -1,0 +1,327 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionPluginRegistrar.kt
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionManagerXmlSupport.kt
+
+//! Reads the `<actions>` sections of module descriptors into a registry of actions and groups.
+//!
+//! Like IntelliJ's deferred registrations, `<add-to-group>` placements are applied after every
+//! descriptor is read, so a descriptor may place an action into a group another one declares.
+
+use std::collections::HashMap;
+
+use roxmltree::Node;
+
+use crate::bundle::Bundles;
+use crate::group::{Anchor, Child, GroupChildren};
+use crate::keymap::Shortcut;
+
+#[derive(Clone, Debug)]
+pub enum ActionKind {
+    Action,
+    Group {
+        children: GroupChildren,
+        /// Shown as a submenu rather than inline.
+        popup: bool,
+    },
+}
+
+/// An action or group as declared in XML (`ActionStub`/`ActionGroupStub`).
+#[derive(Clone, Debug)]
+pub struct ActionDef {
+    pub id: String,
+    /// The implementing class in IntelliJ. Groups with a custom class compute children at
+    /// runtime, which Jolt cannot do yet.
+    pub class: Option<String>,
+    pub kind: ActionKind,
+    /// Text with its mnemonic marker (`_`), from the message bundle or the `text` attribute.
+    pub text: Option<String>,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+}
+
+impl ActionDef {
+    pub fn is_group(&self) -> bool {
+        matches!(self.kind, ActionKind::Group { .. })
+    }
+}
+
+/// A shortcut an action descriptor adds to a keymap (`<keyboard-shortcut keymap="...">`).
+#[derive(Clone, Debug)]
+pub struct KeymapOperation {
+    pub keymap: String,
+    pub action_id: String,
+    pub shortcut: Option<Shortcut>,
+    pub remove: bool,
+    pub replace_all: bool,
+}
+
+struct Placement {
+    child: Child,
+    group_id: String,
+    anchor: Anchor,
+}
+
+const DEFAULT_BUNDLE: &str = "messages.ActionsBundle";
+
+/// Group classes that behave like a plain `DefaultActionGroup` for building menus.
+const DEFAULT_GROUP_CLASSES: &[&str] = &[
+    "com.intellij.openapi.actionSystem.DefaultActionGroup",
+    "com.intellij.openapi.actionSystem.DefaultCompactActionGroup",
+    "com.intellij.ide.actions.NonEmptyActionGroup",
+    "com.intellij.ide.actions.NonTrivialActionGroup",
+    "com.intellij.ide.actions.SmartPopupActionGroup",
+];
+
+#[derive(Default)]
+pub struct ActionRegistry {
+    actions: HashMap<String, ActionDef>,
+    placements: Vec<Placement>,
+    pub keymap_operations: Vec<KeymapOperation>,
+    anonymous_groups: usize,
+}
+
+impl ActionRegistry {
+    pub fn get(&self, id: &str) -> Option<&ActionDef> {
+        self.actions.get(id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.actions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty()
+    }
+
+    /// Reads the `<actions>` sections of one module descriptor (`registerPluginActions`).
+    pub fn load_descriptor(&mut self, xml: &str, bundles: &Bundles) -> Result<(), roxmltree::Error> {
+        let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+        let document = roxmltree::Document::parse_with_options(xml, options)?;
+        let root = document.root_element();
+        let module_bundle = root
+            .children()
+            .find(|node| node.has_tag_name("resource-bundle"))
+            .and_then(|node| node.text())
+            .map(str::trim);
+        for actions in root.descendants().filter(|node| node.has_tag_name("actions")) {
+            let bundle = actions.attribute("resource-bundle").or(module_bundle).unwrap_or(DEFAULT_BUNDLE);
+            let context = Context { bundles, bundle };
+            for element in actions.children().filter(Node::is_element) {
+                match element.tag_name().name() {
+                    "action" => {
+                        self.process_action(element, &context);
+                    }
+                    "group" => {
+                        self.process_group(element, &context);
+                    }
+                    "reference" => self.process_reference(element),
+                    "separator" => self.process_separator(element, None),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the `<add-to-group>` placements of every loaded descriptor, in order.
+    pub fn apply_placements(&mut self) {
+        for placement in std::mem::take(&mut self.placements) {
+            match self.actions.get_mut(&placement.group_id).map(|def| &mut def.kind) {
+                Some(ActionKind::Group { children, .. }) => children.add(placement.child, placement.anchor),
+                Some(ActionKind::Action) => log::debug!("{} is not a group", placement.group_id),
+                None => log::debug!("group {} isn't registered", placement.group_id),
+            }
+        }
+    }
+
+    /// Registers `def`. A second registration of an id is ignored unless it `overrides` the first;
+    /// with `keep-content` an overriding group keeps the children, popup flag and text it replaces.
+    fn register(&mut self, mut def: ActionDef, element: Node) -> bool {
+        let overrides = element.attribute("overrides") == Some("true");
+        let Some(existing) = self.actions.get(&def.id) else {
+            self.actions.insert(def.id.clone(), def);
+            return true;
+        };
+        if !overrides {
+            log::debug!("action with id {} is already registered", def.id);
+            return false;
+        }
+        if element.attribute("keep-content") == Some("true") {
+            if let (ActionKind::Group { children: old, popup: old_popup }, ActionKind::Group { children, popup }) =
+                (&existing.kind, &mut def.kind)
+            {
+                *children = old.clone();
+                if element.attribute("popup").is_none() {
+                    *popup = *old_popup;
+                }
+            }
+            if def.text.is_none() {
+                def.text = existing.text.clone();
+            }
+        }
+        self.actions.insert(def.id.clone(), def);
+        true
+    }
+
+    fn process_action(&mut self, element: Node, context: &Context) -> Option<String> {
+        if element.attribute("internal") == Some("true") {
+            return None;
+        }
+        let class = element.attribute("class").map(str::to_owned);
+        let id = element
+            .attribute("id")
+            .map(str::to_owned)
+            .or_else(|| class.as_deref().map(|c| c.rsplit('.').next().unwrap_or(c).to_owned()))?;
+        let def = ActionDef {
+            id: id.clone(),
+            class,
+            kind: ActionKind::Action,
+            text: context.text("action", &id, element.attribute("text")),
+            description: context.description("action", &id, element.attribute("description")),
+            icon: element.attribute("icon").map(str::to_owned),
+        };
+        if !self.register(def, element) {
+            return Some(id);
+        }
+        for child in element.children().filter(Node::is_element) {
+            match child.tag_name().name() {
+                "add-to-group" => self.process_add_to_group(Child::Action(id.clone()), child),
+                "keyboard-shortcut" => self.process_keyboard_shortcut(&id, child),
+                _ => {}
+            }
+        }
+        Some(id)
+    }
+
+    fn process_group(&mut self, element: Node, context: &Context) -> Option<String> {
+        if element.attribute("internal") == Some("true") {
+            return None;
+        }
+        let class = element.attribute("class").map(str::to_owned);
+        let id = match element.attribute("id") {
+            Some(id) => id.to_owned(),
+            None => {
+                self.anonymous_groups += 1;
+                format!("<anonymous-group-{}>", self.anonymous_groups)
+            }
+        };
+        let popup = element.attribute("popup") == Some("true");
+        let def = ActionDef {
+            id: id.clone(),
+            class: class.filter(|c| !DEFAULT_GROUP_CLASSES.contains(&c.as_str())),
+            kind: ActionKind::Group { children: GroupChildren::default(), popup },
+            text: context.text("group", &id, element.attribute("text")),
+            description: context.description("group", &id, element.attribute("description")),
+            icon: element.attribute("icon").map(str::to_owned),
+        };
+        if !self.register(def, element) {
+            return Some(id);
+        }
+
+        for child in element.children().filter(Node::is_element) {
+            let added = match child.tag_name().name() {
+                "action" => self.process_action(child, context).map(Child::Action),
+                "group" => self.process_group(child, context).map(Child::Action),
+                "reference" => {
+                    let referenced = child.attribute("ref").or_else(|| child.attribute("id"));
+                    self.process_reference(child);
+                    referenced.map(|r| Child::Action(r.to_owned()))
+                }
+                "separator" => {
+                    self.process_separator(child, Some(&id));
+                    None
+                }
+                "add-to-group" => {
+                    self.process_add_to_group(Child::Action(id.clone()), child);
+                    None
+                }
+                _ => None,
+            };
+            if let Some(added) = added {
+                self.add_child(&id, added, Anchor::Last);
+            }
+        }
+        Some(id)
+    }
+
+    fn add_child(&mut self, group_id: &str, child: Child, anchor: Anchor) {
+        if let Some(ActionKind::Group { children, .. }) = self.actions.get_mut(group_id).map(|def| &mut def.kind) {
+            children.add(child, anchor);
+        }
+    }
+
+    /// `<reference ref="...">`: its `<add-to-group>` children place the referenced action.
+    fn process_reference(&mut self, element: Node) {
+        let Some(id) = element.attribute("ref").or_else(|| element.attribute("id")) else { return };
+        for child in element.children().filter(|node| node.has_tag_name("add-to-group")) {
+            self.process_add_to_group(Child::Action(id.to_owned()), child);
+        }
+    }
+
+    /// A separator inside a group, or with `<add-to-group>` children placing it elsewhere.
+    fn process_separator(&mut self, element: Node, group_id: Option<&str>) {
+        let text = element.attribute("text").map(str::to_owned);
+        if let Some(group_id) = group_id {
+            self.add_child(group_id, Child::Separator(text.clone()), Anchor::Last);
+        }
+        for child in element.children().filter(|node| node.has_tag_name("add-to-group")) {
+            self.process_add_to_group(Child::Separator(text.clone()), child);
+        }
+    }
+
+    /// Records an `<add-to-group group-id anchor relative-to-action>` placement (`addToGroupByXmlElement`).
+    fn process_add_to_group(&mut self, child: Child, element: Node) {
+        let Some(group_id) = element.attribute("group-id").filter(|id| !id.is_empty()) else { return };
+        let relative = element.attribute("relative-to-action").map(str::to_owned);
+        let anchor = match (element.attribute("anchor").map(str::to_lowercase).as_deref(), relative) {
+            (None | Some("last"), _) => Anchor::Last,
+            (Some("first"), _) => Anchor::First,
+            (Some("before"), Some(relative)) => Anchor::Before(relative),
+            (Some("after"), Some(relative)) => Anchor::After(relative),
+            (anchor, _) => {
+                log::debug!("invalid anchor {anchor:?} for group {group_id}");
+                return;
+            }
+        };
+        self.placements.push(Placement { child, group_id: group_id.to_owned(), anchor });
+    }
+
+    fn process_keyboard_shortcut(&mut self, action_id: &str, element: Node) {
+        let Some(keymap) = element.attribute("keymap") else { return };
+        let shortcut = element
+            .attribute("first-keystroke")
+            .and_then(|first| Shortcut::parse(first, element.attribute("second-keystroke")));
+        self.keymap_operations.push(KeymapOperation {
+            keymap: keymap.to_owned(),
+            action_id: action_id.to_owned(),
+            shortcut,
+            remove: element.attribute("remove") == Some("true"),
+            replace_all: element.attribute("replace-all") == Some("true"),
+        });
+    }
+}
+
+struct Context<'a> {
+    bundles: &'a Bundles,
+    bundle: &'a str,
+}
+
+impl Context<'_> {
+    /// `computeActionText`: `<type>.<id>.text` from the bundle, else the `text` attribute.
+    fn text(&self, element_type: &str, id: &str, text: Option<&str>) -> Option<String> {
+        self.bundles
+            .get(self.bundle, &format!("{element_type}.{id}.text"))
+            .or(text)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn description(&self, element_type: &str, id: &str, description: Option<&str>) -> Option<String> {
+        self.bundles
+            .get(self.bundle, &format!("{element_type}.{id}.description"))
+            .or(description)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    }
+}

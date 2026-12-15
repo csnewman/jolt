@@ -1,25 +1,76 @@
-//! The macOS menu bar. Until the action system is ported, it lists IntelliJ's top-level menus
-//! with a few working items; the rest arrive with the actions from IntelliJ's action XML.
+//! The macOS menu bar, built from IntelliJ's `MainMenu` action group with the macOS keymap's
+//! shortcuts. Actions are not ported yet, so most items show disabled.
 
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use std::collections::HashSet;
+
+use gpui::{App, Global, KeyBinding, Menu, MenuItem, SharedString, SystemMenuType, actions};
+use jolt_actions::{ActionSystem, MAC_KEYMAP, MAIN_MENU, MenuEntry};
 use jolt_theme::{ISLANDS_DARK_ID, ISLANDS_LIGHT_ID};
 use jolt_ui::{ActiveTheme, Theme};
 
-actions!(jolt, [Quit, Hide, HideOthers, ShowAll, UseIslandsDark, UseIslandsLight, NotYetPorted]);
+actions!(jolt, [Quit, Hide, HideOthers, ShowAll, UseIslandsDark, UseIslandsLight]);
+
+/// Runs the IntelliJ action with this id.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = jolt, no_json)]
+pub struct PerformAction {
+    pub id: SharedString,
+}
+
+/// Actions the macOS application menu provides instead of the main menu.
+const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
+
+/// Actions Jolt can run so far.
+const IMPLEMENTED: &[&str] = &["Exit"];
+
+struct Actions(ActionSystem);
+
+impl Global for Actions {}
 
 pub fn init(cx: &mut App) {
+    let system = ActionSystem::load_bundled(MAC_KEYMAP);
+    log::info!("loaded {} actions", system.registry.len());
+
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &UseIslandsDark, cx| set_theme(ISLANDS_DARK_ID, cx));
     cx.on_action(|_: &UseIslandsLight, cx| set_theme(ISLANDS_LIGHT_ID, cx));
-    cx.bind_keys([
+    cx.on_action(|action: &PerformAction, cx| perform(&action.id, cx));
+
+    // Bind the shortcuts of the actions in the menu so the menu shows them. Only shortcuts with a
+    // modifier or a function key: plain keys belong to whatever has focus.
+    let mut ids = HashSet::new();
+    collect_ids(&system.registry.menu(MAIN_MENU), &mut ids);
+    let mut bindings = vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
-    ]);
+    ];
+    for id in ids {
+        for shortcut in system.keymap.shortcuts(&id) {
+            let first = &shortcut.first;
+            if first.ctrl || first.alt || first.meta || first.key.starts_with('f') && first.key.len() > 1 {
+                let action = Box::new(PerformAction { id: id.clone().into() });
+                match KeyBinding::load(&shortcut.to_string(), action, None, false, None, cx) {
+                    Ok(binding) => bindings.push(binding),
+                    Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
+                }
+            }
+        }
+    }
+    cx.bind_keys(bindings);
+
+    cx.set_global(Actions(system));
     set_menus(cx);
+}
+
+fn perform(id: &str, cx: &mut App) {
+    match id {
+        "Exit" => cx.quit(),
+        _ => log::info!("action {id} is not ported yet"),
+    }
 }
 
 fn set_theme(id: &str, cx: &mut App) {
@@ -29,67 +80,72 @@ fn set_theme(id: &str, cx: &mut App) {
     }
 }
 
-/// A placeholder item for an action that is not ported yet.
-fn todo(name: &str) -> MenuItem {
-    MenuItem::action(name.to_owned(), NotYetPorted).disabled(true)
+fn collect_ids(entries: &[MenuEntry], ids: &mut HashSet<String>) {
+    for entry in entries {
+        match entry {
+            MenuEntry::Action { id, .. } => {
+                ids.insert(id.clone());
+            }
+            MenuEntry::Submenu { children, .. } => collect_ids(children, ids),
+            MenuEntry::Separator => {}
+        }
+    }
+}
+
+fn menu_items(entries: &[MenuEntry], theme_id: &str) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => items.push(MenuItem::separator()),
+            MenuEntry::Action { id, text } => {
+                if APP_MENU_ACTIONS.contains(&id.as_str()) {
+                    continue;
+                }
+                let action = PerformAction { id: id.clone().into() };
+                items.push(MenuItem::action(text.clone(), action).disabled(!IMPLEMENTED.contains(&id.as_str())));
+            }
+            MenuEntry::Submenu { id, text, children } => {
+                let mut submenu = menu_items(children, theme_id);
+                // Until the theme chooser popup is ported, Appearance gets a plain theme list.
+                if id == "ViewAppearanceGroup" {
+                    submenu.insert(0, theme_menu(theme_id));
+                    submenu.insert(1, MenuItem::separator());
+                }
+                items.push(MenuItem::submenu(Menu::new(text.clone()).items(submenu)));
+            }
+        }
+    }
+    items
+}
+
+fn theme_menu(theme_id: &str) -> MenuItem {
+    MenuItem::submenu(Menu::new("Theme").items([
+        MenuItem::action("Islands Dark", UseIslandsDark).checked(theme_id == ISLANDS_DARK_ID),
+        MenuItem::action("Islands Light", UseIslandsLight).checked(theme_id == ISLANDS_LIGHT_ID),
+    ]))
 }
 
 fn set_menus(cx: &mut App) {
-    let theme = cx.theme().id().to_owned();
-    cx.set_menus([
-        Menu::new("Jolt").items([
-            todo("About Jolt"),
-            MenuItem::separator(),
-            todo("Settings…"),
-            MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Hide Jolt", Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
-            MenuItem::separator(),
-            MenuItem::action("Quit Jolt", Quit),
-        ]),
-        Menu::new("File").items([
-            todo("New"),
-            todo("Open…"),
-            todo("Recent Projects"),
-            todo("Close Project"),
-            MenuItem::separator(),
-            todo("Settings…"),
-            todo("Project Structure…"),
-            MenuItem::separator(),
-            todo("Save All"),
-            todo("Reload All from Disk"),
-        ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Undo", NotYetPorted, OsAction::Undo).disabled(true),
-            MenuItem::os_action("Redo", NotYetPorted, OsAction::Redo).disabled(true),
-            MenuItem::separator(),
-            MenuItem::os_action("Cut", NotYetPorted, OsAction::Cut).disabled(true),
-            MenuItem::os_action("Copy", NotYetPorted, OsAction::Copy).disabled(true),
-            MenuItem::os_action("Paste", NotYetPorted, OsAction::Paste).disabled(true),
-            MenuItem::separator(),
-            todo("Find"),
-            MenuItem::os_action("Select All", NotYetPorted, OsAction::SelectAll).disabled(true),
-        ]),
-        Menu::new("View").items([
-            todo("Tool Windows"),
-            MenuItem::submenu(Menu::new("Appearance").items([MenuItem::submenu(Menu::new("Theme").items([
-                MenuItem::action("Islands Dark", UseIslandsDark).checked(theme == ISLANDS_DARK_ID),
-                MenuItem::action("Islands Light", UseIslandsLight).checked(theme == ISLANDS_LIGHT_ID),
-            ]))])),
-            MenuItem::separator(),
-            todo("Recent Files"),
-        ]),
-        Menu::new("Navigate").items([todo("Back"), todo("Forward"), MenuItem::separator(), todo("Search Everywhere")]),
-        Menu::new("Code").items([todo("Generate…"), todo("Reformat Code"), todo("Optimize Imports")]),
-        Menu::new("Refactor").items([todo("Refactor This…"), todo("Rename…")]),
-        Menu::new("Build").items([todo("Build Project"), todo("Rebuild Project")]),
-        Menu::new("Run").items([todo("Run…"), todo("Debug…"), todo("Edit Configurations…")]),
-        Menu::new("Tools").items([todo("Tasks & Contexts")]),
-        Menu::new("Git").items([todo("Commit…"), todo("Push…"), todo("Pull…")]),
-        Menu::new("Window").items([todo("Store Current Layout as Default"), todo("Restore Default Layout")]),
-        Menu::new("Help").items([todo("Find Action…"), todo("Keyboard Shortcuts PDF")]),
-    ]);
+    let theme_id = cx.theme().id().to_owned();
+    let main_menu = cx.global::<Actions>().0.registry.menu(MAIN_MENU);
+
+    let mut menus = vec![Menu::new("Jolt").items([
+        MenuItem::action("About Jolt", PerformAction { id: "About".into() }).disabled(true),
+        MenuItem::separator(),
+        MenuItem::action("Settings…", PerformAction { id: "ShowSettings".into() }).disabled(true),
+        MenuItem::separator(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::separator(),
+        MenuItem::action("Hide Jolt", Hide),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
+        MenuItem::separator(),
+        MenuItem::action("Quit Jolt", Quit),
+    ])];
+    for entry in &main_menu {
+        if let MenuEntry::Submenu { text, children, .. } = entry {
+            menus.push(Menu::new(text.clone()).items(menu_items(children, &theme_id)));
+        }
+    }
+    cx.set_menus(menus);
 }

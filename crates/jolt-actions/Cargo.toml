@@ -1,0 +1,12 @@
+[package]
+name = "jolt-actions"
+description = "The action system: actions and groups read from IntelliJ's action descriptors, their texts and keymaps."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+roxmltree.workspace = true
+rust-embed.workspace = true

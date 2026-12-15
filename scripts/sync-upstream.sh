@@ -17,13 +17,20 @@ copy() { # copy <upstream path> <destination>; fails if the file does not exist 
   git -C "$upstream" show "HEAD:$1" > "$2"
 }
 
+# Deletes earlier copies in a destination folder, keeping its README.md.
+clear_copies() {
+  mkdir -p "$1"
+  find "$1" -type f ! -path "$1/README.md" -delete
+  find "$1" -mindepth 1 -type d -empty -delete
+}
+
 copy_if_present() {
   if git -C "$upstream" cat-file -e "HEAD:$1" 2>/dev/null; then copy "$1" "$2"; fi
 }
 
 # Themes: the New UI and Islands chains, light and dark, with the classic parents they inherit from.
 themes_dst="$root/crates/jolt-theme/themes"
-rm -rf "$themes_dst" && mkdir -p "$themes_dst"
+clear_copies "$themes_dst"
 for path in \
   platform/platform-resources/src/themes/darcula.theme.json \
   platform/platform-resources/src/themes/intellijlaf.theme.json \
@@ -38,13 +45,34 @@ done
 
 # Icons listed in crates/jolt-icons/icons.txt, each with its _dark variant.
 icons_dst="$root/crates/jolt-icons/icons"
-rm -rf "$icons_dst" && mkdir -p "$icons_dst"
+clear_copies "$icons_dst"
 grep -v -e '^#' -e '^\s*$' "$root/crates/jolt-icons/icons.txt" | while read -r path; do
   rel="${path#*/icons/src/}"
   [[ "$rel" == "$path" ]] && rel="${path#*/icons/}"
   copy "$path" "$icons_dst/$rel"
   copy_if_present "${path%.svg}_dark.svg" "$icons_dst/${rel%.svg}_dark.svg"
 done
+
+# Action descriptors: every platform module file with an <actions> section, the message bundles that
+# hold their texts, and the keymaps. Copied under crates/jolt-actions/upstream/ at their upstream paths.
+actions_dst="$root/crates/jolt-actions/upstream"
+clear_copies "$actions_dst"
+descriptors="$(git -C "$upstream" grep -l '<actions' HEAD -- 'platform/*.xml' | sed 's/^HEAD://' \
+  | grep -v -E '/(test|tests|testData|testSrc|testResources|jewel|build)/|Test')"
+for path in $descriptors; do
+  copy "$path" "$actions_dst/$path"
+done
+bundles="ActionsBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
+  | grep -o 'resource-bundle="messages\.[A-Za-z0-9_]*"' | sed 's/.*messages\.\(.*\)"/\1/' | sort -u)"
+all_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- platform)"
+for bundle in $bundles; do
+  path="$(grep -E "/messages/$bundle\.properties$" <<< "$all_files" | grep -v -E '/(test|testData)/' | head -1)"
+  if [[ -n "$path" ]]; then copy "$path" "$actions_dst/$path"; else echo "warning: no bundle $bundle" >&2; fi
+done
+for keymap in '$default.xml' 'Mac OS X 10.5+.xml'; do
+  copy "platform/platform-resources/src/keymaps/$keymap" "$actions_dst/platform/platform-resources/src/keymaps/$keymap"
+done
+echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc -w <<< "$bundles" | tr -d ' ') bundles"
 
 commit="$(git -C "$upstream" rev-parse HEAD)"
 echo "$commit" > "$root/upstream.lock"
