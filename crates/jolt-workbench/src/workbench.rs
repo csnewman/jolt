@@ -29,6 +29,7 @@ use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, separator, toolbar_separator};
 
 use crate::editor_area::EditorArea;
+use crate::island::island;
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::project_view::{OpenFile, ProjectView};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
@@ -313,7 +314,12 @@ impl Workbench {
         };
         let islands: Vec<AnyElement> = visible
             .into_iter()
-            .map(|tw| island(theme).flex_1().min_h_0().child(self.render_tool_window(tw, window, cx)).into_any_element())
+            .map(|tw| {
+                island(theme, tool_window::background(theme), self.render_tool_window(tw, window, cx))
+                    .flex_1()
+                    .min_h_0()
+                    .into_any_element()
+            })
             .collect();
         Some(column.children(islands))
     }
@@ -463,25 +469,6 @@ fn stripe_button_size(theme: &Theme, left: bool) -> Pixels {
     (cell.width - padding.left - padding.right).min(cell.height - padding.top - padding.bottom)
 }
 
-/// A rounded panel on the window background (`IslandsUICustomization.paintIslandAreaRaw`).
-///
-/// IntelliJ insets each island by half of `Island.borderWidth`, but draws the island's border line
-/// on the last pixel of that inset on the right, so islands reach one pixel further right.
-///
-/// IntelliJ also paints a border line in `Island.borderColor` over the island's edge without
-/// taking layout space; the Islands themes set it to the island's own background, so it is left out.
-fn island(theme: &Theme) -> Div {
-    let margin = islands::margin(theme);
-    div()
-        .mt(margin)
-        .ml(margin)
-        .mb(margin)
-        .mr(margin - px(1.))
-        .rounded(islands::radius(theme))
-        .bg(tool_window::background(theme))
-        .overflow_hidden()
-}
-
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx: &Context<Self> = cx;
@@ -497,13 +484,11 @@ impl Render for Workbench {
         let bottom = self.render_docked(Anchor::Bottom, window, cx);
         let gradient = if theme.is_islands() { main_toolbar::project_gradient(&self.toolbar, theme) } else { None };
         // The island paints the editor's background: gpui clips children to a rectangle, so a
-        // background painted inside would cover the island's rounded corners.
-        let editor = island(cx.theme())
-            .bg(jolt_ui::current_theme::editor_tabs::background(cx.theme()))
+        // background painted inside would cover the island's corners.
+        let editor = island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone())
             .flex_1()
             .min_w_0()
-            .h_full()
-            .child(self.editors.clone());
+            .h_full();
         let gap = islands::margin(cx.theme());
         let left_divider = left.is_some().then(|| divider(Anchor::Left, gap));
         let right_divider = right.is_some().then(|| divider(Anchor::Right, gap));
