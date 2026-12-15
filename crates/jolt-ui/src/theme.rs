@@ -39,7 +39,8 @@ impl Theme {
             // IntelliJ uses the system font at 13pt on macOS.
             ui_font_family: ".SystemUIFont".into(),
             ui_font_size: px(13.),
-            editor_font_family: "Menlo".into(),
+            // IntelliJ's default editor font, bundled (see `fonts`).
+            editor_font_family: crate::fonts::EDITOR_FONT_FAMILY.into(),
             editor_font_size: px(13.),
         }
     }

@@ -5,6 +5,7 @@
 
 mod action_button;
 pub mod current_theme;
+pub mod fonts;
 mod icon;
 mod theme;
 
@@ -15,8 +16,9 @@ pub use theme::{ActiveTheme, Theme, edges, hsla};
 
 use gpui::{App, Hsla, IntoElement, Styled, div};
 
-/// Makes `theme_id` the active theme. Call once at startup.
+/// Loads the bundled fonts and makes `theme_id` the active theme. Call once at startup.
 pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> {
+    fonts::load(cx);
     Theme::set(theme_id, cx)
 }
 

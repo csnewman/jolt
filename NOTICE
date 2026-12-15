@@ -9,3 +9,8 @@ The theme files in crates/jolt-theme/themes, the icons in crates/jolt-icons/icon
 descriptors, message bundles and keymaps in crates/jolt-actions/upstream are copied unmodified from
 intellij-community (https://github.com/JetBrains/intellij-community), which is licensed under the
 Apache License, Version 2.0.
+
+JetBrains Mono, in crates/jolt-ui/fonts/jetbrains-mono, is bundled unmodified.
+Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+It is licensed under the SIL Open Font License, Version 1.1 (see OFL.txt in that folder), not
+under the Apache License.

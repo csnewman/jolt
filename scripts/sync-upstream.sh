@@ -74,6 +74,14 @@ for keymap in '$default.xml' 'Mac OS X 10.5+.xml'; do
 done
 echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc -w <<< "$bundles" | tr -d ' ') bundles"
 
+# JetBrains Mono (SIL Open Font License 1.1), the weights Jolt uses. OFL.txt and README.md next to
+# them are kept: OFL.txt comes from the font's own repository.
+fonts_dst="$root/crates/jolt-ui/fonts/jetbrains-mono"
+for weight in Regular Italic Bold BoldItalic SemiBold; do
+  copy "platform/jewel/int-ui/int-ui-standalone/src/main/resources/fonts/jetbrains-mono/JetBrainsMono-$weight.ttf" \
+    "$fonts_dst/JetBrainsMono-$weight.ttf"
+done
+
 commit="$(git -C "$upstream" rev-parse HEAD)"
 echo "$commit" > "$root/upstream.lock"
 echo "synced themes and $(find "$icons_dst" -name '*.svg' | wc -l | tr -d ' ') icon files from intellij-community $commit"

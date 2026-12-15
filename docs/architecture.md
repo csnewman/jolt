@@ -16,7 +16,7 @@ git -C upstream/intellij-community sparse-checkout set platform license
 # Check out more when needed, for example: git -C upstream/intellij-community sparse-checkout add plugins/terminal
 ```
 
-Files Jolt bundles unmodified (theme JSON, SVG icons, action descriptors, message bundles, keymaps) are copied by `scripts/sync-upstream.sh`, which
+Files Jolt bundles unmodified (theme JSON, SVG icons, action descriptors, message bundles, keymaps, the JetBrains Mono font) are copied by `scripts/sync-upstream.sh`, which
 reads them with `git show` and records the upstream commit in `upstream.lock`.
 
 ## What to port from where
