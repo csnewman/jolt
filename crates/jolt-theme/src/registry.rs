@@ -1,6 +1,7 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/ide/ui/laf/UiThemeProviderListManager.kt.
-// Modified by the Jolt authors: ported to Rust from platform/platform-impl/resources/intellij.platform.ide.impl.xml (theme providers).
+// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/UiThemeProviderListManager.kt
+// - platform/platform-impl/resources/intellij.platform.ide.impl.xml (the theme providers)
 
 use crate::bean::{ThemeBean, import_from_parent_theme, read_theme};
 use crate::{Os, ThemeError, UiTheme};

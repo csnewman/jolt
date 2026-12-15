@@ -1,0 +1,13 @@
+[package]
+name = "jolt-ui"
+description = "gpui building blocks in IntelliJ's design language: the active theme, metrics, icons, buttons."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+jolt-icons.workspace = true
+jolt-theme.workspace = true
+log.workspace = true

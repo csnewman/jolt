@@ -1,0 +1,40 @@
+//! The IDE frame: the window of an open project.
+
+mod editor_area;
+mod main_toolbar;
+mod project_view;
+mod tool_window;
+mod workbench;
+
+use std::path::PathBuf;
+
+use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
+use jolt_ui::ActiveTheme;
+use jolt_ui::current_theme::main_toolbar as toolbar_theme;
+
+pub use workbench::Workbench;
+
+/// Registers key bindings. Call once at startup.
+pub fn init(cx: &mut App) {
+    project_view::bind_keys(cx);
+}
+
+/// Opens a window for the project at `root`.
+pub fn open_project(root: PathBuf, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
+    let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    // Center the traffic lights vertically in the main toolbar.
+    let toolbar_height = toolbar_theme::height(cx.theme());
+    let traffic_light_y = (toolbar_height - px(14.)) / 2.;
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.), traffic_light_y)),
+        }),
+        app_owns_titlebar_drag: true,
+        window_min_size: Some(size(px(640.), px(400.))),
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| cx.new(|cx| Workbench::new(root, window, cx)))
+}

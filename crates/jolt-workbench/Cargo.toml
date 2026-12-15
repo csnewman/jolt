@@ -1,0 +1,13 @@
+[package]
+name = "jolt-workbench"
+description = "The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+jolt-ui.workspace = true
+log.workspace = true

@@ -1,0 +1,168 @@
+//! The active theme as a gpui global.
+
+use std::sync::Arc;
+
+use gpui::{App, Edges, Global, Hsla, Pixels, Rgba, SharedString, px};
+use jolt_theme::{Color, Insets, Os, Size, ThemeError, UiDefaults, UiTheme};
+
+/// The theme the application paints with, plus the user's appearance settings.
+pub struct Theme {
+    theme: Arc<UiTheme>,
+    defaults: UiDefaults,
+    icon_palette: Arc<[(Color, Color)]>,
+    compact: bool,
+    /// Bumped on every change, so caches keyed by it (such as rendered icons) go stale.
+    generation: u64,
+    pub ui_font_family: SharedString,
+    pub ui_font_size: Pixels,
+    pub editor_font_family: SharedString,
+    pub editor_font_size: Pixels,
+}
+
+impl Global for Theme {}
+
+impl Theme {
+    pub fn load(id: &str, compact: bool) -> Result<Self, ThemeError> {
+        let theme = jolt_theme::load_theme(id, Os::current())?;
+        Ok(Self::new(theme, compact, 0))
+    }
+
+    fn new(theme: UiTheme, compact: bool, generation: u64) -> Self {
+        let defaults = UiDefaults::from_theme(&theme, compact);
+        let icon_palette = theme.icon_color_palette().into();
+        Self {
+            theme: Arc::new(theme),
+            defaults,
+            icon_palette,
+            compact,
+            generation,
+            // IntelliJ uses the system font at 13pt on macOS.
+            ui_font_family: ".SystemUIFont".into(),
+            ui_font_size: px(13.),
+            editor_font_family: "Menlo".into(),
+            editor_font_size: px(13.),
+        }
+    }
+
+    /// Loads the theme with `id` and makes it the active one.
+    pub fn set(id: &str, cx: &mut App) -> Result<(), ThemeError> {
+        let theme = jolt_theme::load_theme(id, Os::current())?;
+        let (compact, generation) = cx
+            .try_global::<Theme>()
+            .map(|current| (current.compact, current.generation + 1))
+            .unwrap_or((false, 0));
+        let mut next = Self::new(theme, compact, generation);
+        if let Some(current) = cx.try_global::<Theme>() {
+            next.ui_font_family = current.ui_font_family.clone();
+            next.ui_font_size = current.ui_font_size;
+            next.editor_font_family = current.editor_font_family.clone();
+            next.editor_font_size = current.editor_font_size;
+        }
+        cx.set_global(next);
+        cx.refresh_windows();
+        Ok(())
+    }
+
+    pub fn id(&self) -> &str {
+        &self.theme.id
+    }
+
+    pub fn name(&self) -> &str {
+        self.theme.name()
+    }
+
+    pub fn is_dark(&self) -> bool {
+        self.theme.is_dark()
+    }
+
+    pub fn is_compact(&self) -> bool {
+        self.compact
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn defaults(&self) -> &UiDefaults {
+        &self.defaults
+    }
+
+    pub fn icon_palette(&self) -> &[(Color, Color)] {
+        &self.icon_palette
+    }
+
+    /// Whether the theme asks for the Islands frame (`Islands` = 1).
+    pub fn is_islands(&self) -> bool {
+        self.defaults.int("Islands") == Some(1)
+    }
+
+    pub fn color_opt(&self, key: &str) -> Option<Hsla> {
+        self.defaults.color(key).map(hsla)
+    }
+
+    /// The color for `key`, or `fallback` (`0xRRGGBB`) when the theme has none, like
+    /// `JBColor.namedColor(key, fallback)`.
+    pub fn color_or(&self, key: &str, fallback: u32) -> Hsla {
+        self.color_opt(key).unwrap_or_else(|| hsla(Color::from_rgb(fallback)))
+    }
+
+    /// The color for `key`, trying each key in turn and then `fallback`.
+    pub fn color_chain(&self, keys: &[&str], fallback: u32) -> Hsla {
+        keys.iter()
+            .find_map(|key| self.color_opt(key))
+            .unwrap_or_else(|| hsla(Color::from_rgb(fallback)))
+    }
+
+    /// `JBUI.getInt(key, default)` in pixels.
+    pub fn px(&self, key: &str, default: i32) -> Pixels {
+        px(self.defaults.int(key).unwrap_or(default) as f32)
+    }
+
+    pub fn int(&self, key: &str, default: i32) -> i32 {
+        self.defaults.int(key).unwrap_or(default)
+    }
+
+    pub fn float(&self, key: &str, default: f32) -> f32 {
+        self.defaults.float(key).unwrap_or(default)
+    }
+
+    pub fn insets(&self, key: &str, default: Insets) -> Edges<Pixels> {
+        edges(self.defaults.insets(key).unwrap_or(default))
+    }
+
+    pub fn size(&self, key: &str, default: Size) -> gpui::Size<Pixels> {
+        let size = self.defaults.size(key).unwrap_or(default);
+        gpui::size(px(size.width as f32), px(size.height as f32))
+    }
+}
+
+/// Converts a theme color to gpui's color type.
+pub fn hsla(color: Color) -> Hsla {
+    Rgba {
+        r: color.r as f32 / 255.0,
+        g: color.g as f32 / 255.0,
+        b: color.b as f32 / 255.0,
+        a: color.a as f32 / 255.0,
+    }
+    .into()
+}
+
+pub fn edges(insets: Insets) -> Edges<Pixels> {
+    Edges {
+        top: px(insets.top as f32),
+        left: px(insets.left as f32),
+        bottom: px(insets.bottom as f32),
+        right: px(insets.right as f32),
+    }
+}
+
+/// Access to the active [`Theme`].
+pub trait ActiveTheme {
+    fn theme(&self) -> &Theme;
+}
+
+impl ActiveTheme for App {
+    fn theme(&self) -> &Theme {
+        self.global::<Theme>()
+    }
+}

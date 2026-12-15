@@ -69,8 +69,22 @@ they stay fast to build and test.
 
 ## Conventions
 
-- Files ported from IntelliJ start with the original copyright line and a
-  `Modified by the Jolt authors: ported to Rust from <path>.` line naming each source file.
+- Files ported from IntelliJ start with the original copyright line and a line naming the source:
+
+  ```rust
+  // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+  // Modified by the Jolt authors: ported to Rust from platform/util/ui/src/com/intellij/ui/JBColor.java.
+  ```
+
+  A file ported from several sources keeps one copyright line, with the widest year range among
+  them, and lists the sources:
+
+  ```rust
+  // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+  // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+  // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsTabPainter.kt
+  // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorEmptyTextPainter.java
+  ```
 - Rust naming throughout, but keep IntelliJ's concepts and names where they help map code back to the
   original (`UiDefaults`, `ToolWindow`, `ActionButton`).
 - Where the port deliberately behaves differently, say so in a comment.

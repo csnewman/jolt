@@ -1,0 +1,114 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionButton.java.
+
+//! An icon-only toolbar button. Until the action system is ported it takes a click handler
+//! directly instead of an `AnAction`.
+
+use gpui::{
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+};
+
+use crate::current_theme::action_button;
+use crate::{ActiveTheme, icon};
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+#[derive(IntoElement)]
+pub struct ActionButton {
+    id: ElementId,
+    icon: SharedString,
+    icon_size: Pixels,
+    size: Option<Pixels>,
+    radius: Option<Pixels>,
+    hover_background: Option<Hsla>,
+    pressed_background: Option<Hsla>,
+    selected: Option<(Hsla, Hsla)>,
+    on_click: Option<ClickHandler>,
+}
+
+impl ActionButton {
+    pub fn new(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            icon: icon.into(),
+            icon_size: px(16.),
+            size: None,
+            radius: None,
+            hover_background: None,
+            pressed_background: None,
+            selected: None,
+            on_click: None,
+        }
+    }
+
+    pub fn icon_size(mut self, size: Pixels) -> Self {
+        self.icon_size = size;
+        self
+    }
+
+    /// The square size of the button. Defaults to the toolbar button size of the theme.
+    pub fn size(mut self, size: Pixels) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    pub fn radius(mut self, radius: Pixels) -> Self {
+        self.radius = Some(radius);
+        self
+    }
+
+    pub fn hover_background(mut self, color: Hsla) -> Self {
+        self.hover_background = Some(color);
+        self
+    }
+
+    pub fn pressed_background(mut self, color: Hsla) -> Self {
+        self.pressed_background = Some(color);
+        self
+    }
+
+    /// Shows the button as selected: a `background` fill with the icon tinted `foreground`.
+    pub fn selected(mut self, selected: bool, background: Hsla, foreground: Hsla) -> Self {
+        self.selected = selected.then_some((background, foreground));
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ActionButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let size = self.size.unwrap_or_else(|| action_button::size(theme));
+        let radius = self.radius.unwrap_or_else(|| action_button::radius(theme));
+        let hover = self.hover_background.unwrap_or_else(|| action_button::hover_background(theme));
+        let pressed = self.pressed_background.unwrap_or_else(|| action_button::pressed_background(theme));
+
+        let mut icon = icon(self.icon).size(self.icon_size);
+        let mut button = div()
+            .id(self.id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(size)
+            .rounded(radius);
+        match self.selected {
+            Some((background, foreground)) => {
+                button = button.bg(background);
+                icon = icon.tint(foreground);
+            }
+            None => {
+                button = button.hover(move |style| style.bg(hover)).active(move |style| style.bg(pressed));
+            }
+        }
+        if let Some(handler) = self.on_click {
+            button = button.on_click(handler);
+        }
+        button.child(icon)
+    }
+}

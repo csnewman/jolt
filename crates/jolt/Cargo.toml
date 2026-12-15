@@ -1,10 +1,17 @@
 [package]
 name = "jolt"
+description = "The Jolt application."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+env_logger.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+jolt-theme.workspace = true
+jolt-ui.workspace = true
+jolt-workbench.workspace = true
+log.workspace = true
