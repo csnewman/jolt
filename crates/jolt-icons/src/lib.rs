@@ -1,0 +1,55 @@
+//! Icons from intellij-community's `platform/icons` (and a few plugins), embedded in the binary.
+//!
+//! Paths follow IntelliJ's layout, for example `expui/general/add.svg`. Dark themes use the
+//! `_dark` variant of an icon when there is one, and a theme's `icons.ColorPalette` can replace
+//! colors inside icons (see [`patch_colors`]).
+
+mod patch;
+pub mod expui;
+
+use std::borrow::Cow;
+
+use rust_embed::RustEmbed;
+
+pub use patch::patch_colors;
+
+#[derive(RustEmbed)]
+#[folder = "icons/"]
+struct Icons;
+
+/// The SVG bytes of the icon at `path`, preferring its `_dark` variant when `dark` is set.
+pub fn load(path: &str, dark: bool) -> Option<Cow<'static, [u8]>> {
+    if dark {
+        if let Some(stem) = path.strip_suffix(".svg") {
+            if let Some(file) = Icons::get(&format!("{stem}_dark.svg")) {
+                return Some(file.data);
+            }
+        }
+    }
+    Icons::get(path).map(|file| file.data)
+}
+
+/// The paths of all bundled icon files, `_dark` variants included.
+pub fn paths() -> impl Iterator<Item = Cow<'static, str>> {
+    Icons::iter()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_named_icon_is_bundled() {
+        for path in expui::ALL {
+            assert!(load(path, false).is_some(), "missing {path}");
+            assert!(load(path, true).is_some(), "missing dark {path}");
+        }
+    }
+
+    #[test]
+    fn prefers_dark_variant() {
+        let light = load(expui::general::ADD, false).unwrap();
+        let dark = load(expui::general::ADD, true).unwrap();
+        assert_ne!(light, dark);
+    }
+}

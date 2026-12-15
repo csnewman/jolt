@@ -1,0 +1,70 @@
+# Icons copied from intellij-community by scripts/sync-upstream.sh.
+# One path per line, relative to the upstream repository root and without the `_dark` suffix:
+# the `_dark` variant is copied too when it exists. Files land in icons/ under the path that
+# follows `/icons/src/` or `/icons/` (so `expui/...`).
+
+# Tool window stripe buttons (20x20)
+platform/icons/src/expui/toolwindows/project@20x20.svg
+platform/icons/src/expui/toolwindows/commit@20x20.svg
+platform/icons/src/expui/toolwindows/structure@20x20.svg
+platform/icons/src/expui/toolwindows/bookmarks@20x20.svg
+platform/icons/src/expui/toolwindows/vcs@20x20.svg
+platform/icons/src/expui/toolwindows/services@20x20.svg
+platform/icons/src/expui/toolwindows/run@20x20.svg
+platform/icons/src/expui/toolwindows/debug@20x20.svg
+platform/icons/src/expui/toolwindows/problems@20x20.svg
+platform/icons/src/expui/toolwindows/notifications@20x20.svg
+platform/icons/src/expui/toolwindows/find@20x20.svg
+platform/icons/src/expui/toolwindows/build@20x20.svg
+platform/icons/src/expui/toolwindows/todo@20x20.svg
+platform/icons/src/expui/toolwindows/toolWindowAskAI@20x20.svg
+plugins/terminal/resources/icons/expui/toolwindow/terminal@20x20.svg
+
+# Main toolbar
+platform/icons/src/expui/general/search@20x20.svg
+platform/icons/src/expui/general/settings@20x20.svg
+platform/icons/src/expui/general/windowsMenu@20x20.svg
+platform/icons/src/expui/general/moreHorizontal@20x20.svg
+platform/icons/src/expui/general/vcs.svg
+platform/icons/src/expui/run/run.svg
+platform/icons/src/expui/run/debug.svg
+platform/icons/src/expui/run/widget/build.svg
+
+# General actions
+platform/icons/src/expui/general/chevronDown.svg
+platform/icons/src/expui/general/chevronRight.svg
+platform/icons/src/expui/general/add.svg
+platform/icons/src/expui/general/moreVertical.svg
+platform/icons/src/expui/general/hide.svg
+platform/icons/src/expui/general/locate.svg
+platform/icons/src/expui/general/expandAll.svg
+platform/icons/src/expui/general/collapseAll.svg
+platform/icons/src/expui/general/closeSmall.svg
+platform/icons/src/expui/general/closeSmallHovered.svg
+
+# Project view nodes
+platform/icons/src/expui/nodes/folder.svg
+platform/icons/src/expui/nodes/module.svg
+platform/icons/src/expui/nodes/sourceRoot.svg
+platform/icons/src/expui/nodes/excludeRoot.svg
+
+# File types
+platform/icons/src/expui/fileTypes/text.svg
+platform/icons/src/expui/fileTypes/unknown.svg
+platform/icons/src/expui/fileTypes/anyType.svg
+platform/icons/src/expui/fileTypes/json.svg
+platform/icons/src/expui/fileTypes/toml.svg
+platform/icons/src/expui/fileTypes/markdown.svg
+platform/icons/src/expui/fileTypes/xml.svg
+platform/icons/src/expui/fileTypes/yaml.svg
+platform/icons/src/expui/fileTypes/gitignore.svg
+platform/icons/src/expui/fileTypes/shell.svg
+platform/icons/src/expui/fileTypes/html.svg
+platform/icons/src/expui/fileTypes/css.svg
+platform/icons/src/expui/fileTypes/javaScript.svg
+platform/icons/src/expui/fileTypes/typeScript.svg
+platform/icons/src/expui/fileTypes/java.svg
+platform/icons/src/expui/fileTypes/properties.svg
+platform/icons/src/expui/fileTypes/image.svg
+platform/icons/src/expui/fileTypes/archive.svg
+platform/icons/src/expui/fileTypes/config.svg

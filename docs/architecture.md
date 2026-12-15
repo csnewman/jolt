@@ -1,0 +1,76 @@
+# Architecture
+
+Jolt ports the IntelliJ Platform from `intellij-community` to Rust, with [gpui](https://crates.io/crates/gpui)
+for the UI. The first goal is the look and feel: the New UI with the Islands theme (IntelliJ's
+default since 2025.3), its frame layout, menus, tabs and tool windows. IDE functionality comes later.
+
+## Upstream checkout
+
+`upstream/intellij-community` holds a shallow, sparse clone used as the porting reference. It is not
+committed (see `.gitignore`). To recreate it:
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse \
+  https://github.com/JetBrains/intellij-community.git upstream/intellij-community
+git -C upstream/intellij-community sparse-checkout set platform license
+# Check out more when needed, for example: git -C upstream/intellij-community sparse-checkout add plugins/terminal
+```
+
+Files Jolt bundles unmodified (theme JSON, SVG icons) are copied by `scripts/sync-upstream.sh`, which
+reads them with `git show` and records the upstream commit in `upstream.lock`.
+
+## What to port from where
+
+- **Behavior, layout and sizes** come from the Swing implementation: `platform/util/ui` (`JBUI.CurrentTheme`
+  holds most metrics and theme keys), `platform/platform-api` (component APIs) and `platform/platform-impl`
+  (the frame, tool windows, editor tabs, status bar, and `openapi/application/impl/islands` for the
+  Islands look).
+- **Component styling** comes from Jewel (`platform/jewel`), JetBrains' implementation of the same design
+  system in Compose. It is declarative like gpui, and `int-ui/int-ui-standalone/.../styling` lists the
+  colors, sizes and states of each component in one place.
+- **Data** (themes, icons, later keymaps, action definitions and editor color schemes) is copied as is
+  and read at runtime, the way IntelliJ reads it.
+
+Theme keys such as `MainToolbar.background` are looked up verbatim, so the theme files work unchanged.
+IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies the display scale.
+
+## Crates
+
+| Crate | Purpose | Ported from |
+|---|---|---|
+| `jolt-theme` | Reads `*.theme.json`, merges the parent chain, resolves named colors and `*` rules into `UiDefaults` | `ide/ui/UITheme.kt`, `UIThemeBean.kt`, `ColorMap.kt`, `uiThemeParser.kt`; `JBColor` |
+| `jolt-icons` | Embedded SVG icons with `_dark` variants and theme color patching | `platform/icons`, the icon `ColorPalette` patcher |
+| `jolt-ui` | gpui building blocks: the active theme, `JBUI.CurrentTheme` metrics, icons, action buttons, separators; later popups, lists, trees, scrollbars, text fields | `platform/util/ui`, `platform/platform-api` UI components, Jewel |
+| `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
+| `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
+
+Planned crates, added when their milestone starts:
+
+- `jolt-actions`: the action system (`AnAction`, `ActionGroup`, `Presentation`, data context), loaded from
+  IntelliJ's action XML, plus keymaps. Menus, toolbars and context menus are built from it.
+- `jolt-editor`: the editor component, with editor color schemes.
+- Core crates (virtual file system, indexing, the code model) once the UI shell stands.
+
+Dependencies only point down the table: `jolt-theme` and `jolt-icons` have no gpui dependency, so
+they stay fast to build and test.
+
+## Milestones
+
+1. **Frame skeleton**: themes (Islands Dark and Light), icons, the frame layout (main toolbar, stripes,
+   tool window islands, editor tabs, status bar), the macOS menu bar.
+2. **Actions and menus**: port the action system and the main menu, toolbar and context menu groups from
+   the action XML; IntelliJ-style popup menus and the macOS keymap.
+3. **Components**: trees, lists, scrollbars, splitters, tooltips, buttons, text fields, check boxes and
+   combo boxes, styled from Jewel.
+4. **Tool window manager**: resizing, anchors and split mode, drag and drop between stripes, maximize,
+   floating windows.
+5. **Editor shell**: text rendering with the Islands editor color scheme, gutter, caret, selection.
+6. **Dialogs**: the settings dialog shell and the welcome screen.
+
+## Conventions
+
+- Files ported from IntelliJ start with the original copyright line and a
+  `Modified by the Jolt authors: ported to Rust from <path>.` line naming each source file.
+- Rust naming throughout, but keep IntelliJ's concepts and names where they help map code back to the
+  original (`UiDefaults`, `ToolWindow`, `ActionButton`).
+- Where the port deliberately behaves differently, say so in a comment.

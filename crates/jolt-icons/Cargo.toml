@@ -1,0 +1,11 @@
+[package]
+name = "jolt-icons"
+description = "SVG icons from intellij-community, embedded, with theme color patching."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jolt-theme.workspace = true
+rust-embed.workspace = true

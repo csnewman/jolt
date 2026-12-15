@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+jolt-icons = { path = "crates/jolt-icons" }
+jolt-theme = { path = "crates/jolt-theme" }
+jolt-ui = { path = "crates/jolt-ui" }
+jolt-workbench = { path = "crates/jolt-workbench" }
+
+anyhow = "1"
+env_logger = "0.11"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+indexmap = "2"
+log = "0.4"
+rust-embed = "8"
+serde_json = { version = "1", features = ["preserve_order"] }

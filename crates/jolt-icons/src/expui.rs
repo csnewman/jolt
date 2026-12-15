@@ -1,0 +1,81 @@
+//! Paths of the bundled New UI ("expui") icons, grouped like IntelliJ's `ExpUiIcons`.
+
+macro_rules! icons {
+    ($($group:ident { $($name:ident = $path:literal),* $(,)? })*) => {
+        $(pub mod $group {
+            $(pub const $name: &str = $path;)*
+        })*
+
+        /// Every path above, for tests and preloading.
+        pub const ALL: &[&str] = &[$($($group::$name,)*)*];
+    };
+}
+
+icons! {
+    toolwindows {
+        PROJECT = "expui/toolwindows/project@20x20.svg",
+        COMMIT = "expui/toolwindows/commit@20x20.svg",
+        STRUCTURE = "expui/toolwindows/structure@20x20.svg",
+        BOOKMARKS = "expui/toolwindows/bookmarks@20x20.svg",
+        VCS = "expui/toolwindows/vcs@20x20.svg",
+        SERVICES = "expui/toolwindows/services@20x20.svg",
+        RUN = "expui/toolwindows/run@20x20.svg",
+        DEBUG = "expui/toolwindows/debug@20x20.svg",
+        PROBLEMS = "expui/toolwindows/problems@20x20.svg",
+        NOTIFICATIONS = "expui/toolwindows/notifications@20x20.svg",
+        FIND = "expui/toolwindows/find@20x20.svg",
+        BUILD = "expui/toolwindows/build@20x20.svg",
+        TODO = "expui/toolwindows/todo@20x20.svg",
+        ASK_AI = "expui/toolwindows/toolWindowAskAI@20x20.svg",
+        TERMINAL = "expui/toolwindow/terminal@20x20.svg",
+    }
+    general {
+        SEARCH_20 = "expui/general/search@20x20.svg",
+        SETTINGS_20 = "expui/general/settings@20x20.svg",
+        WINDOWS_MENU_20 = "expui/general/windowsMenu@20x20.svg",
+        MORE_HORIZONTAL_20 = "expui/general/moreHorizontal@20x20.svg",
+        VCS = "expui/general/vcs.svg",
+        CHEVRON_DOWN = "expui/general/chevronDown.svg",
+        CHEVRON_RIGHT = "expui/general/chevronRight.svg",
+        ADD = "expui/general/add.svg",
+        MORE_VERTICAL = "expui/general/moreVertical.svg",
+        HIDE = "expui/general/hide.svg",
+        LOCATE = "expui/general/locate.svg",
+        EXPAND_ALL = "expui/general/expandAll.svg",
+        COLLAPSE_ALL = "expui/general/collapseAll.svg",
+        CLOSE_SMALL = "expui/general/closeSmall.svg",
+        CLOSE_SMALL_HOVERED = "expui/general/closeSmallHovered.svg",
+    }
+    run {
+        RUN = "expui/run/run.svg",
+        DEBUG = "expui/run/debug.svg",
+        BUILD = "expui/run/widget/build.svg",
+    }
+    nodes {
+        FOLDER = "expui/nodes/folder.svg",
+        MODULE = "expui/nodes/module.svg",
+        SOURCE_ROOT = "expui/nodes/sourceRoot.svg",
+        EXCLUDE_ROOT = "expui/nodes/excludeRoot.svg",
+    }
+    file_types {
+        TEXT = "expui/fileTypes/text.svg",
+        UNKNOWN = "expui/fileTypes/unknown.svg",
+        ANY_TYPE = "expui/fileTypes/anyType.svg",
+        JSON = "expui/fileTypes/json.svg",
+        TOML = "expui/fileTypes/toml.svg",
+        MARKDOWN = "expui/fileTypes/markdown.svg",
+        XML = "expui/fileTypes/xml.svg",
+        YAML = "expui/fileTypes/yaml.svg",
+        GITIGNORE = "expui/fileTypes/gitignore.svg",
+        SHELL = "expui/fileTypes/shell.svg",
+        HTML = "expui/fileTypes/html.svg",
+        CSS = "expui/fileTypes/css.svg",
+        JAVASCRIPT = "expui/fileTypes/javaScript.svg",
+        TYPESCRIPT = "expui/fileTypes/typeScript.svg",
+        JAVA = "expui/fileTypes/java.svg",
+        PROPERTIES = "expui/fileTypes/properties.svg",
+        IMAGE = "expui/fileTypes/image.svg",
+        ARCHIVE = "expui/fileTypes/archive.svg",
+        CONFIG = "expui/fileTypes/config.svg",
+    }
+}
