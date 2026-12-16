@@ -24,6 +24,7 @@ use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
+use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
 use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
 
@@ -157,6 +158,8 @@ struct Colors {
     line_number_on_caret_row: Option<Hsla>,
     separator: Option<Hsla>,
     right_margin: Option<Hsla>,
+    selection: Hsla,
+    selection_inactive: Hsla,
 }
 
 impl Colors {
@@ -170,6 +173,9 @@ impl Colors {
             line_number_on_caret_row: theme.scheme_color("LINE_NUMBER_ON_CARET_ROW_COLOR"),
             separator: theme.scheme_color("INDENT_GUIDE"),
             right_margin: theme.scheme_color("RIGHT_MARGIN_COLOR"),
+            // `SelectionModelImpl.getTextAttributes`: the inactive color while unfocused.
+            selection: theme.scheme_color("SELECTION_BACKGROUND").unwrap_or(gpui::hsla(0.6, 0.6, 0.32, 1.)),
+            selection_inactive: theme.scheme_color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
         }
     }
 }
@@ -191,6 +197,8 @@ struct Frame {
     horizontal_range: Rc<Cell<ScrollRange>>,
     entity: Entity<Editor>,
     focus_handle: FocusHandle,
+    selection: Option<(Position, Position)>,
+    focused: bool,
 }
 
 impl Editor {
@@ -763,6 +771,8 @@ impl Editor {
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
             focus_handle: self.focus_handle.clone(),
+            selection: self.selection(),
+            focused: self.focus_handle.is_focused(window),
         }
     }
 }
@@ -843,6 +853,54 @@ impl Frame {
                 Bounds::new(point(bounds.origin.x, line_top(self.caret.line)), size(bounds.size.width, line_height)),
                 color,
             ));
+        }
+
+        // The selection over the caret row, in the text area (`EditorPainter` with rounded,
+        // hugging highlighting): see `selection_outline`.
+        if let Some((start, end)) = self.selection {
+            let scale = window.scale_factor();
+            let lines = start.line.max(first.saturating_sub(1))..=end.line.min(last);
+            let mut rows = Vec::new();
+            for line in lines {
+                if line >= line_count {
+                    break;
+                }
+                let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
+                let shaped = self.shape(display.text.clone().into(), self.font_size, self.colors.text, window);
+                let from = if line == start.line { start.column } else { 0 };
+                let to = if line == end.line { end.column } else { self.document.line_len(line) };
+                // A selected line break shows as one column after the text (`paintStubPastLineEnd`).
+                let stub = if line < end.line { self.metrics.space_width } else { 0. };
+                let left = f32::from(text_x + display.x_for_column(from, &shaped, &self.metrics));
+                let right = f32::from(text_x + display.x_for_column(to, &shaped, &self.metrics)) + stub;
+                let top = f32::from(line_top(line));
+                rows.push(Row {
+                    top: snap(top, scale),
+                    bottom: snap(top + self.metrics.line_height as f32, scale),
+                    left: snap(left, scale),
+                    right: snap(right, scale),
+                });
+            }
+            let color = if self.focused { self.colors.selection } else { self.colors.selection_inactive };
+            let radius = corner_radius(self.metrics.line_height as f32);
+            window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                for shape in shapes(&rows) {
+                    let mut path = gpui::PathBuilder::fill();
+                    for segment in rounded(&shape, radius) {
+                        match segment {
+                            Segment::Move((x, y)) => path.move_to(point(px(x), px(y))),
+                            Segment::Line((x, y)) => path.line_to(point(px(x), px(y))),
+                            Segment::Quad { to, control } => {
+                                path.curve_to(point(px(to.0), px(to.1)), point(px(control.0), px(control.1)))
+                            }
+                        }
+                    }
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+            });
         }
 
         // The gutter's separator (`paintWhitespaceSeparator`).

@@ -6,6 +6,7 @@ mod editor;
 mod error_stripe;
 pub mod gutter;
 pub mod metrics;
+mod selection_outline;
 
 pub use document::{Document, Opened};
 pub use editor::{ACTIONS, Editor, Position};
