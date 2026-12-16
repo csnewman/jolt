@@ -40,43 +40,21 @@ impl Focusable for ProjectView {
 
 impl ProjectView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
+        let location: gpui::SharedString = format!(" \u{2009}{}", display_location(&root)).into();
         let renderer = {
-            let root = root.clone();
-            // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
-            let location: gpui::SharedString = format!(" \u{2009}{}", display_location(&root)).into();
+            let (root, location) = (root.clone(), location.clone());
             move |row: &jolt_ui::tree::TreeRow<PathBuf>, state: jolt_ui::tree::CellState, _: &mut Window, cx: &mut App| {
-                let theme = cx.theme();
-                let foreground = tree_theme::foreground(theme);
-                let is_root = row.id == root;
-                let name = if is_root {
-                    root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string())
-                } else {
-                    row.id.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
-                };
-                let node_icon = if is_root {
-                    nodes::MODULE
-                } else if !row.leaf {
-                    nodes::FOLDER
-                } else {
-                    file_icon_for(&row.id)
-                };
-                let cell = ColoredCell::new(state.row_height).icon(node_icon);
-                if is_root {
-                    cell.append(Fragment::bold(name, foreground)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
-                } else {
-                    // `ProjectViewNode.getFileStatus`: a file's name in its status's color; folders
-                    // keep theirs (`SHOW_DIRECTORIES_WITH_CHANGED_DESCENDANTS` is off).
-                    let color = match crate::commit_view::FileStatuses::of(&row.id, cx) {
-                        Some(status) if row.leaf => crate::commit_view::status_color(status, theme),
-                        _ => foreground,
-                    };
-                    cell.append(Fragment::new(name, color))
-                }
-                .into_any_element()
+                project_cell(row, &root, &location, state.row_height, cx).into_any_element()
             }
         };
         let layout = TreeLayout::from_theme(cx);
-        let tree = cx.new(|cx| Tree::new(layout, renderer, cx));
+        let tree = cx.new(|cx| {
+            let mut tree = Tree::new(layout, renderer, cx);
+            let root = root.clone();
+            tree.set_cell_width(move |row, window, cx| project_cell(row, &root, &location, 0., cx).preferred_width(window, cx));
+            tree
+        });
         cx.subscribe(&tree, |this, _, event: &TreeEvent<PathBuf>, cx| match event {
             // Folders load their children when they expand.
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
@@ -140,6 +118,38 @@ impl ProjectView {
 impl Render for ProjectView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.tree.clone()
+    }
+}
+
+/// A row's cell (`ProjectViewNode` presentation): the project folder in bold with its location, a
+/// folder or file with its icon, a changed file in its status's color.
+fn project_cell(row: &jolt_ui::tree::TreeRow<PathBuf>, root: &Path, location: &gpui::SharedString, height: f32, cx: &App) -> ColoredCell {
+    let theme = cx.theme();
+    let foreground = tree_theme::foreground(theme);
+    let is_root = row.id == root;
+    let name = if is_root {
+        root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string())
+    } else {
+        row.id.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    };
+    let node_icon = if is_root {
+        nodes::MODULE
+    } else if !row.leaf {
+        nodes::FOLDER
+    } else {
+        file_icon_for(&row.id)
+    };
+    let cell = ColoredCell::new(height).icon(node_icon);
+    if is_root {
+        cell.append(Fragment::bold(name, foreground)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
+    } else {
+        // `ProjectViewNode.getFileStatus`: a file's name in its status's color; folders keep theirs
+        // (`SHOW_DIRECTORIES_WITH_CHANGED_DESCENDANTS` is off).
+        let color = match crate::commit_view::FileStatuses::of(&row.id, cx) {
+            Some(status) if row.leaf => crate::commit_view::status_color(status, theme),
+            _ => foreground,
+        };
+        cell.append(Fragment::new(name, color))
     }
 }
 

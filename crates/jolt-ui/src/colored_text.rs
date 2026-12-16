@@ -120,6 +120,12 @@ impl ColoredCell {
     pub fn text_x(has_icon: bool) -> f32 {
         IPAD_LEFT + if has_icon { ICON_SIZE + ICON_TEXT_GAP } else { 0. } + TEXT_BORDER
     }
+
+    /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the
+    /// icon and its gap, the text inside its border, and the ipad again.
+    pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
+        Self::text_x(self.icon.is_some()) + fragments_width(&self.fragments, window, cx) + TEXT_BORDER + IPAD_LEFT
+    }
 }
 
 impl RenderOnce for ColoredCell {

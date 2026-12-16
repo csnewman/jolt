@@ -50,6 +50,8 @@ pub fn bind_keys(cx: &mut App) {
 
 /// `DefaultTreeUI.HORIZONTAL_SELECTION_OFFSET`.
 pub const HORIZONTAL_SELECTION_OFFSET: f32 = 12.;
+/// How far the selection reaches past a long renderer's end (`DefaultTreeUI`'s `rendererRight`).
+const RENDERER_SELECTION_GAP: f32 = 4.;
 /// `ClassicPainter.GAP`: the least space between the expand control and the renderer.
 const CLASSIC_PAINTER_GAP: i32 = 2;
 /// The expand control's width: the New UI chevrons are 16 pixels.
@@ -205,7 +207,15 @@ pub struct Tree<T: TreeId> {
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     scrollbar: Entity<Scrollbar>,
+    horizontal_scrollbar: Entity<Scrollbar>,
+    /// The renderer's preferred width for a row, which makes the tree as wide as its widest row and
+    /// scroll sideways when that is wider than the view (`BasicTreeUI.getPreferredSize`).
+    cell_width: Option<Rc<CellWidth<T>>>,
+    /// The rows' width at the last render, the widest row's.
+    content_width: Option<f32>,
 }
+
+type CellWidth<T> = dyn Fn(&TreeRow<T>, &Window, &App) -> f32;
 
 impl<T: TreeId> EventEmitter<TreeEvent<T>> for Tree<T> {}
 
@@ -234,6 +244,18 @@ impl<T: TreeId> Tree<T> {
                 })
             })
         };
+        let horizontal_scrollbar = {
+            let handle = scroll_handle.clone();
+            let this = cx.weak_entity();
+            cx.new(move |_| {
+                Scrollbar::new(Axis::Horizontal, false, move |offset, _, cx| {
+                    let base = handle.0.borrow().base_handle.clone();
+                    let current = base.offset();
+                    base.set_offset(gpui::point(-offset, current.y));
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+            })
+        };
         Self {
             roots: Vec::new(),
             rows: Vec::new(),
@@ -252,7 +274,42 @@ impl<T: TreeId> Tree<T> {
             focus_handle: cx.focus_handle(),
             scroll_handle,
             scrollbar,
+            horizontal_scrollbar,
+            cell_width: None,
+            content_width: None,
         }
+    }
+
+    /// Lets the tree be as wide as its widest row, `width` giving a row's renderer width, and scroll
+    /// sideways when the view is narrower.
+    pub fn set_cell_width(&mut self, width: impl Fn(&TreeRow<T>, &Window, &App) -> f32 + 'static) {
+        self.cell_width = Some(Rc::new(width));
+    }
+
+    /// While the tree scrolls sideways, the visible part of it: where it starts in the rows and how
+    /// wide it is (`RenderingHelper`'s view bounds).
+    fn view_bounds(&self) -> Option<(f32, f32)> {
+        let content = self.content_width?;
+        let handle = self.scroll_handle.0.borrow();
+        let view_width = f32::from(handle.last_item_size?.item.width);
+        (content > view_width).then(|| (-f32::from(handle.base_handle.offset().x), view_width))
+    }
+
+    /// The widest row and the rows' width: the renderer's start, its preferred width and the
+    /// right inset, as `BasicTreeUI.getPreferredSize` sums the rows' bounds.
+    fn widest_row(&self, window: &Window, cx: &App) -> Option<(usize, f32)> {
+        let width = self.cell_width.as_ref()?;
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let start = match self.style {
+                    TreeStyle::Default => self.layout.renderer_x(row.depth),
+                    TreeStyle::Wide => 0.,
+                };
+                (index, start + width(row, window, cx) + self.layout.inset_left)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// Replaces the renderer, as an owner does once it can hand the renderer itself.
@@ -587,6 +644,14 @@ impl<T: TreeId> Tree<T> {
             TreeStyle::Default => layout.renderer_x(row.depth),
             TreeStyle::Wide => 0.,
         };
+        // `RenderingHelper`: the selection is laid against the visible part of the tree, and
+        // reaches past it to the renderer's end while the tree scrolls sideways
+        // (`isShrinkingSelectionDisabled`).
+        let view = self.view_bounds();
+        let renderer_right = match (&self.cell_width, view) {
+            (Some(width), Some(_)) => Some(layout.renderer_x(row.depth) + width(&row, window, cx) + RENDERER_SELECTION_GAP),
+            _ => None,
+        };
         let renderer = self.renderer.clone();
         let cell = renderer(&row, state, window, cx);
         let theme = cx.theme();
@@ -598,23 +663,24 @@ impl<T: TreeId> Tree<T> {
             .relative()
             .h(px(height))
             .w_full()
+            .when_some(self.content_width, |row, width| row.min_w(px(width)))
             .when_some(background, |row_element, background| match self.style {
                 // The rounded selection from the tree's sides less the offset, or from the control or
                 // renderer where that starts further left (`left = min(x + offset, insets.left +
                 // control or renderer offset)`).
                 TreeStyle::Default => {
                     let start = if row.leaf { layout.renderer_x(row.depth) } else { layout.control_x(row.depth) };
-                    let left = HORIZONTAL_SELECTION_OFFSET.min(start);
-                    row_element.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(left))
-                            .right(px(HORIZONTAL_SELECTION_OFFSET))
-                            .rounded(radius)
-                            .bg(background),
-                    )
+                    let selection = div().absolute().top_0().bottom_0().rounded(radius).bg(background);
+                    match (view, renderer_right) {
+                        (Some((view_x, view_width)), Some(renderer_right)) => {
+                            let left = (view_x + HORIZONTAL_SELECTION_OFFSET).min(start);
+                            let right = (view_x + view_width - HORIZONTAL_SELECTION_OFFSET).max(renderer_right);
+                            row_element.child(selection.left(px(left)).w(px((right - left).max(0.))))
+                        }
+                        _ => row_element.child(
+                            selection.left(px(HORIZONTAL_SELECTION_OFFSET.min(start))).right(px(HORIZONTAL_SELECTION_OFFSET)),
+                        ),
+                    }
                 }
                 TreeStyle::Wide => row_element.bg(background),
             })
@@ -675,8 +741,13 @@ impl<T: TreeId> Render for Tree<T> {
         let layout = self.layout;
         // The scroll pane: the range the list laid out, for the overlay scroll bar.
         let range = self.scrollbar.read(cx).range();
+        let horizontal_range = self.horizontal_scrollbar.read(cx).range();
+        let widest = self.widest_row(window, cx);
+        self.content_width = widest.map(|(_, width)| width);
+        let content_width = self.content_width;
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();
+        let horizontal_scrollbar = self.horizontal_scrollbar.clone();
         let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
         let empty = self.rows.is_empty();
         let this = cx.weak_entity();
@@ -694,7 +765,10 @@ impl<T: TreeId> Render for Tree<T> {
             .on_action(cx.listener(Self::expand_selected))
             .on_action(cx.listener(Self::collapse_selected))
             .on_action(cx.listener(Self::activate_selected))
-            .on_mouse_move(move |_, _, cx| scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
+            .on_mouse_move(move |_, _, cx| {
+                scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
+                horizontal_scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
+            })
             // A right click below the rows.
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| this.right_mouse_down(None, event, window, cx)))
             .text_color(foreground)
@@ -707,6 +781,10 @@ impl<T: TreeId> Render for Tree<T> {
                     }),
                 )
                 .track_scroll(&self.scroll_handle)
+                .when_some(widest, |list, (index, _)| {
+                    list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                        .with_width_from_item(Some(index))
+                })
                 .pt(px(layout.inset_top))
                 .pb(px(layout.inset_bottom))
                 // An opaque scroll bar takes its width from the viewport.
@@ -730,6 +808,9 @@ impl<T: TreeId> Render for Tree<T> {
                         let base = handle.0.borrow().base_handle.clone();
                         let viewport = bounds.size.height;
                         range.set(ScrollRange { content: viewport + base.max_offset().y, viewport, offset: -base.offset().y });
+                        let viewport = bounds.size.width;
+                        let content = content_width.map_or(viewport, |width| viewport.max(px(width)));
+                        horizontal_range.set(ScrollRange { content, viewport, offset: -base.offset().x });
                     },
                 )
                 .absolute()
@@ -740,6 +821,7 @@ impl<T: TreeId> Render for Tree<T> {
             // `StatusText`, over the empty tree.
             .children(status)
             .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false))
+            .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, false))
     }
 }
 

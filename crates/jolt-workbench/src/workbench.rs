@@ -60,6 +60,8 @@ pub struct Workbench {
     bottom_weight: f32,
     /// A tool window's popup menu while it shows.
     context_menu: jolt_ui::popup_menu::ContextMenu,
+    /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
+    hovered_tool_window: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -135,6 +137,7 @@ impl Workbench {
             right_weight: 0.25,
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
+            hovered_tool_window: None,
             _subscriptions: vec![subscription, project_menu, editors_changed, commit_open, changes_menu, stage_menu, tab_menu],
         }
     }
@@ -780,54 +783,74 @@ impl Workbench {
         let id = tw.id;
         let is_project = id == layout::PROJECT;
 
+        // `ToolWindowHeader`, a `BorderLayout`: the toolbar at the east keeps its preferred width
+        // against the right edge, overflowing past the left one when the header is narrower; the
+        // title and the content tabs take what is left, clipped to it, down to nothing.
         let header = div()
             .h(header_height)
             .flex_none()
             .flex()
             .items_center()
-            .pl(label_insets.left)
-            .pr(tool_window::header_toolbar_insets(theme).right)
-            .gap(px(2.))
+            .justify_end()
+            .overflow_hidden()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
+                    .pl(label_insets.left)
                     .gap(px(2.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tool_window::header_foreground(theme))
-                    .child(tw.title.clone())
-                    .when(is_project, |d| d.child(icon(general::CHEVRON_DOWN))),
-            )
-            // The Git tool window's content tabs (`ContentTabLabel`): the selected Log tab, then
-            // the actions to add a tab and list them.
-            .when(id == "Version Control", |header| {
-                let selected = theme.color_or("ToolWindow.HeaderTab.selectedInactiveBackground", 0x393B40);
-                header
                     .child(
                         div()
-                            .ml(px(10.))
-                            .h(px(26.))
-                            .px(px(8.))
+                            .flex_none()
                             .flex()
                             .items_center()
-                            .rounded(px(4.))
-                            .bg(selected)
+                            .gap(px(2.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tool_window::header_foreground(theme))
-                            .child("Log"),
+                            .whitespace_nowrap()
+                            .child(tw.title.clone())
+                            .when(is_project, |d| d.child(icon(general::CHEVRON_DOWN))),
                     )
-                    .child(ActionButton::new("vcs-add-tab", general::ADD))
-                    .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN))
-            })
-            .child(div().flex_1())
+                    // The Git tool window's content tabs (`ContentTabLabel`): the selected Log tab, then
+                    // the actions to add a tab and list them.
+                    .when(id == "Version Control", |header| {
+                        let selected = theme.color_or("ToolWindow.HeaderTab.selectedInactiveBackground", 0x393B40);
+                        header
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .ml(px(10.))
+                                    .h(px(26.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(4.))
+                                    .bg(selected)
+                                    .text_color(tool_window::header_foreground(theme))
+                                    .child("Log"),
+                            )
+                            .child(ActionButton::new("vcs-add-tab", general::ADD))
+                            .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN))
+                    })
+            )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
             // places it at a whole pixel: (header height - button size) / 2, rounded down.
             .child(
                 div()
+                    .flex_none()
                     .self_start()
                     .mt(((header_height - button_size) / 2.).floor())
+                    .pl(tool_window::header_toolbar_insets(theme).left)
+                    .pr(tool_window::header_toolbar_insets(theme).right)
                     .flex()
                     .items_center()
-                    .when(!active, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                    // A hidden toolbar leaves the layout, giving the title the whole header
+                    // (`InternalDecoratorImpl.updateActiveAndHoverState`).
+                    .when(!active && self.hovered_tool_window != Some(id), |d| d.hidden())
                     .when(is_project, |d| {
                         d.child(ActionButton::new("project-new", general::ADD).dropdown(true))
                             .child(toolbar_separator(theme))
@@ -871,6 +894,13 @@ impl Workbench {
             .size_full()
             .flex()
             .flex_col()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let now = if *hovered { Some(id) } else { this.hovered_tool_window.filter(|hovered| *hovered != id) };
+                if now != this.hovered_tool_window {
+                    this.hovered_tool_window = now;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
