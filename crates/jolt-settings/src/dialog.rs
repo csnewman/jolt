@@ -13,14 +13,15 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, WeakEntity, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled,
     ScrollHandle, Subscription, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::button::{Button, HelpButton};
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
+use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, icon};
 
 use crate::pages::Page;
@@ -66,19 +67,12 @@ const DESCRIPTION_GAP: f32 = 11.;
 /// The page shown first (`SettingsEditor`): Appearance.
 const FIRST_PAGE: &str = "preferences.lookFeel";
 
-actions!(settings, [Cancel, Confirm, SelectUp, SelectDown, Collapse, Expand, ToggleRow]);
+actions!(settings, [Cancel, Confirm]);
 
-/// The dialog's key bindings: Escape and Enter on the window, the arrows in the tree.
+/// The dialog's key bindings: Escape and Enter on the window (the tree has the shared tree's).
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("escape", Cancel, Some("SettingsDialog")),
-        KeyBinding::new("enter", Confirm, Some("SettingsDialog")),
-        KeyBinding::new("up", SelectUp, Some("SettingsTree")),
-        KeyBinding::new("down", SelectDown, Some("SettingsTree")),
-        KeyBinding::new("left", Collapse, Some("SettingsTree")),
-        KeyBinding::new("right", Expand, Some("SettingsTree")),
-        KeyBinding::new("enter", ToggleRow, Some("SettingsTree")),
-    ]);
+    cx.bind_keys([KeyBinding::new("escape", Cancel, Some("SettingsDialog")), KeyBinding::new("enter", Confirm, Some("SettingsDialog"))]);
+    jolt_ui::tree::bind_keys(cx);
 }
 
 /// The page the dialog showed last, which it opens on next time.
@@ -91,21 +85,21 @@ pub(crate) struct Row {
     pub id: &'static str,
     pub name: SharedString,
     pub depth: usize,
-    pub has_children: bool,
-    pub expanded: bool,
     pub project_level: bool,
 }
 
 pub struct SettingsDialog {
     tree: Vec<SettingsNode>,
-    expanded: HashSet<&'static str>,
+    /// The tree (`SettingsTreeView.MyTree`), and its expansion from before a filter expanded
+    /// everything.
+    tree_view: Entity<Tree<&'static str>>,
+    unfiltered_expansion: Option<HashSet<&'static str>>,
     selected: &'static str,
     /// Pages visited, for the banner's back and forward buttons (`History`).
     history: Vec<&'static str>,
     history_index: usize,
     search: Entity<TextField>,
     focus_handle: FocusHandle,
-    tree_focus: FocusHandle,
     /// The left panel's minimum width, which grows as rows wider than it are painted
     /// (`SettingsTreeView` raises the tree's minimum for each row it renders).
     tree_min_width: f32,
@@ -122,9 +116,7 @@ pub struct SettingsDialog {
     spotlight_filter: String,
     filter_changes: usize,
     content_hits: (String, HashSet<&'static str>),
-    /// The tree's and the page's scroll panes and their bars.
-    tree_scroll: ScrollHandle,
-    tree_scrollbar: Entity<Scrollbar>,
+    /// The page's scroll pane and its bar.
     page_scroll: ScrollHandle,
     page_scrollbar: Entity<Scrollbar>,
     _subscriptions: Vec<Subscription>,
@@ -138,16 +130,20 @@ impl Focusable for SettingsDialog {
 
 impl SettingsDialog {
     pub(crate) fn focus_tree(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.tree_focus, cx);
+        window.focus(&self.tree_view.focus_handle(cx), cx);
     }
 
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = registry::build_tree(&registry::bundles());
         let search = cx.new(TextField::new);
         let subscriptions = vec![cx.subscribe(&search, |this, _, _: &TextFieldEvent, cx| this.filter_changed(cx))];
-        let tree_focus = cx.focus_handle();
-        let (tree_scroll, page_scroll) = (ScrollHandle::new(), ScrollHandle::new());
-        let tree_scrollbar = scrollbar::for_handle(&tree_scroll, cx);
+        let page_scroll = ScrollHandle::new();
+        let tree_view = cx.new(|cx| {
+            // The rows are `SettingsTree.rowHeight` tall from the tree's top, the selection fills
+            // them, and the renderer draws the rest.
+            let layout = TreeLayout { inset_left: 0., inset_top: 0., inset_bottom: 0., row_height: ROW_HEIGHT, ..TreeLayout::from_theme(cx) };
+            Tree::new(layout, |_, _, _, _| div().into_any_element(), cx).style(TreeStyle::Wide).always_focused(true)
+        });
         let page_scrollbar = scrollbar::for_handle(&page_scroll, cx);
         let search_index = crate::pages::search_index(cx);
         let mut dialog = Self {
@@ -156,22 +152,30 @@ impl SettingsDialog {
             spotlight_filter: String::new(),
             filter_changes: 0,
             content_hits: (String::new(), HashSet::new()),
-            tree_scroll,
-            tree_scrollbar,
+            tree_view: tree_view.clone(),
+            unfiltered_expansion: None,
             page_scroll,
             page_scrollbar,
             tree,
-            expanded: HashSet::new(),
             selected: "",
             history: Vec::new(),
             history_index: 0,
             search,
             focus_handle: cx.focus_handle(),
-            tree_focus,
             tree_min_width: 0.,
             pages: HashMap::new(),
             _subscriptions: subscriptions,
         };
+        // The tree's renderer reads the dialog; its selection selects pages.
+        let dialog_handle = cx.weak_entity();
+        tree_view.update(cx, |tree, cx| tree.set_renderer(move |row, state, window, cx| render_row(&dialog_handle, row, state, window, cx), cx));
+        cx.subscribe(&tree_view, |this, _, event: &TreeEvent<&'static str>, cx| match event {
+            TreeEvent::SelectionChanged(Some(id)) => this.select(id, cx),
+            TreeEvent::ExpansionChanged(_) => cx.notify(),
+            _ => {}
+        })
+        .detach();
+        dialog.sync_tree(cx);
         // The page shown last (`settings.editor.selected.configurable`), else Appearance.
         let last = cx.try_global::<LastPage>().map(|page| page.0).filter(|id| dialog.node(id).is_some());
         let first = last.unwrap_or(if dialog.node(FIRST_PAGE).is_some() { FIRST_PAGE } else { dialog.tree.first().map_or("", |n| n.id) });
@@ -189,7 +193,7 @@ impl SettingsDialog {
         let hits = Hits { filter: &filter, content: &self.content_hits.1, path };
         let mut rows = Vec::new();
         for node in &self.tree {
-            self.push_rows(node, 1, &hits, false, false, &mut rows);
+            self.push_rows(node, 1, &hits, false, false, &mut rows, cx);
         }
         rows
     }
@@ -197,26 +201,68 @@ impl SettingsDialog {
     /// `SettingsFilter`: with a filter, the nodes whose names contain it (`nameHits`) and
     /// everything under them, the nodes whose options match it (`contentHits`), and their
     /// ancestors, all expanded; otherwise the expanded nodes' children.
-    fn push_rows(&self, node: &SettingsNode, depth: usize, hits: &Hits, under_hit: bool, project: bool, rows: &mut Vec<Row>) {
+    #[allow(clippy::too_many_arguments)]
+    fn push_rows(&self, node: &SettingsNode, depth: usize, hits: &Hits, under_hit: bool, project: bool, rows: &mut Vec<Row>, cx: &App) {
         let filtering = !hits.filter.is_empty();
         let name_hit = under_hit || hits.name_hit(node);
         if filtering && !name_hit && !hits.content.contains(node.id) && !hits.below(node) {
             return;
         }
         let project_level = project || node.project_level;
-        let expanded = if filtering { true } else { self.expanded.contains(node.id) };
+        let expanded = !node.children.is_empty() && (filtering || self.tree_view.read(cx).is_expanded(&node.id));
         rows.push(Row {
             id: node.id,
             name: node.name.clone().into(),
             depth,
-            has_children: !node.children.is_empty(),
-            expanded,
             project_level,
         });
         if expanded {
             for child in &node.children {
-                self.push_rows(child, depth + 1, hits, filtering && name_hit, project_level, rows);
+                self.push_rows(child, depth + 1, hits, filtering && name_hit, project_level, rows, cx);
             }
+        }
+    }
+
+    /// The tree's structure under the filter, as `push_rows` keeps it.
+    fn roots(&self, cx: &App) -> Vec<TreeNode<&'static str>> {
+        fn node_of(node: &SettingsNode, hits: &Hits, under_hit: bool) -> Option<TreeNode<&'static str>> {
+            let filtering = !hits.filter.is_empty();
+            let name_hit = under_hit || hits.name_hit(node);
+            if filtering && !name_hit && !hits.content.contains(node.id) && !hits.below(node) {
+                return None;
+            }
+            let children = node.children.iter().filter_map(|child| node_of(child, hits, filtering && name_hit)).collect();
+            Some(TreeNode { id: node.id, leaf: node.children.is_empty(), children })
+        }
+        let filter = self.filter(cx);
+        let path = find_by_path(&self.tree, &filter);
+        let hits = Hits { filter: &filter, content: &self.content_hits.1, path };
+        self.tree.iter().filter_map(|node| node_of(node, &hits, false)).collect()
+    }
+
+    /// Gives the tree the filtered structure: a filter shows everything it keeps expanded, and
+    /// clearing it brings back the expansion from before.
+    fn sync_tree(&mut self, cx: &mut Context<Self>) {
+        let roots = self.roots(cx);
+        let filtering = !self.filter(cx).is_empty();
+        let restore = if filtering { None } else { self.unfiltered_expansion.take() };
+        let save = filtering && self.unfiltered_expansion.is_none();
+        // The selected page's ancestors stay open, so the selection shows (`TreeUtil.selectPath`).
+        let path: Vec<&'static str> = self.path(self.selected).iter().map(|node| node.id).collect();
+        let ancestors = path[..path.len().saturating_sub(1)].to_vec();
+        let saved = self.tree_view.update(cx, |tree, cx| {
+            let saved = save.then(|| tree.expanded().clone());
+            tree.set_roots(roots, cx);
+            if filtering {
+                tree.expand_all(cx);
+            } else if let Some(expansion) = restore {
+                tree.set_expanded_set(expansion, cx);
+                tree.expand_all_of(ancestors, cx);
+            }
+            saved
+        });
+        if saved.is_some() {
+            self.unfiltered_expansion = saved;
         }
     }
 
@@ -243,6 +289,7 @@ impl SettingsDialog {
             None => self.search_index.pages(&filter).unwrap_or_default(),
         };
         self.content_hits = (filter.clone(), content);
+        self.sync_tree(cx);
         let rows = self.rows(cx);
         let hits = Hits { filter: &filter, content: &self.content_hits.1, path };
         // `SettingsFilter.update`: the selection moves when its page is no hit, as text is typed
@@ -295,10 +342,13 @@ impl SettingsDialog {
         self.spotlight_scrolls.set(true);
         // The ancestors open so the selected row shows.
         let ancestors: Vec<&'static str> = self.path(id).iter().map(|node| node.id).collect();
-        for ancestor in &ancestors[..ancestors.len().saturating_sub(1)] {
-            self.expanded.insert(ancestor);
-        }
         self.selected = id;
+        self.tree_view.update(cx, |tree, cx| {
+            for ancestor in &ancestors[..ancestors.len().saturating_sub(1)] {
+                tree.set_expanded(ancestor, true, cx);
+            }
+            tree.select(Some(id), cx);
+        });
         cx.set_global(LastPage(id));
         self.ensure_page(id, cx);
         self.history.truncate(self.history_index + 1);
@@ -335,10 +385,7 @@ impl SettingsDialog {
     }
 
     pub(crate) fn toggle(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if !self.expanded.remove(id) {
-            self.expanded.insert(id);
-        }
-        cx.notify();
+        self.tree_view.update(cx, |tree, cx| tree.toggle(&id, cx));
     }
 
     fn can_go(&self, back: bool) -> bool {
@@ -350,6 +397,8 @@ impl SettingsDialog {
             self.history_index = if back { self.history_index - 1 } else { self.history_index + 1 };
             self.selected = self.history[self.history_index];
             self.ensure_page(self.selected, cx);
+            let selected = self.selected;
+            self.tree_view.update(cx, |tree, cx| tree.select(Some(selected), cx));
             cx.notify();
         }
     }
@@ -376,11 +425,7 @@ impl SettingsDialog {
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        let Some(index) = rows.iter().position(|row| row.id == self.selected) else { return };
-        let next = if down { (index + 1).min(rows.len() - 1) } else { index.saturating_sub(1) };
-        let id = rows[next].id;
-        self.select(id, cx);
+        self.tree_view.update(cx, |tree, cx| tree.move_selection(down, cx));
     }
 
     /// The text field's actions the dialog takes: Escape, and Up and Down to move in the tree.
@@ -388,7 +433,7 @@ impl SettingsDialog {
         match action.id.as_ref() {
             "Find" => self.find(window, cx),
             "EditorEscape" => self.cancel(&Cancel, window, cx),
-            "EditorEnter" => window.focus(&self.tree_focus, cx),
+            "EditorEnter" => self.focus_tree(window, cx),
             "EditorUp" => self.move_selection(false, cx),
             "EditorDown" => self.move_selection(true, cx),
             _ => cx.propagate(),
@@ -455,6 +500,56 @@ impl Hits<'_> {
     }
 }
 
+/// A row of the tree (`SettingsTreeView.MyRenderer`), which spans the row: the expand control
+/// and the name after the margin and the depth's indent, the top level in bold, and the project
+/// level's icon at the right end.
+fn render_row(dialog: &WeakEntity<SettingsDialog>, row: &TreeRow<&'static str>, state: CellState, _: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(dialog) = dialog.upgrade() else { return div().into_any_element() };
+    let this = dialog.read(cx);
+    let Some(node) = this.node(row.id) else { return div().into_any_element() };
+    let project_level = this.path(row.id).iter().any(|node| node.project_level);
+    let theme = cx.theme();
+    let text = theme.color_or("Tree.foreground", 0xD1D3D9);
+    let family = theme.ui_font_family.clone();
+    let (weight, metrics) = if state.depth == 1 {
+        (FontWeight::SEMIBOLD, FontMetrics::new(&family, theme.ui_font_size, FontWeight::SEMIBOLD, cx))
+    } else {
+        (FontWeight::NORMAL, FontMetrics::new(&family, theme.ui_font_size, FontWeight::NORMAL, cx))
+    };
+    let baseline = 2 + metrics.colored_component_baseline(LABEL_HEIGHT);
+    let x = MARGIN + INDENT * (state.depth - 1) as f32;
+    let id = row.id;
+    let toggle = dialog.downgrade();
+    let mut item = div().relative().size_full();
+    if !row.leaf {
+        let chevron = if row.expanded { "expui/general/chevronDown.svg" } else { "expui/general/chevronRight.svg" };
+        item = item.child(
+            div()
+                .absolute()
+                .left(px(x + RENDERER_INSET))
+                .top(px(2. + ((LABEL_HEIGHT - 16) / 2) as f32))
+                .size(px(16.))
+                .child(icon(chevron))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    toggle.update(cx, |this, cx| this.toggle(id, cx)).ok();
+                }),
+        );
+    }
+    if project_level {
+        // `AllIcons.General.ProjectConfigurable`, 10 pixels from the right edge.
+        item = item.child(
+            div()
+                .absolute()
+                .right(px(RENDERER_INSET))
+                .top(px(2. + ((LABEL_HEIGHT - 9) / 2) as f32))
+                .size(px(9.))
+                .child(icon("expui/general/projectConfigurable.svg").size(px(9.))),
+        );
+    }
+    item.child(text_at(x + RENDERER_INSET + 16. + ICON_GAP + 1., baseline, node.name.clone(), weight, text, &metrics, cx)).into_any_element()
+}
+
 /// Text placed by its baseline, in the UI font.
 fn text_at(x: f32, baseline: i32, text: impl Into<SharedString>, weight: FontWeight, color: gpui::Hsla, metrics: &FontMetrics, cx: &App) -> gpui::Div {
     let theme = cx.theme();
@@ -485,7 +580,7 @@ impl Render for SettingsDialog {
         // The spotlight lights the page's options that answer the filter while the tree or the
         // search field has the focus (`SettingsEditor.installSpotlightRemover`).
         let filter = &self.spotlight_filter;
-        let searching = self.tree_focus.is_focused(window) || self.search.read(cx).is_focused(window);
+        let searching = self.tree_view.read(cx).is_focused(window) || self.search.read(cx).is_focused(window);
         let spotlight_filter = if searching && !filter.is_empty() {
             path_hit(&self.tree, filter).map_or(filter.clone(), |(_, rest)| rest)
         } else {
@@ -503,7 +598,7 @@ impl Render for SettingsDialog {
             let font = gpui::Font { weight, ..bold.clone() };
             let text = f32::from(java_string_width(&row.name, &font, ui_size, window));
             let bar_shown = {
-                let range = self.tree_scrollbar.read(cx).range().get();
+                let range = self.tree_view.read(cx).scroll_range(cx).get();
                 range.content > range.viewport
             };
             let project = if row.project_level { ICON_GAP + 9. } else { 0. };
@@ -583,19 +678,9 @@ impl SettingsDialog {
             .child(title)
     }
 
-    fn render_left(&self, rows: Vec<Row>, left_width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_left(&self, rows: Vec<Row>, left_width: f32, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let text = theme.color_or("Tree.foreground", 0xD1D3D9);
-        // `ALWAYS_PAINT_SELECTION_AS_FOCUSED`: the focused color while the window is active.
-        let selection = if window.is_window_active() {
-            theme.color_or("Tree.selectionBackground", 0x2A4371)
-        } else {
-            theme.color_or("Tree.selectionInactiveBackground", 0x33353B)
-        };
         let ring = theme.color_or("Component.borderColor", 0x40434A);
-        let family = theme.ui_font_family.clone();
-        let metrics = FontMetrics::new(&family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let bold_metrics = FontMetrics::new(&family, theme.ui_font_size, FontWeight::SEMIBOLD, cx);
         let no_hits = rows.is_empty();
         let has_filter = !self.search.read(cx).text().is_empty();
         let field_background = if no_hits {
@@ -617,94 +702,10 @@ impl SettingsDialog {
             })
         });
 
-        let selected = self.selected;
         let bar_shown = {
-            let range = self.tree_scrollbar.read(cx).range().get();
+            let range = self.tree_view.read(cx).scroll_range(cx).get();
             range.content > range.viewport
         };
-        let tree = div()
-            .id("settings-tree")
-            .key_context("SettingsTree")
-            .track_focus(&self.tree_focus)
-            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(false, cx)))
-            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(true, cx)))
-            .on_action(cx.listener(|this, _: &Collapse, _, cx| {
-                let id = this.selected;
-                if this.expanded.contains(id) {
-                    this.toggle(id, cx);
-                } else if let Some(parent) = this.path(id).iter().rev().nth(1).map(|node| node.id) {
-                    this.select(parent, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Expand, _, cx| {
-                let id = this.selected;
-                let children = this.node(id).is_some_and(|node| !node.children.is_empty());
-                if children && !this.expanded.contains(id) {
-                    this.toggle(id, cx);
-                } else if let Some(child) = this.node(id).and_then(|node| node.children.first()).map(|node| node.id) {
-                    this.select(child, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleRow, _, cx| {
-                let id = this.selected;
-                this.toggle(id, cx);
-            }))
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.tree_scroll)
-            .when(self.tree_scrollbar.read(cx).takes_space(cx), |tree| tree.pr(scrollbar::THICKNESS))
-            .children(rows.into_iter().map(|row| {
-                let id = row.id;
-                let x = MARGIN + INDENT * (row.depth - 1) as f32;
-                let (weight, metrics) =
-                    if row.depth == 1 { (FontWeight::SEMIBOLD, &bold_metrics) } else { (FontWeight::NORMAL, &metrics) };
-                let baseline = 2 + metrics.colored_component_baseline(LABEL_HEIGHT);
-                let mut item = div()
-                    .id(SharedString::from(id))
-                    .relative()
-                    .h(px(ROW_HEIGHT))
-                    .w_full()
-                    .flex_none()
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        window.focus(&this.tree_focus, cx);
-                        this.select(id, cx);
-                        if event.click_count == 2 {
-                            this.toggle(id, cx);
-                        }
-                    }));
-                if id == selected {
-                    item = item.bg(selection);
-                }
-                if row.has_children {
-                    let chevron = if row.expanded { "expui/general/chevronDown.svg" } else { "expui/general/chevronRight.svg" };
-                    item = item.child(
-                        div()
-                            .id(SharedString::from(format!("{id}-chevron")))
-                            .absolute()
-                            .left(px(x + RENDERER_INSET))
-                            .top(px(2. + ((LABEL_HEIGHT - 16) / 2) as f32))
-                            .size(px(16.))
-                            .child(icon(chevron))
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle(id, cx);
-                            })),
-                    );
-                }
-                if row.project_level {
-                    // `AllIcons.General.ProjectConfigurable`, 10 pixels from the right edge.
-                    item = item.child(
-                        div()
-                            .absolute()
-                            .right(px(RENDERER_INSET))
-                            .top(px(2. + ((LABEL_HEIGHT - 9) / 2) as f32))
-                            .size(px(9.))
-                            .child(icon("expui/general/projectConfigurable.svg").size(px(9.))),
-                    );
-                }
-                item.child(text_at(x + RENDERER_INSET + 16. + ICON_GAP + 1., baseline, row.name, weight, text, metrics, cx))
-            }));
-
         div()
             .w(px(left_width))
             .h_full()
@@ -751,13 +752,15 @@ impl SettingsDialog {
                 ),
             )
             .child(
-                scrollbar::vertical_pane(tree, &self.tree_scroll, &self.tree_scrollbar, cx)
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
+                    .child(self.tree_view.clone())
                     // The rows' minimum width counts the bar once it shows, so render again
                     // when it starts or stops showing.
                     .child({
-                        let range = self.tree_scrollbar.read(cx).range();
+                        let range = self.tree_view.read(cx).scroll_range(cx);
                         let shown = bar_shown;
                         let dialog = cx.weak_entity();
                         canvas(

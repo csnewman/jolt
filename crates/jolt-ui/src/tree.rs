@@ -252,6 +252,16 @@ impl<T: TreeId> Tree<T> {
         }
     }
 
+    /// Replaces the renderer, as an owner does once it can hand the renderer itself.
+    pub fn set_renderer(
+        &mut self,
+        renderer: impl Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> AnyElement + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.renderer = Rc::new(renderer);
+        cx.notify();
+    }
+
     pub fn style(mut self, style: TreeStyle) -> Self {
         self.style = style;
         self
@@ -368,6 +378,29 @@ impl<T: TreeId> Tree<T> {
         let mut ids = Vec::new();
         all(&self.roots, &mut ids);
         self.expand_all_of(ids, cx);
+    }
+
+    /// Replaces the expansion, as an owner restores it (`TreeState.applyTo`).
+    pub fn set_expanded_set(&mut self, expanded: HashSet<T>, cx: &mut Context<Self>) {
+        self.expanded = expanded;
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    /// Moves the selection a row down or up (`selectNext`, `selectPrevious`), as the owner's
+    /// other components forward the arrows.
+    pub fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        let next = match (self.selected_index(), down) {
+            (None, _) => 0,
+            (Some(index), true) => index + 1,
+            (Some(index), false) => index.saturating_sub(1),
+        };
+        self.select_index(next, cx);
+    }
+
+    /// The scroll pane's range, shared with its scroll bar.
+    pub fn scroll_range(&self, cx: &App) -> std::rc::Rc<std::cell::Cell<ScrollRange>> {
+        self.scrollbar.read(cx).range()
     }
 
     /// Every node collapsed (`CollapseAllAction`).

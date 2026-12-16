@@ -127,6 +127,6 @@ mod tests {
     #[test]
     fn leaves_cycles_unresolved() {
         let colors = initialize_named_colors(&raw(&[("a", "b"), ("b", "c"), ("c", "a")]));
-        assert!(colors.get("a").is_none());
+        assert!(!colors.contains_key("a"));
     }
 }

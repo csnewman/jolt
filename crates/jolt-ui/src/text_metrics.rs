@@ -98,6 +98,8 @@ pub fn string_width(advance: Pixels) -> Pixels {
 }
 
 #[cfg(test)]
+// Inter's descent at 13 pixels is 3.14, not an approximation of pi.
+#[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
 
