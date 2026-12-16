@@ -77,3 +77,15 @@ platform/icons/src/expui/fileTypes/config.svg
 
 # Editor inspection widget (TrafficLightRenderer)
 platform/icons/src/expui/general/inspections/inspectionsOK.svg
+
+# Editor find bar (SearchReplaceComponent)
+platform/icons/src/expui/inline/searchHistory.svg
+platform/icons/src/expui/inline/matchCase.svg
+platform/icons/src/expui/inline/exactWords.svg
+platform/icons/src/expui/inline/regex.svg
+platform/icons/src/expui/inline/newLine.svg
+platform/icons/src/expui/inline/preserveCase.svg
+platform/icons/src/expui/general/up.svg
+platform/icons/src/expui/general/down.svg
+platform/icons/src/expui/general/filter.svg
+platform/icons/src/expui/general/close.svg

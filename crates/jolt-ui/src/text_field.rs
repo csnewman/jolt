@@ -26,6 +26,11 @@ pub struct TextFieldStyle {
     pub placeholder_color: Hsla,
     pub selection: Hsla,
     pub caret: Hsla,
+    /// The text's baseline sits its ascent below the top, as a text area's first line does;
+    /// otherwise the text is centered on its baseline (`UIUtil.getStringY`).
+    pub top_aligned: bool,
+    /// The placeholder shows only while the field has focus.
+    pub placeholder_only_focused: bool,
 }
 
 pub struct TextField {
@@ -95,6 +100,16 @@ impl TextField {
 
     pub fn set_style(&mut self, style: TextFieldStyle) {
         self.style = Some(style);
+    }
+
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+    }
+
+    /// Gives `field` the keyboard focus.
+    pub fn focus(field: &gpui::Entity<Self>, window: &mut Window, cx: &mut App) {
+        let handle = field.read(cx).focus_handle.clone();
+        window.focus(&handle, cx);
     }
 
     fn len(&self) -> usize {
@@ -243,6 +258,8 @@ impl Render for TextField {
             placeholder_color: theme.color_or("TextField.inactiveForeground", 0x6F737A),
             selection: theme.color_or("TextField.selectionBackground", 0x2E436E),
             caret: theme.color_or("TextField.caretForeground", 0xCED0D6),
+            top_aligned: false,
+            placeholder_only_focused: false,
         });
         let focused = self.focus_handle.is_focused(window);
         let entity = cx.entity();
@@ -269,7 +286,14 @@ impl Render for TextField {
                         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity.clone()), cx);
                         let family = style.font.family.clone();
                         let metrics = FontMetrics::new(&family, style.font_size, style.font.weight, cx);
-                        let shown = if text.is_empty() { placeholder.to_string() } else { text.clone() };
+                        let show_placeholder = text.is_empty() && (focused || !style.placeholder_only_focused);
+                        let shown = if !text.is_empty() {
+                            text.clone()
+                        } else if show_placeholder {
+                            placeholder.to_string()
+                        } else {
+                            String::new()
+                        };
                         let color = if text.is_empty() { style.placeholder_color } else { style.color };
                         let run = TextRun {
                             len: shown.len(),
@@ -280,9 +304,9 @@ impl Render for TextField {
                             strikethrough: None,
                         };
                         let shaped = window.text_system().shape_line(shown.into(), style.font_size, &[run], None);
-                        // Text centered vertically on its baseline (`UIUtil.getStringY`).
                         let height = f32::from(bounds.size.height) as i32;
-                        let top = bounds.origin.y + metrics.top_for_baseline(metrics.string_y(height));
+                        let baseline = if style.top_aligned { metrics.ascent } else { metrics.string_y(height) };
+                        let top = bounds.origin.y + metrics.top_for_baseline(baseline);
                         let x = bounds.origin.x - scroll_x;
                         if focused && start_byte != end_byte && !text.is_empty() {
                             let (x0, x1) = (shaped.x_for_index(start_byte), shaped.x_for_index(end_byte));

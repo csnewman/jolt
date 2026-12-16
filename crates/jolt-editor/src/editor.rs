@@ -25,6 +25,7 @@ use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
+use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
 use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
 use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
@@ -49,6 +50,8 @@ const ADDITIONAL_COLUMNS: f32 = 3.;
 const STATUS_PANEL_SIZE: Pixels = px(26.);
 const STATUS_TOOLBAR_BORDER: Pixels = px(2.);
 const STATUS_BUTTON_INSETS: Pixels = px(2.);
+/// `EditorSettingsExternalizable.VERTICAL_SCROLL_OFFSET`: lines kept visible around the caret.
+const VERTICAL_SCROLL_OFFSET: i32 = 1;
 /// Lines longer than this are shaped only where they are visible, treating each character as
 /// one column; a minified file's single line can be megabytes long.
 const LONG_LINE: usize = 4096;
@@ -90,6 +93,7 @@ pub const ACTIONS: &[&str] = &[
     "EditorBackSpace",
     "EditorDelete",
     "EditorEnter",
+    "EditorStartNewLine",
     "EditorTab",
     "EditorDeleteToWordStart",
     "EditorDeleteToWordEnd",
@@ -125,6 +129,9 @@ pub struct Editor {
     redo: Vec<Edit>,
     /// The find bar's search over this editor.
     search: Option<SearchState>,
+    /// The find bar above the text, while open (the editor's header component).
+    search_bar: Option<Entity<SearchBar>>,
+    _search_bar_events: Option<gpui::Subscription>,
 }
 
 /// A search over the editor (`SearchResults`): its matches as character ranges and the current
@@ -133,7 +140,14 @@ struct SearchState {
     search: Search,
     matches: Vec<(usize, usize)>,
     current: Option<usize>,
+    /// Matches excluded from replacing (`SearchResults.exclude`), cleared when the text changes.
+    excluded: Vec<(usize, usize)>,
 }
+
+/// A range of characters, start and end.
+type CharRange = (usize, usize);
+/// A range of text positions, start and end.
+type Span = (Position, Position);
 
 /// One undoable change: `removed` at `start` was replaced by `inserted`.
 #[derive(Clone, Debug)]
@@ -174,6 +188,11 @@ struct Colors {
     right_margin: Option<Hsla>,
     selection: Hsla,
     selection_inactive: Hsla,
+    /// `TEXT_SEARCH_RESULT_ATTRIBUTES`: the background and BOXED frame of find matches.
+    search_result: Option<Hsla>,
+    search_result_frame: Option<Hsla>,
+    /// `CARET_COLOR`: the current match's rounded frame (`EditorLivePreviewPresentation`).
+    current_match_frame: Hsla,
     status_hover: Hsla,
     status_pressed: Hsla,
     status_button_radius: Pixels,
@@ -193,6 +212,12 @@ impl Colors {
             // `SelectionModelImpl.getTextAttributes`: the inactive color while unfocused.
             selection: theme.scheme_color("SELECTION_BACKGROUND").unwrap_or(gpui::hsla(0.6, 0.6, 0.32, 1.)),
             selection_inactive: theme.scheme_color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
+            search_result: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.background).map(hsla),
+            search_result_frame: theme
+                .scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES")
+                .and_then(|a| a.effect_color)
+                .map(hsla),
+            current_match_frame: theme.scheme_color("CARET_COLOR").unwrap_or(gpui::hsla(0., 0., 0.81, 1.)),
             status_hover: theme
                 .scheme_color("ActionButton.hoverBackground")
                 .unwrap_or_else(|| jolt_ui::current_theme::action_button::hover_background(theme)),
@@ -223,6 +248,11 @@ struct Frame {
     focus_handle: FocusHandle,
     selection: Option<(Position, Position)>,
     focused: bool,
+    /// The visible search matches, and those parts of them outside the selection, which wins
+    /// where they overlap (`IterationState`: the higher layer's background).
+    matches: Vec<(Position, Position)>,
+    match_fills: Vec<(Position, Position)>,
+    current_match: Option<(Position, Position)>,
 }
 
 impl Editor {
@@ -282,6 +312,8 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             search: None,
+            search_bar: None,
+            _search_bar_events: None,
         }
     }
 
@@ -363,22 +395,132 @@ impl Editor {
         cx.notify();
     }
 
-    /// Starts or updates a search: finds the matches and selects the first one from the start of
-    /// the selection or the caret. Returns the result count, or an error for a bad regex.
-    pub fn set_search(&mut self, query: &str, options: SearchOptions, cx: &mut Context<Self>) -> Result<usize, String> {
+    /// Starts or updates a search (`SearchResults.updateThreadSafe`): finds the matches and picks
+    /// the current one. `select` selects it and scrolls to it, as typing in the find bar does; the
+    /// first search when the bar opens leaves the selection alone. Returns the match count, or an
+    /// error for a bad regex.
+    pub fn set_search(
+        &mut self,
+        query: &str,
+        options: SearchOptions,
+        select: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
         let Some(search) = Search::new(query, options) else {
             self.search = None;
             cx.notify();
             return Ok(0);
         };
-        let search = search?;
+        let search = match search {
+            Ok(search) => search,
+            Err(error) => {
+                self.search = None;
+                cx.notify();
+                return Err(error);
+            }
+        };
         let matches = search.find_all(&self.document, MATCHES_LIMIT);
-        let from = self.char_index(self.selection().map_or(self.caret, |(start, _)| start));
-        let current = first_from(&matches, from);
+        let current = self.cursor_for(&matches);
         let count = matches.len();
-        self.search = Some(SearchState { search, matches, current });
-        self.select_current_match(cx);
+        self.search = Some(SearchState { search, matches, current, excluded: Vec::new() });
+        if select {
+            self.select_current_match(cx);
+        } else {
+            cx.notify();
+        }
         Ok(count)
+    }
+
+    /// `SearchResults.updateCursor`: the match holding the caret, its end included; else the
+    /// first inside the selection; else the first from the caret, wrapping to the first.
+    fn cursor_for(&self, matches: &[(usize, usize)]) -> Option<usize> {
+        let caret = self.char_index(self.caret);
+        if let Some(index) = matches.iter().position(|&(start, end)| start <= caret && caret <= end) {
+            return Some(index);
+        }
+        if let Some((from, to)) = self.selection().map(|(a, b)| (self.char_index(a), self.char_index(b)))
+            && let Some(index) = matches.iter().position(|&(start, end)| start >= from && end <= to)
+        {
+            return Some(index);
+        }
+        first_from(matches, caret)
+    }
+
+    /// The editor's width, as last painted.
+    pub(crate) fn view_width(&self) -> Pixels {
+        self.painted.get().0.size.width
+    }
+
+    /// `EditorHeaderPanel.validateTree`: when the header grows or shrinks, the scroll position
+    /// moves with it so the text stays where it was on screen.
+    pub(crate) fn header_resized(&mut self, delta: Pixels, cx: &mut Context<Self>) {
+        let (mut bounds, widest) = self.painted.get();
+        bounds.size.height -= delta;
+        self.painted.set((bounds, widest));
+        self.scroll.y += delta;
+        self.clamp_scroll(cx);
+        cx.notify();
+    }
+
+    /// `IncrementalFindAction`: opens the find bar, or switches its mode. The search starts from
+    /// the selection when it is on one line, otherwise from the last search; the first search
+    /// leaves the selection alone.
+    fn open_search(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.search_bar.clone() {
+            let before = bar.read(cx).height();
+            bar.update(cx, |bar, cx| bar.set_mode(replace, window, cx));
+            let delta = bar.read(cx).height() - before;
+            self.header_resized(delta, cx);
+            return;
+        }
+        let settings = cx.try_global::<FindSettings>().cloned().unwrap_or_default();
+        let selected = self
+            .selection()
+            .map(|(start, end)| self.document.text(self.char_index(start), self.char_index(end)))
+            .filter(|text| !text.contains('\n'));
+        let text = match selected {
+            Some(text) if settings.options.regex => regex::escape(&text),
+            Some(text) => text,
+            None => settings.text,
+        };
+        let editor = cx.weak_entity();
+        let bar = cx.new(|cx| SearchBar::new(editor, replace, &text, settings.options, cx));
+        self._search_bar_events = Some(cx.subscribe_in(&bar, window, |this, _, event: &SearchBarEvent, window, cx| {
+            match event {
+                SearchBarEvent::Close => this.close_search(window, cx),
+            }
+        }));
+        let height = bar.read(cx).height();
+        bar.update(cx, |bar, cx| bar.focus_search(window, cx));
+        // The first search leaves the selection alone (`initLivePreview`).
+        let error = self.set_search(&text, settings.options, false, cx).err();
+        bar.update(cx, |bar, _| bar.set_error(error));
+        self.search_bar = Some(bar);
+        self.header_resized(height, cx);
+    }
+
+    /// Closes the find bar: its highlights go, the selection stays, and the editor has focus.
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.search_bar.take() else { return };
+        self._search_bar_events = None;
+        let height = bar.read(cx).height();
+        self.search = None;
+        window.focus(&self.focus_handle, cx);
+        self.header_resized(-height, cx);
+    }
+
+    /// `SearchResults.exclude`: excludes the current match from replacing, or includes it again,
+    /// and moves to the next.
+    pub(crate) fn toggle_exclude_current(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.search.as_mut() else { return };
+        let Some(current) = state.current.and_then(|index| state.matches.get(index).copied()) else { return };
+        match state.excluded.iter().position(|range| *range == current) {
+            Some(index) => {
+                state.excluded.remove(index);
+            }
+            None => state.excluded.push(current),
+        }
+        self.search_step(true, cx);
     }
 
     pub fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -392,17 +534,19 @@ impl Editor {
         Some((state.current.map_or(0, |index| index + 1), state.matches.len()))
     }
 
-    /// Moves to the next or previous match, wrapping around.
+    /// Moves to the next or previous match (`SearchResults.nextOccurrence`/`prevOccurrence`): the
+    /// first starting at or after the caret, or the last ending before it, wrapping around.
     pub fn search_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let caret = self.char_index(self.caret);
         let Some(state) = self.search.as_mut() else { return };
         if state.matches.is_empty() {
             return;
         }
-        let len = state.matches.len();
-        state.current = Some(match state.current {
-            Some(index) if forward => (index + 1) % len,
-            Some(index) => (index + len - 1) % len,
-            None => 0,
+        let last = state.matches.len() - 1;
+        state.current = Some(if forward {
+            state.matches.iter().position(|&(start, _)| start >= caret).unwrap_or(0)
+        } else {
+            state.matches.iter().rposition(|&(_, end)| end < caret).unwrap_or(last)
         });
         self.select_current_match(cx);
     }
@@ -412,9 +556,27 @@ impl Editor {
             cx.notify();
             return;
         };
+        // `SelectionManager.updateSelection`: the caret at the match's end, the match selected, and
+        // the view scrolled with `ScrollType.CENTER`.
         self.anchor = Some(self.position_of(start));
-        let end = self.position_of(end);
-        self.move_caret(end, cx);
+        self.caret = self.position_of(end);
+        self.preferred_column = None;
+        self.scroll_caret_to_center(cx);
+        self.restart_blink(cx);
+    }
+
+    /// `ScrollPositionCalculatorImpl.getVerticalOffset` for `ScrollType.CENTER`: the caret line a
+    /// third of the way down the view, or centered when the view is too short for that.
+    fn scroll_caret_to_center(&mut self, cx: &App) {
+        let line_height = Self::metrics(cx).line_height;
+        let (bounds, _) = self.painted.get();
+        let height = f32::from(bounds.size.height) as i32;
+        let y = line_height * self.caret.line as i32;
+        let one_third = y - height / 3;
+        let top_bound = y - VERTICAL_SCROLL_OFFSET * line_height;
+        let center = if one_third < top_bound { one_third } else { y - (height - line_height).max(0) / 2 };
+        self.scroll.y = px(center as f32);
+        self.clamp_scroll(cx);
     }
 
     /// Replaces the current match and moves to the next one.
@@ -432,6 +594,7 @@ impl Editor {
         let replacements: Vec<(usize, usize, String)> = state
             .matches
             .iter()
+            .filter(|range| !state.excluded.contains(range))
             .map(|&(start, end)| (start, end, state.search.replacement(&self.document, start, end, replace)))
             .collect();
         let (Some(&(first, _, _)), Some(&(_, last, _))) = (replacements.first(), replacements.last()) else { return 0 };
@@ -456,10 +619,15 @@ impl Editor {
     }
 
     /// The search matches between two character indexes, and the current one, for painting.
-    fn visible_matches(&self, from: usize, to: usize) -> (Vec<(usize, usize)>, Option<(usize, usize)>) {
+    fn visible_matches(&self, from: usize, to: usize) -> (Vec<CharRange>, Option<CharRange>) {
         let Some(state) = &self.search else { return (Vec::new(), None) };
         let first = state.matches.partition_point(|&(_, end)| end < from);
-        let visible = state.matches[first..].iter().take_while(|&&(start, _)| start <= to).copied().collect();
+        let visible = state.matches[first..]
+            .iter()
+            .take_while(|&&(start, _)| start <= to)
+            .filter(|range| !state.excluded.contains(range))
+            .copied()
+            .collect();
         (visible, state.current.and_then(|index| state.matches.get(index).copied()))
     }
 
@@ -711,6 +879,16 @@ impl Editor {
         self.preferred_column = None;
         let caret = self.position_of(start + text.chars().count());
         self.move_caret(caret, cx);
+        // The find bar's results follow the text (`LivePreviewController` document listener).
+        if let Some(state) = self.search.as_mut() {
+            state.matches = state.search.find_all(&self.document, MATCHES_LIMIT);
+            let matches = std::mem::take(&mut state.matches);
+            let current = self.cursor_for(&matches);
+            let state = self.search.as_mut().expect("still searching");
+            state.matches = matches;
+            state.current = current;
+            state.excluded.clear();
+        }
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
@@ -855,6 +1033,27 @@ impl Editor {
                 self.edit(start, end, &" ".repeat(spaces), true, cx);
                 return;
             }
+            "Find" | "Replace" => {
+                self.open_search(base == "Replace", window, cx);
+                return;
+            }
+            "FindNext" | "FindPrevious" if self.search.is_some() => {
+                self.search_step(base == "FindNext", cx);
+                return;
+            }
+            // `EscapeHandler`: Escape closes the find bar before it clears the selection.
+            "EditorEscape" if self.search_bar.is_some() => {
+                self.close_search(window, cx);
+                return;
+            }
+            "EditorStartNewLine" => {
+                // A new line after the caret's line, keeping its indentation.
+                let indent: String = self.document.line(line).chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                let end = self.document.char_index(line, self.document.line_len(line));
+                self.anchor = None;
+                self.edit(end, end, &format!("\n{indent}"), false, cx);
+                return;
+            }
             "EditorEscape" if selection.is_some() => {
                 self.anchor = None;
                 cx.notify();
@@ -877,6 +1076,7 @@ impl Editor {
     }
 
     fn frame(&self, window: &Window, cx: &Context<Self>) -> Frame {
+        let (matches, match_fills, current_match) = self.visible_search(window, cx);
         let theme = cx.theme();
         let metrics = Self::metrics(cx);
         let number_font_size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
@@ -898,7 +1098,52 @@ impl Editor {
             focus_handle: self.focus_handle.clone(),
             selection: self.selection(),
             focused: self.focus_handle.is_focused(window),
+            matches,
+            match_fills,
+            current_match,
         }
+    }
+
+    /// The search matches on the visible lines, those parts of them outside the selection with
+    /// touching ones joined, and the current match, as positions.
+    fn visible_search(&self, window: &Window, cx: &App) -> (Vec<Span>, Vec<Span>, Option<Span>) {
+        if self.search.is_none() {
+            return (Vec::new(), Vec::new(), None);
+        }
+        let _ = window;
+        let line_height = Self::metrics(cx).line_height_px();
+        let (bounds, _) = self.painted.get();
+        let lines = self.document.line_count();
+        let first = ((self.scroll.y / line_height).floor().max(1.) as usize - 1).min(lines - 1);
+        let last = (((self.scroll.y + bounds.size.height) / line_height).ceil() as usize + 1).min(lines - 1);
+        let from = self.document.char_index(first, 0);
+        let to = self.document.char_index(last, self.document.line_len(last));
+        let (visible, current) = self.visible_matches(from, to);
+        let (selection_start, selection_end) = self.selected_chars();
+        let mut fills: Vec<(usize, usize)> = Vec::new();
+        for &(start, end) in &visible {
+            let pieces = if selection_start == selection_end {
+                [(start, end), (end, end)]
+            } else {
+                [(start, end.min(selection_start)), (start.max(selection_end), end)]
+            };
+            for (a, b) in pieces {
+                if a < b {
+                    match fills.last_mut() {
+                        Some(last) if last.1 == a => last.1 = b,
+                        _ => fills.push((a, b)),
+                    }
+                }
+            }
+        }
+        let to_positions = |ranges: &[(usize, usize)]| -> Vec<(Position, Position)> {
+            ranges.iter().map(|&(a, b)| (self.position_of(a), self.position_of(b))).collect()
+        };
+        (
+            to_positions(&visible),
+            to_positions(&fills),
+            current.map(|(a, b)| (self.position_of(a), self.position_of(b))),
+        )
     }
 }
 
@@ -911,11 +1156,13 @@ impl Render for Editor {
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
         let (status_hover, status_pressed, status_radius) =
             (frame.colors.status_hover, frame.colors.status_pressed, frame.colors.status_button_radius);
-        div()
+        let main = div()
             .id("editor")
             .track_focus(&self.focus_handle)
             .relative()
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .overflow_hidden()
             .on_scroll(cx.listener(Self::on_scroll))
             .key_context("Editor")
@@ -985,7 +1232,10 @@ impl Render for Editor {
                     .bottom_0()
                     .h(scrollbar::THICKNESS)
                     .child(self.horizontal.clone()),
-            )
+            );
+        // The find bar is the editor's header (`EditorImpl.setHeaderComponent`): above the
+        // gutter and text, across the editor's width.
+        div().flex().flex_col().size_full().children(self.search_bar.clone()).child(main)
     }
 }
 
@@ -1013,52 +1263,18 @@ impl Frame {
             ));
         }
 
-        // The selection over the caret row, in the text area (`EditorPainter` with rounded,
-        // hugging highlighting): see `selection_outline`.
-        if let Some((start, end)) = self.selection {
-            let scale = window.scale_factor();
-            let lines = start.line.max(first.saturating_sub(1))..=end.line.min(last);
-            let mut rows = Vec::new();
-            for line in lines {
-                if line >= line_count {
-                    break;
-                }
-                let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
-                let shaped = self.shape(display.text.clone().into(), self.font_size, self.colors.text, window);
-                let from = if line == start.line { start.column } else { 0 };
-                let to = if line == end.line { end.column } else { self.document.line_len(line) };
-                // A selected line break shows as one column after the text (`paintStubPastLineEnd`).
-                let stub = if line < end.line { self.metrics.space_width } else { 0. };
-                let left = f32::from(text_x + display.x_for_column(from, &shaped, &self.metrics));
-                let right = f32::from(text_x + display.x_for_column(to, &shaped, &self.metrics)) + stub;
-                let top = f32::from(line_top(line));
-                rows.push(Row {
-                    top: snap(top, scale),
-                    bottom: snap(top + self.metrics.line_height as f32, scale),
-                    left: snap(left, scale),
-                    right: snap(right, scale),
-                });
+        // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
+        // with rounded, hugging highlighting; the selection's layer is above the matches').
+        if let Some(color) = self.colors.search_result {
+            for &(start, end) in &self.match_fills {
+                let rows = self.rows(start, end, first, last, bounds, text_area, true, window);
+                self.fill_rows(&rows, color, text_area, window);
             }
+        }
+        if let Some((start, end)) = self.selection {
+            let rows = self.rows(start, end, first, last, bounds, text_area, true, window);
             let color = if self.focused { self.colors.selection } else { self.colors.selection_inactive };
-            let radius = corner_radius(self.metrics.line_height as f32);
-            window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
-                for shape in shapes(&rows) {
-                    let mut path = gpui::PathBuilder::fill();
-                    for segment in rounded(&shape, radius) {
-                        match segment {
-                            Segment::Move((x, y)) => path.move_to(point(px(x), px(y))),
-                            Segment::Line((x, y)) => path.line_to(point(px(x), px(y))),
-                            Segment::Quad { to, control } => {
-                                path.curve_to(point(px(to.0), px(to.1)), point(px(control.0), px(control.1)))
-                            }
-                        }
-                    }
-                    path.close();
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color);
-                    }
-                }
-            });
+            self.fill_rows(&rows, color, text_area, window);
         }
 
         // The gutter's separator (`paintWhitespaceSeparator`).
@@ -1112,6 +1328,24 @@ impl Frame {
             caret_x
         });
 
+        // The matches' frames after the text (`paintBorderEffects`): a one pixel frame the line's
+        // height around each, BOXED in the search result color, the current one ROUNDED_BOX
+        // (arc 2) in the caret color on top.
+        window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+            let frames = self.colors.search_result_frame.map(|color| (&self.matches[..], color, 0.));
+            let current = self.current_match.as_ref().map(|current| (std::slice::from_ref(current), self.colors.current_match_frame, 1.));
+            for (ranges, color, radius) in frames.into_iter().chain(current) {
+                for &(start, end) in ranges {
+                    for row in self.rows(start, end, first, last, bounds, text_area, false, window) {
+                        if row.right <= row.left {
+                            continue;
+                        }
+                        paint_frame(row, radius, color, window);
+                    }
+                }
+            }
+        });
+
         // The caret bar (`EditorCaretPainter`): a `CARET_WIDTH` bar the font's height tall, moved
         // half a device pixel left when not at the line start so it covers antialiased pixels.
         if self.caret_visible
@@ -1137,6 +1371,72 @@ impl Frame {
             scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll);
         self.vertical_range.set(vertical);
         self.horizontal_range.set(horizontal);
+    }
+
+    /// The rows of a text range on the lines `first..last` and the one above: each line's part
+    /// from the range's start or the text's start to its end, plus one column for a line break
+    /// in the range (`paintStubPastLineEnd`). Backgrounds snap them to device pixels
+    /// (`BackgroundOutline`); frames keep the text's fractional positions (`drawSimpleBorder`).
+    #[allow(clippy::too_many_arguments)]
+    fn rows(
+        &self,
+        start: Position,
+        end: Position,
+        first: usize,
+        last: usize,
+        bounds: Bounds<Pixels>,
+        text_area: Bounds<Pixels>,
+        to_pixels: bool,
+        window: &Window,
+    ) -> Vec<Row> {
+        let scale = window.scale_factor();
+        let snap = |value: f32| if to_pixels { snap(value, scale) } else { value };
+        let line_height = self.metrics.line_height_px();
+        let text_x = text_area.origin.x - self.scroll.x;
+        let mut rows = Vec::new();
+        for line in start.line.max(first.saturating_sub(1))..=end.line.min(last) {
+            if line >= self.document.line_count() {
+                break;
+            }
+            let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
+            let shaped = self.shape(display.text.clone().into(), self.font_size, self.colors.text, window);
+            let from = if line == start.line { start.column } else { 0 };
+            let to = if line == end.line { end.column } else { self.document.line_len(line) };
+            let stub = if line < end.line { self.metrics.space_width } else { 0. };
+            let left = f32::from(text_x + display.x_for_column(from, &shaped, &self.metrics));
+            let right = f32::from(text_x + display.x_for_column(to, &shaped, &self.metrics)) + stub;
+            let top = f32::from(bounds.origin.y + line_height * line as f32 - self.scroll.y);
+            rows.push(Row {
+                top: snap(top),
+                bottom: snap(top + self.metrics.line_height as f32),
+                left: snap(left),
+                right: snap(right),
+            });
+        }
+        rows
+    }
+
+    /// Fills rows as rounded shapes (`BackgroundOutline`), clipped to the text area.
+    fn fill_rows(&self, rows: &[Row], color: Hsla, text_area: Bounds<Pixels>, window: &mut Window) {
+        let radius = corner_radius(self.metrics.line_height as f32);
+        window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+            for shape in shapes(rows) {
+                let mut path = gpui::PathBuilder::fill();
+                for segment in rounded(&shape, radius) {
+                    match segment {
+                        Segment::Move((x, y)) => path.move_to(point(px(x), px(y))),
+                        Segment::Line((x, y)) => path.line_to(point(px(x), px(y))),
+                        Segment::Quad { to, control } => {
+                            path.curve_to(point(px(to.0), px(to.1)), point(px(control.0), px(control.1)))
+                        }
+                    }
+                }
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        });
     }
 
     fn shape(&self, text: SharedString, font_size: Pixels, color: Hsla, window: &Window) -> ShapedLine {
@@ -1198,6 +1498,39 @@ fn char_class(ch: char) -> CharClass {
         CharClass::Space
     } else {
         CharClass::Other
+    }
+}
+
+/// `EditorPainter.getBorderShape`: a one pixel frame inside `row`, its outer corners rounded by
+/// `radius` (a `RoundRectangle2D` with arc 2 for ROUNDED_BOX), filled even-odd and antialiased at
+/// the text's fractional positions (gpui snaps quads to pixels).
+fn paint_frame(row: Row, radius: f32, color: Hsla, window: &mut Window) {
+    let (left, top, right, bottom) = (row.left, row.top, row.right, row.bottom);
+    if right - left <= 0. || bottom - top <= 0. {
+        return;
+    }
+    let p = |x: f32, y: f32| point(px(x), px(y));
+    let mut path = gpui::PathBuilder::fill();
+    let r = radius.min((right - left) / 2.).min((bottom - top) / 2.);
+    path.move_to(p(left + r, top));
+    path.line_to(p(right - r, top));
+    path.curve_to(p(right, top + r), p(right, top));
+    path.line_to(p(right, bottom - r));
+    path.curve_to(p(right - r, bottom), p(right, bottom));
+    path.line_to(p(left + r, bottom));
+    path.curve_to(p(left, bottom - r), p(left, bottom));
+    path.line_to(p(left, top + r));
+    path.curve_to(p(left + r, top), p(left, top));
+    path.close();
+    if right - left > 2. && bottom - top > 2. {
+        path.move_to(p(left + 1., top + 1.));
+        path.line_to(p(right - 1., top + 1.));
+        path.line_to(p(right - 1., bottom - 1.));
+        path.line_to(p(left + 1., bottom - 1.));
+        path.close();
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 

@@ -7,8 +7,10 @@ mod error_stripe;
 pub mod gutter;
 pub mod metrics;
 pub mod search;
+mod search_bar;
 mod selection_outline;
 
 pub use document::{Document, Opened};
 pub use editor::{ACTIONS, Editor, Position};
 pub use search::SearchOptions;
+pub use search_bar::FindSettings;
