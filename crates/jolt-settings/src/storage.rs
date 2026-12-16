@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use jolt_editor::EditorSettings;
 
-use crate::pages::{AppearanceOptions, EditorAppearanceOptions};
+use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GitOptions};
 use crate::theme_sync::ThemeSync;
 
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
@@ -126,6 +126,9 @@ pub fn load(cx: &mut App) {
         cx.set_global(settings);
         cx.set_global(EditorAppearanceOptions::from_json(editor));
     }
+    if let Some(Value::Object(git)) = options.get("git") {
+        cx.set_global(GitOptions::from_json(git));
+    }
 }
 
 /// Writes the applied settings.
@@ -169,6 +172,9 @@ pub fn save(cx: &App) {
     editor.insert("rightMargin".into(), json!(settings.right_margin));
     editor.insert("roundedHighlighting".into(), json!(settings.rounded_highlighting));
     options.insert("editor".into(), Value::Object(editor));
+    if let Some(git) = cx.try_global::<GitOptions>() {
+        options.insert("git".into(), Value::Object(git.to_json()));
+    }
 
     let Some(path) = options_path() else { return };
     let text = serde_json::to_string_pretty(&Value::Object(options)).unwrap_or_default();

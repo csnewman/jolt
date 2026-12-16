@@ -3,6 +3,7 @@
 mod appearance;
 mod editor_appearance;
 mod font;
+mod git;
 mod tool_window_preview;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity};
@@ -12,6 +13,7 @@ use crate::SettingsDialog;
 pub use appearance::{AppearanceOptions, AppearancePage};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage};
 pub use font::FontPage;
+pub use git::{GitOptions, GitPage};
 
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
 /// closes, so its edits survive switching pages.
@@ -19,6 +21,7 @@ pub enum Page {
     Appearance(Entity<AppearancePage>),
     EditorAppearance(Entity<EditorAppearancePage>),
     Font(Entity<FontPage>),
+    Git(Entity<GitPage>),
 }
 
 /// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
@@ -34,10 +37,11 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 3] = [
+    let pages: [(&'static str, SearchHits); 4] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
         ("editor.preferences.fonts.default", font::search_hits),
+        ("vcs.Git", git::search_hits),
     ];
     for (id, hits) in pages {
         for hit in hits(cx) {
@@ -54,6 +58,7 @@ impl Page {
             "preferences.lookFeel" => Some(Self::Appearance(cx.new(AppearancePage::new))),
             "editor.preferences.appearance" => Some(Self::EditorAppearance(cx.new(EditorAppearancePage::new))),
             "editor.preferences.fonts.default" => Some(Self::Font(cx.new(FontPage::new))),
+            "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
             _ => None,
         }
     }
@@ -64,6 +69,7 @@ impl Page {
             Self::Appearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::Git(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
         }
     }
 
@@ -72,6 +78,7 @@ impl Page {
             Self::Appearance(page) => page.clone().into(),
             Self::EditorAppearance(page) => page.clone().into(),
             Self::Font(page) => page.clone().into(),
+            Self::Git(page) => page.clone().into(),
         }
     }
 
@@ -80,13 +87,14 @@ impl Page {
         match self {
             Self::Appearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Font(_) => {}
         }
     }
 
     pub fn margin(&self) -> Margin {
         match self {
-            Self::Appearance(_) | Self::EditorAppearance(_) => Margin::Dsl,
+            Self::Appearance(_) | Self::EditorAppearance(_) | Self::Git(_) => Margin::Dsl,
             // `Configurable.NoMargin` and `NoScroll`.
             Self::Font(_) => Margin::None,
         }
@@ -97,6 +105,7 @@ impl Page {
             Self::Appearance(page) => page.read(cx).is_modified(cx),
             Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
             Self::Font(page) => page.read(cx).is_modified(cx),
+            Self::Git(page) => page.read(cx).is_modified(cx),
         }
     }
 
@@ -105,6 +114,7 @@ impl Page {
             Self::Appearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::Git(page) => page.update(cx, |page, cx| page.apply(cx)),
         }
     }
 
@@ -113,6 +123,7 @@ impl Page {
             Self::Appearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::Git(page) => page.update(cx, |page, cx| page.reset(cx)),
         }
     }
 }
