@@ -286,6 +286,17 @@ impl Repository {
         self.run(&mut command).map(|_| ())
     }
 
+    /// Drops the unstaged changes of `paths`, the work tree taking the index's state
+    /// (`GitFileUtils.revertUnstagedPaths`: `git checkout -- paths`).
+    pub fn revert_unstaged(&self, paths: &[PathBuf]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut command = self.git();
+        command.args(["checkout", "--"]).args(paths);
+        self.run(&mut command).map(|_| ())
+    }
+
     /// Commits the working tree's state of `paths` with `message` (`GitRepositoryCommitter`):
     /// the message goes through a file (`-F`), and only the given paths are committed, whatever
     /// else is staged. `amend` replaces the last commit.

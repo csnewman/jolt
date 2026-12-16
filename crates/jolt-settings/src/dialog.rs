@@ -33,7 +33,7 @@ pub const TITLE: &str = "Settings";
 pub const WIDTH: Pixels = px(900.);
 pub const HEIGHT: Pixels = px(700.);
 /// The macOS title bar the content starts below (the root pane's top inset).
-pub const TITLE_BAR_HEIGHT: Pixels = px(29.);
+pub const TITLE_BAR_HEIGHT: Pixels = px(jolt_ui::dialog::TITLE_BAR_HEIGHT);
 
 /// `SettingsTreeView`: rows sized by their renderer, a 21 pixel label inside an `empty(2, 10)`
 /// border; each level 16 pixels in from a 3 pixel margin; the node icon (the chevron, or an
@@ -660,22 +660,10 @@ impl Render for SettingsDialog {
 }
 
 impl SettingsDialog {
-    /// The title macOS draws in IntelliJ's full-window-content title bar ("Settings – project");
-    /// gpui hides the native title of a transparent title bar, so it is drawn here.
+    /// The title bar (`jolt_ui::dialog::title_bar`): "Settings \u{2013} project".
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let title = cx.try_global::<crate::DialogTitle>().map_or(SharedString::from(TITLE), |title| title.0.clone());
-        div()
-            .h(TITLE_BAR_HEIGHT)
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(".SystemUIFont")
-            .font_weight(FontWeight::BOLD)
-            .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
-            .child(title)
+        jolt_ui::dialog::title_bar(title, cx)
     }
 
     fn render_left(&self, rows: Vec<Row>, left_width: f32, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

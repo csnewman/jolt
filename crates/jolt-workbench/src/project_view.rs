@@ -89,6 +89,11 @@ impl ProjectView {
         view
     }
 
+    /// Reads the folders again (`ProjectView.refresh`).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.rebuild(cx);
+    }
+
     /// The tree's structure: the project's folder, and the children of the expanded folders.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         fn node(path: &Path, is_dir: bool, expanded: &std::collections::HashSet<PathBuf>) -> TreeNode<PathBuf> {

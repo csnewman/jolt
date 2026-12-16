@@ -15,3 +15,4 @@ jolt-git.workspace = true
 jolt-icons.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
+trash.workspace = true

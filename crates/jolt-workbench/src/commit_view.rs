@@ -331,6 +331,7 @@ impl CommitView {
             match operation {
                 Operation::Add => repository.add(&paths),
                 Operation::Reset => repository.reset(&paths),
+                Operation::Revert => repository.revert_unstaged(&paths),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -407,9 +408,10 @@ impl CommitView {
         node.all_files().into_iter().map(|file| (file.kind, file.status, file.path.clone())).collect()
     }
 
-    /// Stages or unstages files from the repository root, as the staging tree's hover buttons do.
-    pub(crate) fn stage_operation(&mut self, add: bool, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.perform(if add { Operation::Add } else { Operation::Reset }, paths, cx);
+    /// Runs a staging area operation on files from the repository root, as the staging tree's
+    /// hover buttons do.
+    pub(crate) fn stage_operation(&mut self, operation: Operation, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.perform(operation, paths, cx);
     }
 
     /// A path from the repository root as an absolute path.

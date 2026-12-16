@@ -3,6 +3,7 @@
 mod annotate;
 mod commit_view;
 mod context_menus;
+mod dialogs;
 mod editor_area;
 mod island;
 mod log_graph;

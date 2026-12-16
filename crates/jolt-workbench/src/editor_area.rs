@@ -112,6 +112,13 @@ impl EditorArea {
         cx.notify();
     }
 
+    /// Closes the editors of files that are gone (`FileEditorManagerImpl` on a file's deletion).
+    pub(crate) fn close_missing(&mut self, cx: &mut Context<Self>) {
+        while let Some(index) = self.tabs.iter().position(|tab| !tab.path.exists()) {
+            self.close(index, cx);
+        }
+    }
+
     /// The caret position widget's text for the active editor.
     pub fn position_text(&self, cx: &App) -> Option<String> {
         match &self.tabs.get(self.active?)?.content {

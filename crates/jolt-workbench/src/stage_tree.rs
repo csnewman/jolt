@@ -357,6 +357,8 @@ pub(crate) fn find<'a>(nodes: &'a [Node], id: &NodeId) -> Option<&'a Node> {
 pub(crate) enum Operation {
     Add,
     Reset,
+    /// `GitRevertOperation`: the unstaged changes dropped.
+    Revert,
 }
 
 impl Operation {
@@ -373,6 +375,7 @@ impl Operation {
         match self {
             Operation::Add => "expui/general/add.svg",
             Operation::Reset => "expui/general/remove.svg",
+            Operation::Revert => "expui/vcs/revert.svg",
         }
     }
 }

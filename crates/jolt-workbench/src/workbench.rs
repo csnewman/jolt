@@ -199,7 +199,7 @@ impl Workbench {
 
     /// The staging area tree's popup menu (`Git.Stage.Tree.Menu`) for its selection.
     fn show_stage_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::stage_tree::Kind;
+        use crate::stage_tree::{Kind, Operation};
         let files = self.commit_view.read(cx).stage_selection(cx);
         if files.is_empty() {
             return;
@@ -228,11 +228,16 @@ impl Workbench {
                 match id.as_ref() {
                     "Git.Stage.Add" => {
                         let paths = paths(&[Kind::Unstaged, Kind::Untracked]);
-                        this.commit_view.update(cx, |view, cx| view.stage_operation(true, paths, cx));
+                        this.commit_view.update(cx, |view, cx| view.stage_operation(Operation::Add, paths, cx));
                     }
                     "Git.Stage.Reset" => {
                         let paths = paths(&[Kind::Staged]);
-                        this.commit_view.update(cx, |view, cx| view.stage_operation(false, paths, cx));
+                        this.commit_view.update(cx, |view, cx| view.stage_operation(Operation::Reset, paths, cx));
+                    }
+                    // `GitRevertOperation` runs without asking.
+                    "Git.Stage.Revert" => {
+                        let paths = paths(&[Kind::Unstaged]);
+                        this.commit_view.update(cx, |view, cx| view.stage_operation(Operation::Revert, paths, cx));
                     }
                     "EditSource" => {
                         if let [file] = context.on_disk.as_slice() {
@@ -250,6 +255,8 @@ impl Workbench {
     /// Runs a file action from a popup menu.
     fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
         match id {
+            // `DeleteHandler`: the safe delete dialog, then the file to the trash.
+            "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
             "RevealIn" => context_menus::reveal(&context.path),
             "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path),
             // `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
@@ -272,6 +279,40 @@ impl Workbench {
             _ => log::info!("action {id} is not ported yet"),
         }
         cx.notify();
+    }
+
+    /// `DeleteHandler.deletePsiElement`: asks with `SafeDeleteDialog`, then deletes the files and
+    /// closes their editors.
+    fn confirm_delete(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let content = crate::dialogs::SafeDeleteContent::new(&paths);
+        let content_size = content.preferred_size(window, cx);
+        let content = cx.new(|_| content);
+        let workbench = cx.weak_entity();
+        let options = jolt_ui::dialog::DialogOptions {
+            title: "Delete".into(),
+            content: content.into(),
+            content_size,
+            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
+            help: true,
+        };
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |result, cx| {
+                if result != jolt_ui::dialog::DialogResult::Button(1) {
+                    return;
+                }
+                crate::dialogs::delete_files(&paths);
+                workbench
+                    .update(cx, |this, cx| {
+                        this.project_view.update(cx, |view, cx| view.refresh(cx));
+                        this.editors.update(cx, |editors, cx| editors.close_missing(cx));
+                        this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                    })
+                    .ok();
+            },
+            cx,
+        );
     }
 
     /// Opens `path` in the editor area.

@@ -120,7 +120,10 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "popup@ExpandableBookmarkContextMenu" => {}
         // A file without a bookmark gets one.
         "ToggleBookmark" => item.text = "Add Bookmark".into(),
-        "$Delete" => item.text = "Delete\u{2026}".into(),
+        "$Delete" => {
+            item.text = "Delete\u{2026}".into();
+            item.enabled = true;
+        }
         "OverrideFileTypeAction" | "OpenInRightSplit" => return file,
         "RevealGroup" => {}
         // `RevealFileAction.getFileManagerName`, as the Open In popup names it.
@@ -344,6 +347,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
         "Git.Stage.Revert" => {
             item.text = "Rollback".into();
             item.icon = action_icon("AllIcons.Actions.Rollback");
+            item.enabled = true;
             return context.unstaged;
         }
         "$Delete" => {

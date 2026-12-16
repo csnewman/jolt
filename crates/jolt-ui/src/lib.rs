@@ -12,6 +12,7 @@ pub mod combo_box;
 pub mod form;
 pub mod popup_menu;
 pub mod current_theme;
+pub mod dialog;
 pub mod fonts;
 mod icon;
 pub mod scrollbar;
@@ -43,6 +44,7 @@ pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> 
     fonts::load(cx);
     scrollbar::watch_style(cx);
     combo_box::bind_keys(cx);
+    dialog::bind_keys(cx);
     Theme::set(theme_id, cx)
 }
 
