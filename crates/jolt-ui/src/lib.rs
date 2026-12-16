@@ -8,6 +8,7 @@ pub mod current_theme;
 pub mod fonts;
 mod icon;
 pub mod scrollbar;
+pub mod text_field;
 pub mod text_metrics;
 mod theme;
 

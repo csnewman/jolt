@@ -2725,6 +2725,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "jolt-actions",
+ "jolt-editor",
  "jolt-theme",
  "jolt-ui",
  "jolt-workbench",
@@ -2748,6 +2749,7 @@ dependencies = [
  "jolt-theme",
  "jolt-ui",
  "log",
+ "regex",
  "ropey",
 ]
 

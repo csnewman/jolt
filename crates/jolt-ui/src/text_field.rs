@@ -1,0 +1,397 @@
+//! A single-line text field: text with a caret and a selection, typed through gpui's input handler
+//! and edited by the same IntelliJ action ids as the editor (its "Editor" key context), so the
+//! keymap's shortcuts work in it. Actions it does not handle (Enter, Escape, ...) go on to its
+//! owner, which also hears [`TextFieldEvent`]s.
+
+use std::ops::Range;
+
+use gpui::{
+    App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render,
+    ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, px, size,
+};
+
+use crate::{ActiveTheme, FontMetrics, PerformAction};
+
+pub enum TextFieldEvent {
+    Changed,
+}
+
+/// How the field draws its text.
+#[derive(Clone)]
+pub struct TextFieldStyle {
+    pub font: Font,
+    pub font_size: Pixels,
+    pub color: Hsla,
+    pub placeholder_color: Hsla,
+    pub selection: Hsla,
+    pub caret: Hsla,
+}
+
+pub struct TextField {
+    text: String,
+    /// Character indexes.
+    caret: usize,
+    anchor: Option<usize>,
+    marked: Option<(usize, usize)>,
+    placeholder: SharedString,
+    focus_handle: FocusHandle,
+    scroll_x: Pixels,
+    style: Option<TextFieldStyle>,
+    /// The text's bounds and shaped line at the last paint, for hit testing.
+    layout: Option<(Bounds<Pixels>, ShapedLine)>,
+    dragging: bool,
+    undo: Vec<(String, usize)>,
+}
+
+impl EventEmitter<TextFieldEvent> for TextField {}
+
+impl Focusable for TextField {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl TextField {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            text: String::new(),
+            caret: 0,
+            anchor: None,
+            marked: None,
+            placeholder: SharedString::default(),
+            focus_handle: cx.focus_handle(),
+            scroll_x: px(0.),
+            style: None,
+            layout: None,
+            dragging: false,
+            undo: Vec::new(),
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Replaces the whole text and selects it, as a field filled in by code is.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.text = text.to_owned();
+        self.anchor = Some(0);
+        self.caret = self.len();
+        self.marked = None;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.anchor = Some(0);
+        self.caret = self.len();
+        cx.notify();
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = placeholder.into();
+    }
+
+    pub fn set_style(&mut self, style: TextFieldStyle) {
+        self.style = Some(style);
+    }
+
+    fn len(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    fn byte(&self, char_index: usize) -> usize {
+        self.text.char_indices().nth(char_index).map_or(self.text.len(), |(byte, _)| byte)
+    }
+
+    fn selection(&self) -> (usize, usize) {
+        let anchor = self.anchor.unwrap_or(self.caret);
+        (anchor.min(self.caret), anchor.max(self.caret))
+    }
+
+    fn replace(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
+        // Line breaks are not part of a single-line field.
+        let text = text.replace(['\n', '\r'], " ");
+        self.undo.push((self.text.clone(), self.caret));
+        let (start_byte, end_byte) = (self.byte(start), self.byte(end));
+        self.text.replace_range(start_byte..end_byte, &text);
+        self.caret = start + text.chars().count();
+        self.anchor = None;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+
+    fn move_to(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
+        if extend {
+            self.anchor.get_or_insert(self.caret);
+        } else {
+            self.anchor = None;
+        }
+        self.caret = target.min(self.len());
+        cx.notify();
+    }
+
+    fn word_boundary(&self, from: usize, forward: bool) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut i = from;
+        if forward {
+            while i < chars.len() && !word(chars[i]) {
+                i += 1;
+            }
+            while i < chars.len() && word(chars[i]) {
+                i += 1;
+            }
+        } else {
+            while i > 0 && !word(chars[i - 1]) {
+                i -= 1;
+            }
+            while i > 0 && word(chars[i - 1]) {
+                i -= 1;
+            }
+        }
+        i
+    }
+
+    fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+        let id = action.id.as_ref();
+        let (base, extend) = match id.strip_suffix("WithSelection") {
+            Some(base) => (base, true),
+            None => (id, false),
+        };
+        let (start, end) = self.selection();
+        let has_selection = start != end;
+        match base {
+            "EditorLeft" if has_selection && !extend => self.move_to(start, false, cx),
+            "EditorRight" if has_selection && !extend => self.move_to(end, false, cx),
+            "EditorLeft" => self.move_to(self.caret.saturating_sub(1), extend, cx),
+            "EditorRight" => self.move_to(self.caret + 1, extend, cx),
+            "EditorLineStart" | "EditorTextStart" => self.move_to(0, extend, cx),
+            "EditorLineEnd" | "EditorTextEnd" => self.move_to(self.len(), extend, cx),
+            "EditorPreviousWord" => self.move_to(self.word_boundary(self.caret, false), extend, cx),
+            "EditorNextWord" => self.move_to(self.word_boundary(self.caret, true), extend, cx),
+            "$SelectAll" => self.select_all(cx),
+            "$Copy" | "$Cut" if has_selection => {
+                let text: String = self.text.chars().skip(start).take(end - start).collect();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                if base == "$Cut" {
+                    self.replace(start, end, "", cx);
+                }
+            }
+            "$Paste" => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.replace(start, end, &text, cx);
+                }
+            }
+            "$Undo" => {
+                if let Some((text, caret)) = self.undo.pop() {
+                    self.text = text;
+                    self.caret = caret.min(self.len());
+                    self.anchor = None;
+                    cx.emit(TextFieldEvent::Changed);
+                    cx.notify();
+                }
+            }
+            "EditorBackSpace" if has_selection => self.replace(start, end, "", cx),
+            "EditorBackSpace" if self.caret > 0 => self.replace(self.caret - 1, self.caret, "", cx),
+            "EditorDelete" if has_selection => self.replace(start, end, "", cx),
+            "EditorDelete" if self.caret < self.len() => self.replace(self.caret, self.caret + 1, "", cx),
+            "EditorDeleteToWordStart" => {
+                let from = if has_selection { start } else { self.word_boundary(self.caret, false) };
+                self.replace(from, end.max(self.caret), "", cx);
+            }
+            "EditorBackSpace" | "EditorDelete" => {}
+            _ => cx.propagate(),
+        }
+    }
+
+    fn index_at(&self, position: Point<Pixels>) -> usize {
+        let Some((bounds, shaped)) = &self.layout else { return self.caret };
+        let byte = shaped.closest_index_for_x(position.x - bounds.origin.x + self.scroll_x);
+        self.text[..byte.min(self.text.len())].chars().count()
+    }
+
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let index = self.index_at(event.position);
+        if event.click_count >= 2 {
+            self.anchor = Some(0);
+            self.caret = self.len();
+        } else {
+            self.move_to(index, event.modifiers.shift, cx);
+            self.dragging = true;
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging && event.pressed_button == Some(MouseButton::Left) {
+            let index = self.index_at(event.position);
+            self.move_to(index, true, cx);
+        }
+    }
+}
+
+impl Render for TextField {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let style = self.style.clone().unwrap_or_else(|| TextFieldStyle {
+            font: crate::fonts::ui_font(&theme.ui_font_family),
+            font_size: theme.ui_font_size,
+            color: theme.color_or("TextField.foreground", 0xDFE1E5),
+            placeholder_color: theme.color_or("TextField.inactiveForeground", 0x6F737A),
+            selection: theme.color_or("TextField.selectionBackground", 0x2E436E),
+            caret: theme.color_or("TextField.caretForeground", 0xCED0D6),
+        });
+        let focused = self.focus_handle.is_focused(window);
+        let entity = cx.entity();
+        let text = self.text.clone();
+        let placeholder = self.placeholder.clone();
+        let (start, end) = self.selection();
+        let (start_byte, end_byte, caret_byte) = (self.byte(start), self.byte(end), self.byte(self.caret));
+        let scroll_x = self.scroll_x;
+        let focus_handle = self.focus_handle.clone();
+        div()
+            .id("text-field")
+            .key_context("Editor")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .overflow_hidden()
+            .on_action(cx.listener(Self::perform))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity.clone()), cx);
+                        let family = style.font.family.clone();
+                        let metrics = FontMetrics::new(&family, style.font_size, style.font.weight, cx);
+                        let shown = if text.is_empty() { placeholder.to_string() } else { text.clone() };
+                        let color = if text.is_empty() { style.placeholder_color } else { style.color };
+                        let run = TextRun {
+                            len: shown.len(),
+                            font: style.font.clone(),
+                            color,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(shown.into(), style.font_size, &[run], None);
+                        // Text centered vertically on its baseline (`UIUtil.getStringY`).
+                        let height = f32::from(bounds.size.height) as i32;
+                        let top = bounds.origin.y + metrics.top_for_baseline(metrics.string_y(height));
+                        let x = bounds.origin.x - scroll_x;
+                        if focused && start_byte != end_byte && !text.is_empty() {
+                            let (x0, x1) = (shaped.x_for_index(start_byte), shaped.x_for_index(end_byte));
+                            window.paint_quad(fill(
+                                Bounds::new(point(x + x0, top), size(x1 - x0, metrics.line_height())),
+                                style.selection,
+                            ));
+                        }
+                        shaped.paint(point(x, top), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                        if focused {
+                            let caret_x = if text.is_empty() { px(0.) } else { shaped.x_for_index(caret_byte) };
+                            window.paint_quad(fill(
+                                Bounds::new(point(x + caret_x, top), size(px(1.), metrics.line_height())),
+                                style.caret,
+                            ));
+                        }
+                        let layout = if text.is_empty() { None } else { Some((bounds, shaped)) };
+                        entity.update(cx, |this, _| this.layout = layout);
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+impl EntityInputHandler for TextField {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let start = utf16_to_char(&self.text, range.start);
+        let end = utf16_to_char(&self.text, range.end);
+        *adjusted = Some(char_to_utf16(&self.text, start)..char_to_utf16(&self.text, end));
+        Some(self.text.chars().skip(start).take(end - start).collect())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let (start, end) = self.selection();
+        Some(UTF16Selection {
+            range: char_to_utf16(&self.text, start)..char_to_utf16(&self.text, end),
+            reversed: self.caret < self.anchor.unwrap_or(self.caret),
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.map(|(start, end)| char_to_utf16(&self.text, start)..char_to_utf16(&self.text, end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.marked = None;
+    }
+
+    fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let (start, end) = match range {
+            Some(range) => (utf16_to_char(&self.text, range.start), utf16_to_char(&self.text, range.end)),
+            None => self.marked.unwrap_or_else(|| self.selection()),
+        };
+        self.marked = None;
+        self.replace(start, end, text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (start, end) = match range {
+            Some(range) => (utf16_to_char(&self.text, range.start), utf16_to_char(&self.text, range.end)),
+            None => self.marked.unwrap_or_else(|| self.selection()),
+        };
+        self.replace(start, end, new_text, cx);
+        let length = new_text.chars().count();
+        self.marked = (length > 0).then_some((start, start + length));
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let (_, shaped) = self.layout.as_ref()?;
+        let byte = self.byte(utf16_to_char(&self.text, range.start));
+        let x = element_bounds.origin.x + shaped.x_for_index(byte) - self.scroll_x;
+        Some(Bounds::new(point(x, element_bounds.origin.y), size(px(1.), element_bounds.size.height)))
+    }
+
+    fn character_index_for_point(&mut self, point: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(char_to_utf16(&self.text, self.index_at(point)))
+    }
+}
+
+fn char_to_utf16(text: &str, char_index: usize) -> usize {
+    text.chars().take(char_index).map(char::len_utf16).sum()
+}
+
+fn utf16_to_char(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    text.chars()
+        .take_while(|ch| {
+            units += ch.len_utf16();
+            units <= utf16
+        })
+        .count()
+}

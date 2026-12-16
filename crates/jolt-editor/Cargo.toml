@@ -11,4 +11,5 @@ gpui.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
+regex.workspace = true
 ropey.workspace = true

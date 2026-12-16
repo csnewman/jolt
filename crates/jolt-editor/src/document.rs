@@ -68,6 +68,16 @@ impl Document {
         (column < self.line_len(line)).then(|| self.rope.line(line).char(column))
     }
 
+    /// The whole text.
+    pub fn contents(&self) -> String {
+        self.rope.to_string()
+    }
+
+    /// The character index of a byte offset.
+    pub fn byte_to_char(&self, byte: usize) -> usize {
+        self.rope.byte_to_char(byte.min(self.rope.len_bytes()))
+    }
+
     /// The number of characters.
     pub fn len_chars(&self) -> usize {
         self.rope.len_chars()
