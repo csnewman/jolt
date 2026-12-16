@@ -8,6 +8,7 @@ pub mod button;
 pub mod checkbox;
 pub mod combo_box;
 pub mod form;
+pub mod popup_menu;
 pub mod current_theme;
 pub mod fonts;
 mod icon;

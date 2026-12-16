@@ -1,0 +1,731 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/intellij/IdeaPopupMenuUI.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaPopupMenuBorder.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaMenuItemBorder.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaMenuSeparatorUI.java
+// - platform/platform-impl/src/com/intellij/ui/plaf/beg/BegMenuItemUI.java
+// - platform/platform-impl/src/com/intellij/ui/plaf/beg/IdeaMenuUI.java
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionMenuItem.kt (toggle icons)
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/LafManagerImpl.kt (OurPopupFactory.fixPopupLocation)
+// - platform/platform-impl/src/com/intellij/ui/WindowRoundedCornersManager.java
+// - platform/platform-api/src/com/intellij/openapi/keymap/MacKeymapUtil.java (shortcut text)
+
+//! A popup menu, as a right click shows one (`ActionPopupMenu`: a `JBPopupMenu` painted by
+//! `IdeaPopupMenuUI`, its items by `BegMenuItemUI`, submenus by `IdeaMenuUI` and separators by
+//! `DarculaMenuSeparatorUI`): rows of text with their shortcuts, an icon gutter that holds
+//! toggles' checkmarks, submenus opening to the right, the mouse and the keyboard arming items.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored,
+    deferred, div, point, px,
+};
+
+use crate::text_metrics::java_string_width;
+use crate::{ActiveTheme, FontMetrics, icon};
+
+/// `PopupMenu.borderInsets` (6, 1): above and below the items, and the border's width at the sides.
+const POPUP_INSET_Y: f32 = 6.;
+const POPUP_INSET_X: f32 = 1.;
+/// `PopupMenu.borderCornerRadius`, the window's rounded corners (`WindowRoundedCornersManager`).
+const CORNER_RADIUS: f32 = 8.;
+/// An item's height (`IdeaMenuUI.patchPreferredSize`: `List.rowHeight` and the selection's
+/// outer insets) and its insets (`DarculaMenuItemBorder`: the selection's inner insets, 0 and 6,
+/// with its outer insets, 1 and 7).
+const ITEM_HEIGHT: f32 = 24. + 2.;
+const ITEM_INSET_X: f32 = 6. + 7.;
+const ITEM_INSET_Y: f32 = 1.;
+/// The selection's outer insets and arc (`JBUI.CurrentTheme.PopupMenu.Selection`).
+const SELECTION_INSET_X: f32 = 7.;
+const SELECTION_INSET_Y: f32 = 1.;
+const SELECTION_ARC: f32 = 8.;
+/// `BegMenuItemUI`'s icon gutter (`MenuItem.maxGutterIconWidth`) and the gap after it and
+/// between parts (`defaultTextIconGap`).
+const GUTTER: f32 = 18.;
+const GAP: f32 = 4.;
+/// `PopupMenuSeparator`: its height, the line's place and width, and its distance to the edges.
+const SEPARATOR_HEIGHT: f32 = 9.;
+const SEPARATOR_STRIPE_INDENT: f32 = 4.;
+const SEPARATOR_WITH_TO_EDGE: f32 = 10.;
+/// The icons: toggles' checkmarks (`LafIconLookup` "checkmark") and the submenu arrow
+/// (`AllIcons.Icons.Ide.MenuArrow`, the New UI's chevron).
+const ICON_SIZE: f32 = 16.;
+const ARROW: &str = "expui/general/chevronRight.svg";
+/// `Menu.submenuPopupOffsetX` and `Menu.submenuPopupOffsetY` of the base look and feel: Aqua's on
+/// macOS, Metal's (`IdeaLaf`) elsewhere.
+#[cfg(target_os = "macos")]
+const SUBMENU_OFFSET: (f32, f32) = (0., -4.);
+#[cfg(not(target_os = "macos"))]
+const SUBMENU_OFFSET: (f32, f32) = (-4., -3.);
+
+/// An entry of a menu.
+#[derive(Clone, Debug)]
+pub enum MenuEntry {
+    Item(MenuItem),
+    Separator,
+}
+
+/// An item: the action it runs, its text and shortcut, and its icon, or the entries of its
+/// submenu.
+#[derive(Clone, Debug)]
+pub struct MenuItem {
+    pub id: SharedString,
+    pub text: SharedString,
+    pub shortcut: Option<SharedString>,
+    pub enabled: bool,
+    pub icon: MenuIcon,
+    pub submenu: Option<Vec<MenuEntry>>,
+}
+
+impl MenuItem {
+    pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), text: text.into(), shortcut: None, enabled: true, icon: MenuIcon::None, submenu: None }
+    }
+}
+
+/// An item's icon, in the gutter (`BegMenuItemUI.getCheckIcon`: an icon no wider than the gutter
+/// is painted centered in it).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuIcon {
+    None,
+    /// A toggle that is off: an empty icon, which keeps the gutter.
+    Unchecked,
+    /// A toggle that is on: the checkmark.
+    Checked,
+    Path(SharedString),
+}
+
+/// The IDE's action groups as menu entries (`ActionManager`): the registry's texts and the
+/// keymap's shortcuts, every item disabled and without an icon until whoever shows the menu
+/// presents its actions (`AnAction.update`).
+#[derive(Clone)]
+pub struct ActionGroups(pub std::rc::Rc<GroupEntries>);
+
+/// A group's entries by its id.
+pub type GroupEntries = dyn Fn(&str) -> Vec<MenuEntry>;
+
+impl gpui::Global for ActionGroups {}
+
+impl ActionGroups {
+    /// The entries of a group, or none when the app has not set the groups.
+    pub fn entries(group: &str, cx: &App) -> Vec<MenuEntry> {
+        cx.try_global::<Self>().map(|groups| (groups.0)(group)).unwrap_or_default()
+    }
+}
+
+pub enum PopupMenuEvent {
+    /// An enabled item without a submenu was chosen.
+    Chosen(SharedString),
+    /// The menu closed without a choice.
+    Dismissed,
+}
+
+/// A popup menu and the state of its open submenus.
+pub struct PopupMenu {
+    entries: Vec<MenuEntry>,
+    /// Where it was asked to show, in the window.
+    position: Point<Pixels>,
+    /// The armed item of each open level: the menu, then the submenu of the armed item of the
+    /// level before.
+    armed: Vec<Option<usize>>,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<PopupMenuEvent> for PopupMenu {}
+
+impl Focusable for PopupMenu {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl PopupMenu {
+    /// A menu to show at a window position, as a click shows one.
+    pub fn new(entries: Vec<MenuEntry>, position: Point<Pixels>, cx: &mut Context<Self>) -> Self {
+        Self { entries: tidy(entries), position, armed: vec![None], focus_handle: cx.focus_handle() }
+    }
+
+    /// The mouse left the menus: the deepest level's item is disarmed unless it opened a
+    /// submenu (`BasicMenuItemUI.Handler.mouseExited`).
+    fn mouse_out(&mut self, cx: &mut Context<Self>) {
+        let level = self.armed.len() - 1;
+        if self.armed[level].is_some() {
+            self.armed[level] = None;
+            cx.notify();
+        }
+    }
+
+    /// The entries of a level: the menu's, or those of the armed submenu of the level before.
+    fn level_entries(&self, level: usize) -> Option<&[MenuEntry]> {
+        let mut entries: &[MenuEntry] = &self.entries;
+        for armed in self.armed.iter().take(level) {
+            match entries.get((*armed)?) {
+                Some(MenuEntry::Item(MenuItem { submenu: Some(children), .. })) => entries = children,
+                _ => return None,
+            }
+        }
+        Some(entries)
+    }
+
+    /// Arms an item of a level, closing deeper levels, and opens its submenu if it has one
+    /// (Swing opens a submenu when the mouse rests on its item).
+    fn arm(&mut self, level: usize, index: usize, cx: &mut Context<Self>) {
+        self.armed.truncate(level + 1);
+        self.armed[level] = Some(index);
+        if let Some(MenuEntry::Item(MenuItem { submenu: Some(_), enabled: true, .. })) =
+            self.level_entries(level).and_then(|entries| entries.get(index))
+        {
+            self.armed.push(None);
+        }
+        cx.notify();
+    }
+
+    fn choose(&mut self, level: usize, index: usize, cx: &mut Context<Self>) {
+        let Some(MenuEntry::Item(item)) = self.level_entries(level).and_then(|entries| entries.get(index)).cloned() else { return };
+        if !item.enabled {
+            return;
+        }
+        if item.submenu.is_some() {
+            self.arm(level, index, cx);
+            return;
+        }
+        cx.emit(PopupMenuEvent::Chosen(item.id));
+    }
+
+    /// The enabled items of the deepest level, for the keyboard (`MenuSelectionManager`).
+    fn navigable(&self, level: usize) -> Vec<usize> {
+        self.level_entries(level)
+            .map(|entries| {
+                entries.iter().enumerate().filter(|(_, entry)| matches!(entry, MenuEntry::Item(item) if item.enabled)).map(|(i, _)| i).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The deepest open level takes the keys (`BasicPopupMenuUI`'s actions on the last popup).
+        let level = self.armed.len() - 1;
+        let navigable = self.navigable(level);
+        let current = self.armed[level];
+        match event.keystroke.key.as_str() {
+            "down" | "up" if !navigable.is_empty() => {
+                let down = event.keystroke.key == "down";
+                let position = current.and_then(|current| navigable.iter().position(|&i| i == current));
+                let next = match (position, down) {
+                    (None, true) => 0,
+                    (None, false) => navigable.len() - 1,
+                    (Some(p), true) => (p + 1) % navigable.len(),
+                    (Some(p), false) => (p + navigable.len() - 1) % navigable.len(),
+                };
+                self.armed.truncate(level + 1);
+                self.armed[level] = Some(navigable[next]);
+                cx.notify();
+            }
+            "right" => {
+                if let Some(index) = current
+                    && let Some(MenuEntry::Item(MenuItem { submenu: Some(_), enabled: true, .. })) =
+                        self.level_entries(level).and_then(|entries| entries.get(index))
+                {
+                    self.armed.truncate(level + 1);
+                    let first = {
+                        self.armed.push(None);
+                        self.navigable(level + 1).first().copied()
+                    };
+                    self.armed[level + 1] = first;
+                    cx.notify();
+                }
+            }
+            "left" if level > 0 => {
+                self.armed.truncate(level);
+                cx.notify();
+            }
+            "enter" | "space" => {
+                if let Some(index) = current {
+                    self.choose(level, index, cx);
+                }
+            }
+            "escape" => {
+                if level > 0 {
+                    self.armed.truncate(level);
+                    cx.notify();
+                } else {
+                    cx.emit(PopupMenuEvent::Dismissed);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// One level's panel (`JBPopupMenu`): the items and separators in the popup's insets on its
+    /// background, in rounded corners with a 1 pixel border (`Popup.borderColor`, as the JBR
+    /// draws a dark theme's popup menu window).
+    fn render_level(&self, level: usize, entries: &[MenuEntry], window: &Window, cx: &mut Context<Self>) -> (AnyElement, gpui::Size<f32>) {
+        let theme = cx.theme();
+        let colors = Colors::new(theme);
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        let text_width = |text: &str| f32::from(java_string_width(text, &font, size, window));
+        // `IdeaPopupMenuUI.hideEmptyIcon`: the gutter shows when an item of the menu has an icon.
+        let gutter = if entries.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.icon != MenuIcon::None)) { GUTTER } else { 0. };
+        let width = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item_width(item, gutter, &text_width)),
+                MenuEntry::Separator => None,
+            })
+            .fold(0., f32::max);
+        let baseline = metrics.label_baseline(ITEM_INSET_Y as i32, (ITEM_HEIGHT - 2. * ITEM_INSET_Y) as i32);
+        let armed = self.armed.get(level).copied().flatten();
+        let mut rows = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            match entry {
+                MenuEntry::Separator => rows.push(
+                    div()
+                        .relative()
+                        .h(px(SEPARATOR_HEIGHT))
+                        .w(px(width))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(SEPARATOR_WITH_TO_EDGE))
+                                .top(px(SEPARATOR_STRIPE_INDENT))
+                                .w(px(width - 2. * SEPARATOR_WITH_TO_EDGE))
+                                .h(px(1.))
+                                .bg(colors.separator),
+                        )
+                        .into_any_element(),
+                ),
+                MenuEntry::Item(item) => {
+                    let selected = armed == Some(index) && item.enabled;
+                    let foreground = if !item.enabled {
+                        colors.disabled
+                    } else if selected {
+                        colors.selection_foreground
+                    } else {
+                        colors.foreground
+                    };
+                    let icon_path: Option<SharedString> = match &item.icon {
+                        MenuIcon::None | MenuIcon::Unchecked => None,
+                        MenuIcon::Checked => Some(checkmark(theme.is_dark(), item.enabled, selected).into()),
+                        MenuIcon::Path(path) => Some(path.clone()),
+                    };
+                    let text_x = ITEM_INSET_X + gutter + GAP;
+                    let text = |text: SharedString, x: f32, color: Hsla| {
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(metrics.top_for_baseline(baseline))
+                            .line_height(metrics.line_height())
+                            .whitespace_nowrap()
+                            .text_color(color)
+                            .child(text)
+                    };
+                    let mut row = div()
+                        .id(("popup-menu-item", level * 1000 + index))
+                        .relative()
+                        .h(px(ITEM_HEIGHT))
+                        .w(px(width))
+                        .when(selected, |row| {
+                            // `IdeaMenuUI.paintRoundSelection`.
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .left(px(SELECTION_INSET_X))
+                                    .top(px(SELECTION_INSET_Y))
+                                    .w(px(width - 2. * SELECTION_INSET_X))
+                                    .h(px(ITEM_HEIGHT - 2. * SELECTION_INSET_Y))
+                                    .rounded(px(SELECTION_ARC / 2.))
+                                    .bg(colors.selection),
+                            )
+                        })
+                        .children(icon_path.map(|path| {
+                            // Centered in the gutter (`checkIconRect`).
+                            div()
+                                .absolute()
+                                .left(px(ITEM_INSET_X + (GUTTER / 2.).floor() - (ICON_SIZE / 2.).floor()))
+                                .top(px(((ITEM_HEIGHT - ICON_SIZE) / 2.).floor()))
+                                .child(icon(path))
+                        }))
+                        .child(text(item.text.clone(), text_x, foreground));
+                    if item.submenu.is_some() {
+                        // `IdeaMenuUI`: the arrow at the right, a pixel lower on macOS.
+                        row = row.child(
+                            div()
+                                .absolute()
+                                .left(px(width - ITEM_INSET_X - ICON_SIZE))
+                                .top(px(((ITEM_HEIGHT - ICON_SIZE) / 2.).floor() + if cfg!(target_os = "macos") { 1. } else { 0. }))
+                                .child(icon(ARROW).disabled(!item.enabled)),
+                        );
+                    } else if let Some(shortcut) = &item.shortcut {
+                        let shortcut_color = if !item.enabled {
+                            colors.disabled
+                        } else if selected {
+                            colors.accelerator_selection
+                        } else {
+                            colors.accelerator
+                        };
+                        let x = width - ITEM_INSET_X - text_width(shortcut);
+                        row = row.child(text(shortcut.clone(), x, shortcut_color));
+                    }
+                    rows.push(
+                        row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                            if this.armed.get(level).copied().flatten() != Some(index) {
+                                this.arm(level, index, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose(level, index, cx)))
+                        .into_any_element(),
+                    );
+                }
+            }
+        }
+        let panel_width = width + 2. * POPUP_INSET_X;
+        let panel_height = rows_height(entries) + 2. * POPUP_INSET_Y;
+        let chrome = Chrome::new(theme.is_dark(), &colors);
+        // The border, where there is one, takes the place of a pixel of the insets.
+        let in_border = if chrome.border.is_some() { 1. } else { 0. };
+        let panel = div()
+            .id(("popup-menu-panel", level))
+            .occlude()
+            .w(px(panel_width))
+            .py(px(POPUP_INSET_Y - in_border))
+            .px(px(POPUP_INSET_X - in_border))
+            .bg(colors.background)
+            .when_some(chrome.border, |panel, color| panel.border_1().border_color(color))
+            .rounded(px(chrome.radius))
+            .when(chrome.shadow, |panel| {
+                // The window's system shadow. Not yet compared with IntelliJ's: the OS draws it.
+                panel.shadow(vec![gpui::BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.35),
+                    offset: point(px(0.), px(4.)),
+                    blur_radius: px(16.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+            })
+            .font(font)
+            .text_size(size)
+            .children(rows)
+            .into_any_element();
+        (panel, gpui::size(panel_width, panel_height))
+    }
+}
+
+impl Render for PopupMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let bounds = gpui::size(f32::from(viewport.width), f32::from(viewport.height));
+        let mut panels = Vec::new();
+        // Where the next level opens: the armed item's bounds in the window.
+        let mut invoker: Option<gpui::Bounds<f32>> = None;
+        for level in 0..self.armed.len() {
+            let Some(entries) = self.level_entries(level).map(<[MenuEntry]>::to_vec) else { break };
+            if entries.is_empty() {
+                break;
+            }
+            let (panel, size) = self.render_level(level, &entries, window, cx);
+            let origin = match invoker {
+                None => popup_origin(point(f32::from(self.position.x), f32::from(self.position.y)), size, bounds),
+                Some(item) => submenu_origin(item, size, bounds),
+            };
+            panels.push(div().absolute().left(px(origin.x)).top(px(origin.y)).child(panel).into_any_element());
+            invoker = self.armed[level].map(|index| gpui::Bounds {
+                origin: point(origin.x + POPUP_INSET_X, origin.y + POPUP_INSET_Y + rows_height(&entries[..index])),
+                size: gpui::size(size.width - 2. * POPUP_INSET_X, ITEM_HEIGHT),
+            });
+        }
+        div()
+            .track_focus(&self.focus_handle)
+            .key_context("PopupMenu")
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .relative()
+            .children(panels)
+    }
+}
+
+/// The height of a run of entries.
+fn rows_height(entries: &[MenuEntry]) -> f32 {
+    entries.iter().map(|entry| if matches!(entry, MenuEntry::Separator) { SEPARATOR_HEIGHT } else { ITEM_HEIGHT }).sum()
+}
+
+/// A menu shown at a point (`JPopupMenu.show`): moved inside the window
+/// (`adjustPopupLocationToFitScreen`, the window standing in for the screen), then up by its top
+/// inset and a pixel (`fixPopupLocation`).
+fn popup_origin(at: Point<f32>, size: gpui::Size<f32>, bounds: gpui::Size<f32>) -> Point<f32> {
+    let fitted = fit(at, size, bounds);
+    point(fitted.x, fitted.y - POPUP_INSET_Y - 1.)
+}
+
+/// A submenu (`JMenu.getPopupMenuOrigin`): right of its item, or left when it does not fit there and
+/// the left has more room; down from the item's top, or up from its bottom likewise. Then moved
+/// inside the window, and up by half the top inset (`fixPopupLocation`), a pixel less on macOS.
+fn submenu_origin(item: gpui::Bounds<f32>, size: gpui::Size<f32>, bounds: gpui::Size<f32>) -> Point<f32> {
+    let (x_offset, y_offset) = SUBMENU_OFFSET;
+    let mut x = item.size.width + x_offset;
+    if item.origin.x + x + size.width >= bounds.width && bounds.width - item.size.width < 2. * item.origin.x {
+        x = -x_offset - size.width;
+    }
+    let mut y = y_offset;
+    if item.origin.y + y + size.height >= bounds.height && bounds.height - item.size.height < 2. * item.origin.y {
+        y = item.size.height - y_offset - size.height;
+    }
+    let fitted = fit(point(item.origin.x + x, item.origin.y + y), size, bounds);
+    let mac = if cfg!(target_os = "macos") { 1. } else { 0. };
+    point(fitted.x, fitted.y - (POPUP_INSET_Y / 2.).floor() + mac)
+}
+
+/// `JPopupMenu.adjustPopupLocationToFitScreen`.
+fn fit(at: Point<f32>, size: gpui::Size<f32>, bounds: gpui::Size<f32>) -> Point<f32> {
+    let mut at = at;
+    if at.x + size.width > bounds.width {
+        at.x = bounds.width - size.width;
+    }
+    if at.y + size.height > bounds.height {
+        at.y = bounds.height - size.height;
+    }
+    point(at.x.max(0.), at.y.max(0.))
+}
+
+/// A popup menu over the whole window (`JPopupMenu.show`): a click anywhere outside it closes it
+/// (`MenuSelectionManager.clearSelectedPath`).
+pub fn overlay(menu: &gpui::Entity<PopupMenu>, window: &Window) -> impl IntoElement {
+    let dismiss = |menu: gpui::Entity<PopupMenu>| move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+        menu.update(cx, |_, cx| cx.emit(PopupMenuEvent::Dismissed));
+    };
+    let catcher = div()
+        .size_full()
+        .on_mouse_down(MouseButton::Left, dismiss(menu.clone()))
+        .on_mouse_down(MouseButton::Right, dismiss(menu.clone()))
+        .on_mouse_move({
+            let menu = menu.clone();
+            move |_, _, cx| menu.update(cx, |menu, cx| menu.mouse_out(cx))
+        });
+    let viewport = window.viewport_size();
+    deferred(
+        anchored().position(point(px(0.), px(0.))).position_mode(gpui::AnchoredPositionMode::Window).child(
+            div()
+                .w(viewport.width)
+                .h(viewport.height)
+                .occlude()
+                .relative()
+                .child(div().absolute().top_0().left_0().size_full().child(catcher))
+                .child(div().absolute().top_0().left_0().size_full().child(menu.clone())),
+        ),
+    )
+    .with_priority(10)
+}
+
+/// The item's preferred width (`BegMenuItemUI.getPreferredSize`): the text, the shortcut and 7
+/// gaps, the gutter, 4 gaps and the insets; `IdeaMenuUI` puts the arrow where the shortcut is.
+/// Odd widths only.
+fn item_width(item: &MenuItem, gutter: f32, text_width: &impl Fn(&str) -> f32) -> f32 {
+    let mut width = text_width(&item.text);
+    if item.submenu.is_some() {
+        width += ICON_SIZE;
+    } else if let Some(shortcut) = &item.shortcut {
+        width += text_width(shortcut) + 7. * GAP;
+    }
+    width += gutter + 2. * GAP + 2. * GAP + 2. * ITEM_INSET_X;
+    if width % 2. == 0. { width + 1. } else { width }
+}
+
+/// `LafIconLookup.getIcon("checkmark")`, selected and disabled variants.
+fn checkmark(dark: bool, enabled: bool, selected: bool) -> &'static str {
+    match (dark, enabled, selected) {
+        (true, false, _) => "darcula/checkmarkDisabled.svg",
+        (true, true, true) => "darcula/checkmarkSelected.svg",
+        (true, true, false) => "darcula/checkmark.svg",
+        (false, false, _) => "intellij/checkmarkDisabled.svg",
+        (false, true, true) => "intellij/checkmarkSelected.svg",
+        (false, true, false) => "intellij/checkmark.svg",
+    }
+}
+
+/// Separators only between items (`Utils.expandActionGroup` drops leading, trailing and doubled
+/// ones), down the submenus too.
+fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+    let mut out: Vec<MenuEntry> = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => {
+                if matches!(out.last(), Some(MenuEntry::Item(_))) {
+                    out.push(MenuEntry::Separator);
+                }
+            }
+            MenuEntry::Item(mut item) => {
+                item.submenu = item.submenu.map(tidy);
+                out.push(MenuEntry::Item(item));
+            }
+        }
+    }
+    if matches!(out.last(), Some(MenuEntry::Separator)) {
+        out.pop();
+    }
+    out
+}
+
+/// A shortcut as macOS menus show it (`MacKeymapUtil`): the modifiers' symbols in the order
+/// Control, Option, Shift, Command, then the key; a second stroke after a comma.
+pub fn mac_shortcut_text(strokes: &[(bool, bool, bool, bool, &str)]) -> String {
+    strokes
+        .iter()
+        .map(|&(ctrl, alt, shift, meta, key)| {
+            let mut text = String::new();
+            if ctrl {
+                text.push('\u{2303}');
+            }
+            if alt {
+                text.push('\u{2325}');
+            }
+            if shift {
+                text.push('\u{21E7}');
+            }
+            if meta {
+                text.push('\u{2318}');
+            }
+            text.push_str(&mac_key_text(key));
+            text
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `MacKeymapUtil.getKeyText` for gpui's key names.
+fn mac_key_text(key: &str) -> String {
+    match key {
+        "backspace" => "\u{232B}".into(),
+        "escape" => "\u{238B}".into(),
+        "tab" => "\u{21E5}".into(),
+        "space" => "Space".into(),
+        "delete" => "\u{2326}".into(),
+        "home" => "\u{2196}".into(),
+        "end" => "\u{2198}".into(),
+        "pageup" => "\u{21DE}".into(),
+        "pagedown" => "\u{21DF}".into(),
+        "up" => "\u{2191}".into(),
+        "down" => "\u{2193}".into(),
+        "left" => "\u{2190}".into(),
+        "right" => "\u{2192}".into(),
+        "enter" => "\u{23CE}".into(),
+        "insert" => "Insert".into(),
+        key if key.len() > 1 && key.starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit()) => key.to_uppercase(),
+        key => key.to_uppercase(),
+    }
+}
+
+/// The popup window's corners, border and shadow (`OurPopupFactory.getPopup`), which the OS draws
+/// where windows can be rounded (`WindowRoundedCornersManager`): on macOS a radius of
+/// `PopupMenu.borderCornerRadius`, with a 1 pixel `Popup.borderColor` in dark themes; on Windows 11
+/// the "full" preset (8) with that border in every theme. Elsewhere (X11) the window is square and
+/// `DarculaPopupMenuBorder` paints `Menu.borderColor` (`PopupMenu.borderWidth`, 1).
+struct Chrome {
+    radius: f32,
+    border: Option<Hsla>,
+    shadow: bool,
+}
+
+impl Chrome {
+    fn new(dark: bool, colors: &Colors) -> Self {
+        if cfg!(target_os = "macos") {
+            Self { radius: CORNER_RADIUS, border: dark.then_some(colors.border), shadow: true }
+        } else if cfg!(target_os = "windows") {
+            Self { radius: CORNER_RADIUS, border: Some(colors.border), shadow: true }
+        } else {
+            Self { radius: 0., border: Some(colors.menu_border), shadow: false }
+        }
+    }
+}
+
+/// The menu's colors (`IdeaPopupMenuUI`, `BegMenuItemUI` and the theme's `MenuItem` keys).
+struct Colors {
+    background: Hsla,
+    border: Hsla,
+    menu_border: Hsla,
+    foreground: Hsla,
+    disabled: Hsla,
+    selection: Hsla,
+    selection_foreground: Hsla,
+    accelerator: Hsla,
+    accelerator_selection: Hsla,
+    separator: Hsla,
+}
+
+impl Colors {
+    fn new(theme: &crate::Theme) -> Self {
+        Self {
+            background: theme.color_chain(&["PopupMenu.background", "Menu.background"], 0x26282C),
+            border: theme.color_or("Popup.borderColor", 0x33353B),
+            menu_border: theme.color_or("Menu.borderColor", if theme.is_dark() { 0x515151 } else { 0xCDCDCD }),
+            foreground: theme.color_or("MenuItem.foreground", 0xD1D3D9),
+            disabled: theme.color_or("MenuItem.disabledForeground", 0x4C4F56),
+            selection: theme.color_or("Menu.selectionBackground", 0x2A4371),
+            selection_foreground: theme.color_or("MenuItem.selectionForeground", 0xD1D3D9),
+            accelerator: theme.color_or("MenuItem.acceleratorForeground", 0x73767C),
+            accelerator_selection: theme.color_or("MenuItem.acceleratorSelectionForeground", 0x73767C),
+            separator: theme.color_or("Menu.separatorColor", 0x33353B),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widths_follow_beg_menu_item_ui() {
+        // IntelliJ's gutter popup: "Add Mnemonic Bookmark…" (170) with "⌥F3" (29) is 287 wide.
+        let widths = |text: &str| match text {
+            "Add Mnemonic Bookmark…" => 170.,
+            "⌥F3" => 29.,
+            "Highlight Only Current Declaration" => 214.,
+            _ => 0.,
+        };
+        let mut item = MenuItem::new("ToggleBookmarkWithMnemonic", "Add Mnemonic Bookmark…");
+        item.shortcut = Some("⌥F3".into());
+        assert_eq!(item_width(&item, GUTTER, &widths), 287.);
+        assert_eq!(item_width(&MenuItem::new("x", "Highlight Only Current Declaration"), GUTTER, &widths), 275.);
+    }
+
+    #[test]
+    fn placed_as_intellij_places_them() {
+        let screen = gpui::size(1728., 1117.);
+        // Shown at a click at (640, 387): IntelliJ's popup shows at (640, 380).
+        assert_eq!(popup_origin(point(640., 387.), gpui::size(289., 247.), screen), point(640., 380.));
+        // Near the bottom it moves up into the screen, then up by 7.
+        assert_eq!(popup_origin(point(640., 1000.), gpui::size(289., 247.), screen), point(640., 1117. - 247. - 7.));
+        // The Appearance submenu of that popup (item 1,189 287x26): IntelliJ's at (928, 563) on macOS.
+        let item = gpui::Bounds { origin: point(641., 380. + 189.), size: gpui::size(287., 26.) };
+        if cfg!(target_os = "macos") {
+            assert_eq!(submenu_origin(item, gpui::size(261., 142.), screen), point(928., 563.));
+        }
+        // Without room at the right it opens to the left.
+        let item = gpui::Bounds { origin: point(1400., 300.), size: gpui::size(287., 26.) };
+        assert_eq!(submenu_origin(item, gpui::size(261., 142.), screen).x, 1400. - SUBMENU_OFFSET.0 - 261.);
+    }
+
+    #[test]
+    fn shortcuts_read_as_on_macos() {
+        assert_eq!(mac_shortcut_text(&[(false, true, false, false, "f3")]), "\u{2325}F3");
+        assert_eq!(mac_shortcut_text(&[(false, false, true, true, "o")]), "\u{21E7}\u{2318}O");
+        assert_eq!(mac_shortcut_text(&[(false, false, false, false, "f3")]), "F3");
+    }
+
+    #[test]
+    fn separators_only_between_items() {
+        let entries = vec![
+            MenuEntry::Separator,
+            MenuEntry::Item(MenuItem::new("a", "A")),
+            MenuEntry::Separator,
+            MenuEntry::Separator,
+            MenuEntry::Item(MenuItem::new("b", "B")),
+            MenuEntry::Separator,
+        ];
+        let tidy = tidy(entries);
+        assert_eq!(tidy.len(), 3);
+        assert!(matches!(tidy[1], MenuEntry::Separator));
+    }
+}

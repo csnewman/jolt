@@ -127,6 +127,15 @@ impl State {
                         window.dispatch_event(PlatformInput::MouseUp(event), cx);
                     }
                 }
+                // A right click (no drag state: Swing opens popups on press).
+                "rclick" => {
+                    let position = at()?;
+                    let modifiers = Modifiers::default();
+                    let down = MouseDownEvent { button: MouseButton::Right, position, modifiers, click_count: 1, first_mouse: false };
+                    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                    let up = MouseUpEvent { button: MouseButton::Right, position, modifiers, click_count: 1 };
+                    window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                }
                 "scroll" => {
                     let position = at()?;
                     let (dx, dy) = (number(2).unwrap_or(0.), number(3).unwrap_or(0.));
@@ -146,7 +155,7 @@ impl State {
                     window.dispatch_keystroke(keystroke, cx);
                 }
                 "type" => {
-                    let text = line.splitn(2, ' ').nth(1).unwrap_or_default().to_owned();
+                    let text = line.split_once(' ').map_or("", |(_, text)| text).to_owned();
                     for ch in text.chars() {
                         let key = ch.to_string();
                         let keystroke = Keystroke { modifiers: Modifiers::default(), key: key.clone(), key_char: Some(key) };

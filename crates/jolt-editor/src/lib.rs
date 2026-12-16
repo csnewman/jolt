@@ -14,7 +14,7 @@ pub mod settings;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
-pub use editor::{ACTIONS, Editor, Position};
+pub use editor::{ACTIONS, Editor, EditorEvent, Position};
 pub use search::SearchOptions;
 pub use search_bar::FindSettings;
 pub use settings::EditorSettings;

@@ -6,6 +6,7 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/TabLabel.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (layoutComp, entry point position)
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayout.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (invokePopup)
 
 //! The editor area: editor tabs over the open file's editor.
 
@@ -17,7 +18,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, canvas, div, point, prelude::FluentBuilder as _, px,
     size,
 };
-use jolt_editor::{Editor, Opened};
+use jolt_editor::{Editor, EditorEvent, Opened};
+use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem, PopupMenu, PopupMenuEvent};
 use jolt_ui::current_theme::{editor, editor_tabs};
 use jolt_ui::icons::general;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
@@ -41,6 +43,14 @@ pub struct EditorArea {
     tabs: Vec<EditorTab>,
     active: Option<usize>,
     focus_handle: FocusHandle,
+    /// The open popup menu, where it shows and the editor it was opened on.
+    popup: Option<OpenPopup>,
+}
+
+struct OpenPopup {
+    menu: Entity<PopupMenu>,
+    editor: Entity<Editor>,
+    _subscription: gpui::Subscription,
 }
 
 impl Focusable for EditorArea {
@@ -51,7 +61,7 @@ impl Focusable for EditorArea {
 
 impl EditorArea {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self { root, tabs: Vec::new(), active: None, focus_handle: cx.focus_handle() }
+        Self { root, tabs: Vec::new(), active: None, focus_handle: cx.focus_handle(), popup: None }
     }
 
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -64,6 +74,10 @@ impl EditorArea {
                         let editor = cx.new(|cx| Editor::new(document, window, cx));
                         // The status bar shows the caret position.
                         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+                        cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
+                            EditorEvent::GutterPopup { position, .. } => this.show_gutter_popup(editor.clone(), *position, window, cx),
+                        })
+                        .detach();
                         TabContent::Editor(editor)
                     }
                     Opened::TooLarge { size } => TabContent::Notice(
@@ -137,6 +151,56 @@ impl EditorArea {
             }
         })
         .detach();
+    }
+
+    /// The gutter's popup menu (`IdeActions.GROUP_EDITOR_GUTTER`), its actions presented for
+    /// the file (`AnAction.update`): what Jolt does not do yet is disabled, and what does not
+    /// apply is hidden.
+    fn show_gutter_popup(&mut self, editor: Entity<Editor>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|tab| matches!(&tab.content, TabContent::Editor(e) if *e == editor)) else { return };
+        // `AnnotateToggleAction`: for a file under Git, "Annotate with Git Blame"
+        // (`GitAnnotationProvider.getCustomActionName`), checked while the annotation shows.
+        let in_git = jolt_git::Repository::discover(&tab.path).is_some();
+        let annotated = editor.read(cx).has_annotation();
+        let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
+        let entries = present(ActionGroups::entries("EditorGutterPopupMenu", cx), &|item| {
+            match item.id.as_ref() {
+                "Annotate" if in_git => {
+                    item.text = "Annotate with Git Blame".into();
+                    item.enabled = true;
+                    item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                }
+                // Bookmarks: the line has none, so the actions that add one (`BookmarkBundle`).
+                "ToggleBookmark" => item.text = "Add Bookmark".into(),
+                "ToggleBookmarkWithMnemonic" => item.text = "Add Mnemonic Bookmark\u{2026}".into(),
+                "EditorToggleUseSoftWraps" => item.icon = MenuIcon::Unchecked,
+                "EditorGutterPopupMenu.Appearance" => item.enabled = true,
+                "EditorGutterToggleGlobalLineNumbers" => {
+                    item.enabled = true;
+                    item.icon = if line_numbers { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                }
+                // IntelliJ's defaults, until Jolt draws breakpoints, indent guides and sticky lines.
+                "XDebugger.Show.Breakpoints.Over.Line.Numbers" | "EditorGutterToggleGlobalIndentLines" | "EditorGutterToggleGlobalStickyLines" => {
+                    item.icon = MenuIcon::Checked
+                }
+                "ConfigureSoftWraps" | "EditorBreadcrumbsSettings" | "ShowGutterIconsSettings" => {}
+                _ => return false,
+            }
+            true
+        });
+        let menu = cx.new(|cx| PopupMenu::new(entries, position, cx));
+        let subscription = cx.subscribe_in(&menu, window, |this, _, event, window, cx| {
+            let Some(popup) = this.popup.take() else { return };
+            // Back to the editor, which runs the chosen action or leaves it to the IDE.
+            window.focus(&popup.editor.focus_handle(cx), cx);
+            if let PopupMenuEvent::Chosen(id) = event {
+                window.dispatch_action(Box::new(jolt_ui::PerformAction { id: id.clone() }), cx);
+            }
+            cx.notify();
+        });
+        window.focus(&menu.focus_handle(cx), cx);
+        self.popup = Some(OpenPopup { menu, editor, _subscription: subscription });
+        cx.notify();
     }
 
     /// The open file's path relative to the project root, for the status bar breadcrumbs.
@@ -338,7 +402,23 @@ impl Render for EditorArea {
             .flex_col()
             .when(!self.tabs.is_empty(), |d| d.child(self.render_tab_row(window, cx)))
             .child(div().flex_1().min_h_0().child(content))
+            .children(self.popup.as_ref().map(|popup| jolt_ui::popup_menu::overlay(&popup.menu, window)))
     }
+}
+
+/// Presents a menu's items (`Presentation`): `update` sets an item's text, state and icon, and
+/// returns whether it shows.
+fn present(entries: Vec<MenuEntry>, update: &impl Fn(&mut MenuItem) -> bool) -> Vec<MenuEntry> {
+    entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Separator => Some(MenuEntry::Separator),
+            MenuEntry::Item(mut item) => {
+                item.submenu = item.submenu.map(|children| present(children, update));
+                update(&mut item).then_some(MenuEntry::Item(item))
+            }
+        })
+        .collect()
 }
 
 /// The lines of the empty editor area (`DefaultEditorEmptyTextProvider`): Search Everywhere, Project

@@ -73,8 +73,42 @@ pub fn init(cx: &mut App) {
     }
     cx.bind_keys(bindings);
 
+    // Popup menus build their entries from the same registry and keymap.
+    let groups = std::rc::Rc::new(ActionSystem::load_bundled(MAC_KEYMAP));
+    cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group| popup_entries(&groups, &groups.registry.menu(group)))));
+
     cx.set_global(Actions(system));
     set_menus(cx);
+}
+
+/// A group's entries for a popup menu: each action's text and first shortcut as macOS shows it,
+/// disabled until the menu's owner presents it.
+fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+    use jolt_ui::popup_menu::{MenuEntry as Entry, MenuIcon, MenuItem};
+    entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Separator => Entry::Separator,
+            MenuEntry::Action { id, text } => {
+                let shortcut = system.keymap.shortcuts(id).first().map(|shortcut| {
+                    let strokes: Vec<_> = std::iter::once(&shortcut.first)
+                        .chain(shortcut.second.as_ref())
+                        .map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str()))
+                        .collect();
+                    jolt_ui::popup_menu::mac_shortcut_text(&strokes).into()
+                });
+                Entry::Item(MenuItem { id: id.clone().into(), text: text.clone().into(), shortcut, enabled: false, icon: MenuIcon::None, submenu: None })
+            }
+            MenuEntry::Submenu { id, text, children } => Entry::Item(MenuItem {
+                id: id.clone().into(),
+                text: text.clone().into(),
+                shortcut: None,
+                enabled: false,
+                icon: MenuIcon::None,
+                submenu: Some(popup_entries(system, children)),
+            }),
+        })
+        .collect()
 }
 
 fn perform(id: &str, cx: &mut App) {
@@ -85,6 +119,14 @@ fn perform(id: &str, cx: &mut App) {
             let project = jolt_workbench::OpenProjects::find(cx.active_window().map(|window| window.window_id()), cx)
                 .map(|project| (project.name, project.root));
             jolt_settings::open(project, cx);
+        }
+        // `ToggleLineNumbersAction` from the gutter's Appearance menu: the option of every editor.
+        "EditorGutterToggleGlobalLineNumbers" => {
+            let mut settings = jolt_editor::EditorSettings::get(cx);
+            settings.line_numbers = !settings.line_numbers;
+            cx.set_global(settings);
+            jolt_settings::save(cx);
+            cx.refresh_windows();
         }
         _ => log::info!("action {id} is not ported yet"),
     }

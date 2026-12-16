@@ -108,6 +108,15 @@ pub struct Position {
     pub column: usize,
 }
 
+/// What an editor tells its owner.
+pub enum EditorEvent {
+    /// A right click in the gutter at a window position, on a line: its popup menu
+    /// (`EditorGutterComponentImpl.invokePopup` with `IdeActions.GROUP_EDITOR_GUTTER`).
+    GutterPopup { position: Point<Pixels>, line: usize },
+}
+
+impl gpui::EventEmitter<EditorEvent> for Editor {}
+
 pub struct Editor {
     document: Arc<Document>,
     focus_handle: FocusHandle,
@@ -738,6 +747,19 @@ impl Editor {
         Position { line, column: column_for_x(&self.document, line, x, &metrics, window, cx) }
     }
 
+    /// A right click: in the gutter, its popup menu.
+    fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (bounds, _) = self.painted.get();
+        let gutter = self.gutter(cx);
+        if self.embedded.is_some() || event.position.x - bounds.origin.x >= px(gutter.width) {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        let line = self.position_at(event.position, window, cx).line;
+        cx.emit(EditorEvent::GutterPopup { position: event.position, line });
+        cx.stop_propagation();
+    }
+
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let position = self.position_at(event.position, window, cx);
@@ -1235,6 +1257,7 @@ impl Render for Editor {
             .key_context("Editor")
             .on_action(cx.listener(Self::perform))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_drag))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
             .on_mouse_move(move |_, _, cx| {
