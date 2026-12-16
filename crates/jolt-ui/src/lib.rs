@@ -19,6 +19,7 @@ pub mod list_popup;
 pub mod popup_menu;
 pub mod current_theme;
 pub mod dialog;
+pub mod field_extensions;
 pub mod fonts;
 mod icon;
 pub mod scrollbar;

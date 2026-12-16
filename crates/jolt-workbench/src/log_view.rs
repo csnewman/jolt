@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, ScrollHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px,
 };
 use jolt_git::{Commit, Ref, RefKind, Repository};
@@ -46,8 +46,6 @@ use crate::stage_tree::{self, NodeId};
 const ROW_HEIGHT: f32 = 26.;
 const ELEMENT_WIDTH: f32 = 16. * ROW_HEIGHT / 22.;
 const GRAPH_TEXT_GAP: f32 = 2. * ROW_HEIGHT / 22.;
-/// The graph's left offset in the subject column, as measured on the reference build.
-const GRAPH_X: f32 = 8.;
 /// The text inset of a cell: `SimpleColoredComponent`'s 1 pixel border and 2 pixel ipad.
 const CELL_INSET: f32 = 3.;
 /// `VcsLogUiUtil.getHorizontalTextPadding`: those on both sides.
@@ -71,13 +69,8 @@ const STRIP_WIDTH: f32 = jolt_ui::action_toolbar::VERTICAL_WIDTH;
 const BRANCHES_PROPORTION: f32 = 0.3;
 const CHANGES_PROPORTION: f32 = 0.7;
 const DETAILS_PROPORTION: f32 = 0.7;
-/// The filter bar above the table.
-const FILTER_HEIGHT: f32 = 37.;
 /// The log toolbar's row, under which the table's 1 pixel border runs.
-const TOOLBAR_ROW_HEIGHT: f32 = 36.;
-/// `SearchFieldWithExtension`'s insets and the search field's preferred width.
-const SEARCH_FIELD_INSET: f32 = 3.;
-const SEARCH_FIELD_WIDTH: f32 = 165.;
+const TOOLBAR_ROW_HEIGHT: f32 = search_field::HEIGHT;
 /// `Vcs.Log.TextFilterSettings`: regex and case matching, as buttons in the field.
 const TEXT_FILTER_OPTIONS: [(&str, &str); 2] = [("log-regex", "expui/inline/regex.svg"), ("log-match-case", "expui/inline/matchCase.svg")];
 /// A filter component's insets, and the gap before its arrow (`FilterComponent`).
@@ -128,6 +121,7 @@ pub struct GitLogView {
     selected: Option<usize>,
     /// The commits table's focus, which colors its selection as focused.
     table_focus: FocusHandle,
+    table_scroll: ScrollHandle,
     /// The selected commit's changes, once read, grouped as the changes tree shows them.
     selected_changes: Option<Vec<stage_tree::Node>>,
     error: Option<SharedString>,
@@ -205,6 +199,7 @@ impl GitLogView {
             on_current_branch: HashSet::new(),
             selected: None,
             table_focus: cx.focus_handle(),
+            table_scroll: ScrollHandle::new(),
             error: None,
         };
         view.refresh(cx);
@@ -467,14 +462,14 @@ impl GitLogView {
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
 
-        // `SearchFieldWithExtension`: 3 around a bordered box holding the search field (its
-        // preferred width 165, shrinking first) and the text filter's options at its right end.
+        // `SearchFieldWithExtension`: the search field (shrinking first) and the text filter's
+        // options at its right end.
         let options = TEXT_FILTER_OPTIONS.len() as f32 * jolt_ui::action_toolbar::BUTTON_WIDTH;
-        let text_filter_width = 2. * SEARCH_FIELD_INSET + 2. + SEARCH_FIELD_WIDTH + options;
+        let text_filter_width = search_field::preferred_width(options, window, cx);
         let text_filter = div()
             .flex_shrink(1. / text_filter_width)
             .flex_basis(px(text_filter_width))
-            .min_w(px(2. * SEARCH_FIELD_INSET + 2. + options))
+            .min_w(px(2. * search_field::BORDER_INSET + 2. * search_field::CONTENT_INSET + options))
             .h(px(TOOLBAR_ROW_HEIGHT))
             .child(
                 SearchFieldWithExtension::new("Text or hash").history(true).extension(div().flex().children(
@@ -485,7 +480,10 @@ impl GitLogView {
             );
 
         // The filters (`VcsLogPopupComponent`s): their name, 3 pixels, the arrow, 4 around.
-        let mut toolbar = ActionToolbar::new("log-filters").height(TOOLBAR_ROW_HEIGHT - 1.);
+        // The toolbar is as tall as its tallest item, a filter, and its insets.
+        let filter_height = filter_component_height(cx);
+        let main_height = filter_height.max(jolt_ui::action_toolbar::BUTTON_HEIGHT) + 2. * jolt_ui::action_toolbar::INSET_Y;
+        let mut toolbar = ActionToolbar::new("log-filters").height(main_height);
         for name in ["Branch", "User", "Date", "Paths"] {
             let text = f32::from(jolt_ui::text_metrics::java_string_width(name, &font, font_size, window));
             let width = FILTER_INSET + text + FILTER_ARROW_GAP + 16. + FILTER_INSET;
@@ -511,18 +509,22 @@ impl GitLogView {
 
         div()
             .flex_none()
-            .h(px(FILTER_HEIGHT))
-            .pb(px(1.))
+            .h(px(TOOLBAR_ROW_HEIGHT))
             .flex()
             .overflow_hidden()
-            // `MigLayout`'s "center" puts the 36 pixel text filter at the top and the toolbars a
-            // pixel down (35 and 34 pixels, the half pixel rounded down the row).
+            // `MigLayout`'s "center": each part centered in the row's height, a half pixel rounded
+            // down the row.
             .child(text_filter)
             .child(
-                div().mt(px(1.)).flex_shrink(1. / main_width).flex_basis(px(main_width)).min_w(px(MIN_TOOLBAR_WIDTH)).child(toolbar),
+                div()
+                    .mt(px(mig_center(TOOLBAR_ROW_HEIGHT, main_height)))
+                    .flex_shrink(1. / main_width)
+                    .flex_basis(px(main_width))
+                    .min_w(px(MIN_TOOLBAR_WIDTH))
+                    .child(toolbar),
             )
             .child(div().flex_1())
-            .child(div().mt(px(1.)).flex_none().child(corner))
+            .child(div().mt(px(mig_center(TOOLBAR_ROW_HEIGHT, jolt_ui::action_toolbar::HEIGHT))).flex_none().child(corner))
             .into_any_element()
     }
 
@@ -569,7 +571,7 @@ impl GitLogView {
         let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
         let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
         // `GraphCommitCellUtil.getGraphWidth`: the lanes' and the gap's widths, each truncated.
-        let text_x = GRAPH_X + (self.lanes as f32 * ELEMENT_WIDTH).floor() + GRAPH_TEXT_GAP.floor();
+        let text_x = ADDITIONAL_GAP + (self.lanes as f32 * ELEMENT_WIDTH).floor() + GRAPH_TEXT_GAP.floor();
         let now = Local::now();
         let (author_width, date_width) = self.column_widths(&now, window, cx);
         let rows: Vec<AnyElement> = self
@@ -620,7 +622,7 @@ impl GitLogView {
                                     paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
                                 })
                                     .absolute()
-                                    .left(px(GRAPH_X))
+                                    .left(px(ADDITIONAL_GAP))
                                     .top_0()
                                     .w(px(ELEMENT_WIDTH * 8.))
                                     .h_full()
@@ -676,11 +678,18 @@ impl GitLogView {
                     .into_any_element()
             })
             .collect();
+        // `VcsLogUiUtil.installScrollingAndProgress`: a `ScrollableContentBorder` along the top,
+        // its line showing only while the table is scrolled.
+        let scrolled = self.table_scroll.offset().y < px(0.);
         div()
             .id("log-table")
             .track_focus(&self.table_focus)
+            .track_scroll(&self.table_scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .flex_1()
             .min_h_0()
+            .border_t_1()
+            .border_color(if scrolled { theme.color_or("Borders.color", 0x323232) } else { gpui::transparent_black() })
             .overflow_y_scroll()
             .children(rows)
             .into_any_element()
@@ -1035,6 +1044,18 @@ fn toolbar_items_width(names: &[&str], font: &gpui::Font, size: Pixels, window: 
         .sum()
 }
 
+/// The offset `MigLayout`'s "center" gives a part `height` tall in a row `row` tall: the room
+/// halved, a half pixel rounded down.
+fn mig_center(row: f32, height: f32) -> f32 {
+    ((row - height) / 2. + 0.5).floor()
+}
+
+/// A filter's height (`FilterComponent`): the label's, the font's height, and the insets.
+fn filter_component_height(cx: &App) -> f32 {
+    let theme = cx.theme();
+    FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32 + 2. * FILTER_INSET
+}
+
 /// A filter of the log (`VcsLogPopupComponent`): its name, then the arrow that opens its popup.
 /// With no value set the name is in the info color, in the label color under the mouse
 /// (`FilterComponent.setForeground`).
@@ -1046,7 +1067,7 @@ fn filter_component(name: &'static str, cx: &App) -> AnyElement {
         .id(SharedString::from(format!("log-filter-{name}")))
         .text_color(theme.color_or("Label.infoForeground", 0x868A91))
         .hover(move |style| style.text_color(hovered))
-        .h(px(25.))
+        .h(px(filter_component_height(cx)))
         .p(px(FILTER_INSET))
         .flex()
         .items_center()

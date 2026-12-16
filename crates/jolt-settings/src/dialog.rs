@@ -15,11 +15,13 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, WeakEntity, InteractiveElement, IntoElement, KeyBinding,
     MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    ScrollHandle, Subscription, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
+    ScrollHandle, Subscription, Window, actions, canvas, div, point, px,
 };
 use jolt_ui::button::{Button, HelpButton};
+use jolt_ui::field_extensions::Extension;
+use jolt_ui::form::BorderedField;
 use jolt_ui::scrollbar::{self, Scrollbar};
-use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
+use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, icon};
@@ -48,8 +50,12 @@ const ICON_GAP: f32 = 4.;
 const MAX_ROW_WIDTH: f32 = 300.;
 /// The splitter's default proportion (`settings.editor.splitter.proportion`).
 const PROPORTION: f32 = 0.2;
-/// The search strip above the tree: `empty(7, 5, 6, 5)` around a 34 pixel search field.
-const SEARCH_STRIP: f32 = 47.;
+/// The search panel's border above the tree (`SettingsEditor`: `empty(7, 5, 6, 5)`), around the
+/// search field.
+const SEARCH_PANEL_TOP: f32 = 7.;
+const SEARCH_PANEL_SIDE: f32 = 5.;
+const SEARCH_PANEL_BOTTOM: f32 = 6.;
+const SEARCH_STRIP: f32 = SEARCH_PANEL_TOP + jolt_ui::form::FIELD_HEIGHT + SEARCH_PANEL_BOTTOM;
 /// The banner (`empty(5, 6, 6, 10)` around 23 pixel breadcrumbs) and its toolbar of three 26x24
 /// buttons inside (5, 7) insets.
 const BANNER_HEIGHT: f32 = 34.;
@@ -668,27 +674,14 @@ impl SettingsDialog {
 
     fn render_left(&self, rows: Vec<Row>, left_width: f32, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let ring = theme.color_or("Component.borderColor", 0x40434A);
         let no_hits = rows.is_empty();
         let has_filter = !self.search.read(cx).text().is_empty();
+        let search = self.search.clone();
         let field_background = if no_hits {
             theme.color_or("SearchField.errorBackground", 0x56272B)
         } else {
             theme.color_or("TextField.background", 0x191A1C)
         };
-        self.search.update(cx, |field, cx| {
-            let theme = cx.theme();
-            field.set_style(TextFieldStyle {
-                font: jolt_ui::fonts::ui_font(&theme.ui_font_family),
-                font_size: theme.ui_font_size,
-                color: theme.color_or("TextField.foreground", 0xD1D3D9),
-                placeholder_color: theme.color_or("TextField.inactiveForeground", 0x73767C),
-                selection: theme.color_or("TextField.selectionBackground", 0x2A4371),
-                caret: theme.color_or("TextField.caretForeground", 0xBBBBBB),
-                top_aligned: false,
-                placeholder_only_focused: true,
-            })
-        });
 
         let bar_shown = {
             let range = self.tree_view.read(cx).scroll_range(cx).get();
@@ -701,42 +694,16 @@ impl SettingsDialog {
             .flex()
             .flex_col()
             .child(
-                // The search field (`SearchTextField` with history): its ring inside 3 pixels.
-                div().h(px(SEARCH_STRIP)).flex_none().pt(px(7.)).px(px(5.)).child(
-                    div()
-                        .relative()
-                        .h(px(34.))
-                        .child(div().absolute().inset(px(3.)).rounded(px(4.)).border_1().border_color(ring).bg(field_background))
-                        .child(div().absolute().left(px(9.)).top(px(9.)).child(icon("expui/inline/searchHistory.svg")))
-                        // With text, the clear icon at the right (`TextFieldWithPopupHandlerUI`), 2
-                        // pixels after the text, a pixel further out than the search icon is at
-                        // the left (measured against the reference build).
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(33.))
-                                .right(px(if has_filter { 8. + 16. + 2. } else { 9. }))
-                                .top(px(3.))
-                                .bottom(px(3.))
-                                .child(self.search.clone()),
-                        )
-                        .when(has_filter, |field| {
-                            field.child(
-                                div()
-                                    .id("clear-filter")
-                                    .group("clear-filter")
-                                    .absolute()
-                                    .right(px(8.))
-                                    .top(px(9.))
-                                    .size(px(16.))
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.search.update(cx, |field, cx| field.set_text("", cx));
-                                    }))
-                                    .child(div().absolute().group_hover("clear-filter", |icon| icon.invisible()).child(icon("expui/general/closeSmall.svg")))
-                                    .child(div().absolute().invisible().group_hover("clear-filter", |icon| icon.visible()).child(icon("expui/general/closeSmallHovered.svg"))),
-                            )
-                        }),
+                // The search field (`SettingsSearch`: a `SearchTextField` with history, its border
+                // a `DarculaTextBorder`): the magnifier before the text and, with text, the clear
+                // button after it.
+                div().h(px(SEARCH_STRIP)).flex_none().pt(px(SEARCH_PANEL_TOP)).px(px(SEARCH_PANEL_SIDE)).child(
+                    BorderedField::new(self.search.clone(), left_width - 2. * SEARCH_PANEL_SIDE)
+                        .background(field_background)
+                        .with_extension(Extension::search(true))
+                        .with_extension(Extension::clear(has_filter, move |_, cx| {
+                            search.update(cx, |field, cx| field.set_text("", cx));
+                        })),
                 ),
             )
             .child(

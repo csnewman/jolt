@@ -12,39 +12,42 @@
 
 use gpui::{AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div, prelude::*, px};
 
+use crate::field_extensions::{self, Extension};
 use crate::text_metrics::FontMetrics;
-use crate::{ActiveTheme as _, icon};
+use crate::ActiveTheme as _;
 
 /// The component's border insets (`DarculaTextBorder.getBorderInsets`): the box is drawn this far in.
 pub const BORDER_INSET: f32 = 3.;
 /// `SearchTextField`'s height in the New UI.
 pub const FIELD_HEIGHT: f32 = 28.;
-/// The whole component's height: the box (the field and its 1 pixel content insets) and the
-/// border insets around it.
-pub const HEIGHT: f32 = FIELD_HEIGHT + 2. + 2. * BORDER_INSET;
+/// The content panel's insets, 1 around (`verticalContentInset` and the sides), where the box's
+/// border runs.
+pub const CONTENT_INSET: f32 = 1.;
+/// The whole component's height: the box (the field and its content insets) and the border insets
+/// around it.
+pub const HEIGHT: f32 = FIELD_HEIGHT + 2. * CONTENT_INSET + 2. * BORDER_INSET;
+/// `SearchTextField`'s columns (`setColumns(15)`).
+const COLUMNS: f32 = 15.;
 
-/// The text field's margin (`DarculaTextFieldUI.getDefaultMargins` for a field whose border is
-/// not a `DarculaTextBorderNew`; `SearchFieldWithExtension` empties it).
-const MARGIN_LEFT: f32 = 6.;
-const MARGIN_TOP: f32 = 2.;
-/// The search icon and its holder: `IconHolder.setIcon` adds the New UI's inset of 1 around the
-/// icon (the extension is not focusable, so no focus border).
-const ICON_SIZE: f32 = 16.;
-const ICON_HOLDER: f32 = ICON_SIZE + 2.;
-/// `getSearchIconGap`, and `JTextField.Search.Gap`, which `SearchTextField` sets
-/// (`getAfterIconOffset`).
-const SEARCH_ICON_GAP: f32 = 2.;
-const AFTER_ICON_OFFSET: f32 = 4.;
+/// The search field's preferred width: `JTextField.getPreferredSize` makes a field with columns as
+/// wide as that many 'm's (`getColumnWidth`), its empty border adding nothing.
+pub fn field_preferred_width(window: &Window, cx: &App) -> f32 {
+    let theme = cx.theme();
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    COLUMNS * f32::from(crate::text_metrics::java_string_width("m", &font, theme.ui_font_size, window))
+}
 
-/// `updateIconsLayout`: the holder at the margin's left, centered in the height inside the margin,
-/// the icon centered in the holder (`paintHolder`, halves as integers).
-const ICON_X: f32 = MARGIN_LEFT + ((ICON_HOLDER - ICON_SIZE) as i32 / 2) as f32;
-const ICON_Y: f32 =
-    MARGIN_TOP + ((FIELD_HEIGHT - 2. * MARGIN_TOP - ICON_HOLDER) as i32 / 2) as f32 + ((ICON_HOLDER - ICON_SIZE) as i32 / 2) as f32;
-/// The editable area starts after the holder, the icon gap and the offset; the empty text
-/// (`TextComponentEmptyText`, a `StatusText`) a pixel further, as `TextField::set_empty_text` lays
-/// it out.
-const TEXT_X: f32 = MARGIN_LEFT + ICON_HOLDER + SEARCH_ICON_GAP + AFTER_ICON_OFFSET + 1.;
+/// The component's preferred width with an extension `extension` wide (`BorderLayout`: the
+/// field, the extension, the insets).
+pub fn preferred_width(extension: f32, window: &Window, cx: &App) -> f32 {
+    2. * BORDER_INSET + 2. * CONTENT_INSET + field_preferred_width(window, cx) + extension
+}
+
+/// The text field's default margins (`DarculaTextFieldUI.getDefaultMargins` for a field whose
+/// border is not a `DarculaTextBorderNew`: `SearchFieldWithExtension` empties it).
+fn margins() -> gpui::Edges<gpui::Pixels> {
+    gpui::Edges { top: px(2.), left: px(6.), bottom: px(2.), right: px(6.) }
+}
 
 #[derive(IntoElement)]
 pub struct SearchFieldWithExtension {
@@ -80,7 +83,10 @@ impl RenderOnce for SearchFieldWithExtension {
         let background = theme.color_opt("TextField.background");
         let radius = px(theme.int("Component.arc", 8) as f32 / 2.);
         let info = crate::current_theme::window::info_foreground(theme);
-        let search_icon = if self.history { "expui/inline/searchHistory.svg" } else { "expui/general/search.svg" };
+        // The field has no insets of its own; the box's border runs in its content insets.
+        let search = Extension::search(self.history);
+        let layout = field_extensions::layout(0., FIELD_HEIGHT, 0., margins(), std::slice::from_ref(&search));
+        let holder = layout.holders[0];
         div().size_full().p(px(BORDER_INSET)).child(
             div()
                 .size_full()
@@ -96,13 +102,15 @@ impl RenderOnce for SearchFieldWithExtension {
                         .min_w_0()
                         .h_full()
                         .overflow_hidden()
-                        .child(div().absolute().left(px(ICON_X)).top(px(ICON_Y)).child(icon(search_icon)))
+                        .children(field_extensions::render_holder("search-icon", &search, holder))
                         .child(
                             div()
                                 .absolute()
-                                .left(px(TEXT_X))
-                                // `TextField::set_empty_text`: inside the margin, less the colored
-                                // component's ipad, a pixel lower.
+                                // The empty text (`TextComponentEmptyText`, a `StatusText`) as
+                                // `TextField::set_empty_text` lays it out: a pixel into the text
+                                // area, and inside the margin less the colored component's ipad, a
+                                // pixel lower.
+                                .left(px(layout.text_left + 1.))
                                 .top(metrics.top_for_baseline(1 + metrics.colored_component_baseline(FIELD_HEIGHT as i32 - 2)))
                                 .line_height(metrics.line_height())
                                 .whitespace_nowrap()

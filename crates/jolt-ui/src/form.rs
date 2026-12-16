@@ -18,15 +18,18 @@ use gpui::{
 
 use gpui::prelude::FluentBuilder as _;
 
+use crate::field_extensions::{self, Extension};
 use crate::text_field::{TextField, TextFieldStyle};
 use crate::{ActiveTheme, FontMetrics};
 
 /// A text field's height: 3 pixels of focus room around a 28 pixel body.
 pub const FIELD_HEIGHT: f32 = 34.;
 pub const FIELD_INSETS: f32 = 3.;
-/// `TextField` margins (2, 9, 2, 6) inside the insets: the text starts 12 pixels in.
-const FIELD_TEXT_X: f32 = 12.;
-const FIELD_TEXT_RIGHT: f32 = 9.;
+/// `DarculaTextFieldUI.getDefaultMargins` for a `DarculaTextBorderNew` field: (2, 9, 2, 6) inside
+/// the insets.
+fn field_margins() -> gpui::Edges<gpui::Pixels> {
+    gpui::Edges { top: px(2.), left: px(9.), bottom: px(2.), right: px(6.) }
+}
 
 /// `JBTextField(columns)`'s preferred width: the columns of "m" and the focus room (IntelliJ's
 /// four-column field is 50 pixels, its six-column one 72).
@@ -58,22 +61,19 @@ pub fn field_style(cx: &App) -> TextFieldStyle {
 pub struct BorderedField {
     field: Entity<TextField>,
     width: f32,
-    /// An icon at the field's right end (`ExtendableTextField`'s extension), such as a browse
-    /// button's folder.
-    extension: Option<SharedString>,
+    /// Its extensions (`ExtendableTextField`), such as a browse button's folder or a search
+    /// field's magnifier.
+    extensions: Vec<Extension>,
     font: Option<Font>,
     /// Where the text area starts and how far before the right edge it ends.
     text_insets: Option<(f32, f32)>,
+    /// A background other than the text field's, such as a search field's with no matches.
+    background: Option<gpui::Hsla>,
 }
-
-/// An extension's button (`TextFieldWithPopupHandlerUI.IconButton`): 20 pixels, its right edge
-/// 6 pixels inside the field's body.
-const EXTENSION_SIZE: f32 = 20.;
-const EXTENSION_RIGHT: f32 = 6.;
 
 impl BorderedField {
     pub fn new(field: Entity<TextField>, width: f32) -> Self {
-        Self { field, width, extension: None, font: None, text_insets: None }
+        Self { field, width, extensions: Vec::new(), font: None, text_insets: None, background: None }
     }
 
     pub fn text_insets(mut self, left: f32, right: f32) -> Self {
@@ -81,8 +81,20 @@ impl BorderedField {
         self
     }
 
+    /// A button extension (`Extension.create`) with `icon`, such as a browse button's folder.
     pub fn extension(mut self, icon: impl Into<SharedString>) -> Self {
-        self.extension = Some(icon.into());
+        self.extensions.push(Extension::button(icon));
+        self
+    }
+
+    /// An extension of any kind, laid out after those added before it.
+    pub fn with_extension(mut self, extension: Extension) -> Self {
+        self.extensions.push(extension);
+        self
+    }
+
+    pub fn background(mut self, background: gpui::Hsla) -> Self {
+        self.background = Some(background);
         self
     }
 
@@ -101,11 +113,8 @@ impl RenderOnce for BorderedField {
             style.font = font;
         }
         self.field.update(cx, |field, _| field.set_style(style));
-        let (text_x, text_right) = match (&self.extension, self.text_insets) {
-            (_, Some(insets)) => insets,
-            (Some(_), None) => (FIELD_TEXT_X, FIELD_INSETS + EXTENSION_RIGHT + EXTENSION_SIZE),
-            (None, None) => (FIELD_TEXT_X, FIELD_TEXT_RIGHT),
-        };
+        let layout = field_extensions::layout(self.width, FIELD_HEIGHT, FIELD_INSETS, field_margins(), &self.extensions);
+        let (text_x, text_right) = self.text_insets.unwrap_or((layout.text_left, layout.text_right));
         let theme = cx.theme();
         let width = self.width;
         let ring = if focused {
@@ -141,7 +150,7 @@ impl RenderOnce for BorderedField {
                     .w(px(width - 2. * FIELD_INSETS))
                     .h(px(28.))
                     .rounded(px(4.))
-                    .bg(theme.color_or("TextField.background", 0x191A1C)),
+                    .bg(self.background.unwrap_or_else(|| theme.color_or("TextField.background", 0x191A1C))),
             )
             .child(ring.rounded(px(4.)))
             .child(
@@ -153,17 +162,13 @@ impl RenderOnce for BorderedField {
                     .h(px(28.))
                     .child(field.clone()),
             )
-            .children(self.extension.map(|path| {
-                div()
-                    .absolute()
-                    .left(px(width - FIELD_INSETS - EXTENSION_RIGHT - EXTENSION_SIZE))
-                    .top(px((FIELD_HEIGHT - EXTENSION_SIZE) / 2.))
-                    .size(px(EXTENSION_SIZE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::icon(path))
-            }))
+            .children(
+                self.extensions
+                    .iter()
+                    .zip(&layout.holders)
+                    .enumerate()
+                    .filter_map(|(index, (extension, holder))| field_extensions::render_holder(("field-extension", index), extension, *holder)),
+            )
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| TextField::focus(&field, window, cx))
     }
 }
