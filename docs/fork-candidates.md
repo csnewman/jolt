@@ -1,0 +1,124 @@
+# Fork candidates
+
+Jolt replicates IntelliJ pixel for pixel for now, quirks included. Once enough is replicated, Jolt will
+part from IntelliJ and start changing and improving things. This list collects what to revisit then:
+behaviour Jolt reproduces only for compatibility, because IntelliJ has a bug, a workaround, an
+inconsistency or a weaker design there.
+
+Each entry says what IntelliJ does, where it comes from, where Jolt reproduces it, and what a fork
+could do instead. Add to it whenever a port reimplements something like that, so it does not have to
+be rediscovered.
+
+## Text rendering
+
+### Integer and fractional text metrics mixed
+
+- **IntelliJ:** most UI text is laid out and drawn with integer font metrics (`FRACTIONALMETRICS_OFF`):
+  each glyph advances by its advance rounded to whole pixels, so text is a little wider and unevenly
+  spaced. Painters that call `UISettings.setupAntialiasing(g)` switch to fractional metrics on macOS
+  (`getPreferredFractionalMetricsValue`) but stay integer on Windows and Linux. Among them are the
+  empty editor text (`EditorEmptyTextPainter`) and `ActionButtonWithText`. `SimpleColoredComponent`
+  calls it too, then resets the hint at once.
+- **Jolt:** `jolt_ui::integer_metrics` wraps gpui's platform text system and moves UI glyphs onto
+  rounded advances. `fonts::painter_font` and `text_metrics::painter_string_width` follow the macOS
+  rule for those painters.
+- **Fork:** use one layout everywhere, fractional (as gpui does natively), and drop the text-system
+  wrapper and the painter font.
+
+### UI text without kerning
+
+- **IntelliJ:** Java2D lays UI text out from the glyphs' advances alone, so with no kerning, since
+  IntelliJ's UI fonts don't ask for it ("Current File" is 71.6 pixels at 13 instead of the kerned
+  71.4).
+- **Jolt:** the text-system wrapper rebuilds UI lines from the advances. CoreText kerns a line even
+  when its features turn `kern` off, so it can't be left to the font features.
+- **Fork:** kern UI text, as native toolkits do.
+
+### Fonts told apart by the order of their features
+
+- **Jolt only:** the text system cannot be told per call whether to round advances. So the
+  fractional UI font carries the same OpenType features as the integer one, listed in another order
+  (`fonts::fractional_ui_font_features`), and the wrapper keys on the features.
+- **Fork:** goes away with the entry above.
+
+### Layout and painting measure text differently
+
+- **IntelliJ:** `ActionButtonWithText` lays its text out with the component's integer metrics, but
+  paints it after `setupAntialiasing`, with fractional ones. On macOS the text is narrower than the
+  room it was given. `RedesignedRunConfigurationSelectorButton` overrides the layout to measure with
+  `GraphicsUtil.fontMetrics`, which is always fractional, but its minimum size
+  (`computeTextComponentMinimumSize`) still uses the integer metrics.
+- **Jolt:** the main toolbar's run configuration selector reproduces these widths (`main_toolbar.rs`).
+- **Fork:** measure and paint with the same metrics.
+
+### Odd pixels of centred text go above
+
+- **IntelliJ:** Swing's `layoutCompoundLabel` halves the view height and the text height separately,
+  as integers. When their difference is odd, the spare pixel goes above the text. So labels and button
+  text sit a pixel lower than true centring would put them.
+- **Jolt:** `FontMetrics::label_baseline`, used by `Button` and the dialogs.
+- **Fork:** centre text exactly.
+
+## Git log
+
+### Column widths measured before the highlighters run
+
+- **IntelliJ:** `VcsLogGraphTable.getColumnWidthFromData` sizes the author and date columns once, as
+  the first rows arrive. That is before `VcsLogCommitsHighlighter.update` turns on bold for the
+  current user's commits, so the bold name is measured in the regular weight, and a long bold name
+  can be cut. The widths are then frozen (`myInitializedColumns`) until the columns are reset.
+- **Jolt:** `GitLogView::column_widths` measures in the plain style.
+- **Fork:** measure in each row's actual style, and refresh when the highlighters change.
+
+### Hover colour's alpha mixes the wrong way round
+
+- **IntelliJ:** `VcsLogGraphTable.getHoveredBackgroundColor` mixes the opaque hover colour into the
+  row background by the hover colour's alpha, as the background's weight. So a nearly opaque white
+  (`#FFFFFFED`) gives a row only 7% lighter.
+- **Jolt:** `hovered_background` in `log_view.rs`.
+- **Fork:** treat the colour's alpha as plain alpha compositing, and fix the theme values to suit.
+
+## Layout
+
+### Buttons without an icon keep the icon's gap
+
+- **IntelliJ:** `ActionButtonWithText.getFallbackIcon` returns `EmptyIcon.ICON_0` when the action has
+  no icon. Because that icon is not null, the label layout still puts `iconTextSpace()` before the
+  text. The run configuration selector ("Current File") is 6 pixels wider than its contents and its
+  text starts 6 pixels late.
+- **Jolt:** `SELECTOR_ICON_TEXT_GAP` in `main_toolbar.rs`.
+- **Fork:** no gap without an icon.
+
+### Trimmed run configuration names reach into the arrow's gap
+
+- **IntelliJ:** `RedesignedRunConfigurationSelectorButton.layout` trims the name to the view rect,
+  which leaves out the arrow but not `TEXT_ARROW_SPACE` before it. The preferred width counts that
+  space, so a trimmed name can end 2 pixels closer to the arrow than an untrimmed one.
+- **Jolt:** `compressed_texts` in `main_toolbar.rs`.
+- **Fork:** trim to the room the preferred width gives the text.
+
+### Every toolbar item reserves the expand icon's room
+
+- **IntelliJ:** `AutoLayoutStrategy` lets each item except the last show only if the expand icon
+  would still fit after it. So a toolbar can hide an item even though everything would fit without
+  the icon.
+- **Jolt:** `ActionToolbar::visible_count`.
+- **Fork:** reserve the icon's room only once something has to hide.
+
+## Appearance
+
+### Project colour assigned in opening order
+
+- **IntelliJ:** a project's colour is the next one in a global rotation when it is first opened,
+  stored in its `.idea/workspace.xml` (`ProjectColorInfoManager`). The same project gets different
+  colours on different machines.
+- **Jolt:** reads the stored index. Without one, it picks a colour from a hash of the name, and
+  writes nothing.
+- **Fork:** derive the colour from the project (a hash of its path or name) unless the user chose one.
+
+### Tool window header buttons 26×24
+
+- **IntelliJ:** the header toolbar buttons are 26×24, while other toolbar buttons are square, so the
+  hover background is not square. Not yet traced to its source.
+- **Jolt:** uses 26×26. The icons sit in the same place, so only the hover shape differs.
+- **Fork:** decide one size.

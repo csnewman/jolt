@@ -3,12 +3,15 @@
 //! Inter's "9888 results" at 13 is 79 pixels wide where its exact advances sum to 77.6. gpui places
 //! glyphs at their exact advances, leaving long UI strings several pixels narrower than IntelliJ's.
 //!
-//! [`IntegerMetricsTextSystem`] wraps the platform's text system and moves the glyphs of UI text,
-//! the fonts requested with [`ui_font_features`], onto whole-pixel advances, fallback glyphs in
-//! that text included. Other text, the editor's, keeps its exact layout.
+//! [`IntegerMetricsTextSystem`] wraps the platform's text system and lays UI text out from its
+//! glyphs' advances, as Java2D does: the fonts requested with [`ui_font_features`] on whole-pixel
+//! advances, those requested with the fractional UI font's features (`fonts::fractional_ui_font`)
+//! on exact ones, fallback glyphs in that text included. Either way without kerning: Java2D lays
+//! UI text out without it, and CoreText kerns a line even when its features turn `kern` off.
+//! Other text, the editor's, keeps the platform's layout.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -17,12 +20,21 @@ use gpui::{
     PlatformTextSystem, RenderGlyphParams, ShapedGlyphs, Size, TextRenderingMode, px,
 };
 
-use crate::fonts::ui_font_features;
+use crate::fonts::{fractional_ui_font_features, ui_font_features};
+
+/// How Java2D advances the glyphs of a UI font.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Metrics {
+    /// `FRACTIONALMETRICS_OFF`: each advance rounded to whole pixels.
+    Integer,
+    /// `FRACTIONALMETRICS_ON`: the exact advances.
+    Fractional,
+}
 
 pub struct IntegerMetricsTextSystem {
     inner: Arc<dyn PlatformTextSystem>,
-    /// The fonts of UI text, laid out with whole-pixel advances.
-    ui_fonts: RwLock<HashSet<FontId>>,
+    /// The fonts of UI text, laid out from their advances.
+    ui_fonts: RwLock<HashMap<FontId, Metrics>>,
     units_per_em: RwLock<HashMap<FontId, f32>>,
 }
 
@@ -40,10 +52,15 @@ impl IntegerMetricsTextSystem {
         units
     }
 
-    /// A glyph's advance rounded to whole pixels, as `FontMetrics.charWidth` gives it.
-    fn integer_advance(&self, font_id: FontId, glyph_id: GlyphId, font_size: Pixels) -> f32 {
+    /// A glyph's advance at `font_size`, rounded to whole pixels for integer metrics as
+    /// `FontMetrics.charWidth` gives it.
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId, font_size: Pixels, metrics: Metrics) -> f32 {
         let advance = self.inner.advance(font_id, glyph_id).map_or(0., |advance| advance.width);
-        (advance / self.units_per_em(font_id) * f32::from(font_size) + 0.5).floor()
+        let advance = advance / self.units_per_em(font_id) * f32::from(font_size);
+        match metrics {
+            Metrics::Integer => (advance + 0.5).floor(),
+            Metrics::Fractional => advance,
+        }
     }
 }
 
@@ -62,8 +79,15 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
 
     fn font_id(&self, descriptor: &Font) -> Result<FontId> {
         let id = self.inner.font_id(descriptor)?;
-        if descriptor.features == ui_font_features() {
-            self.ui_fonts.write().unwrap().insert(id);
+        let metrics = if descriptor.features == ui_font_features() {
+            Some(Metrics::Integer)
+        } else if descriptor.features == fractional_ui_font_features() {
+            Some(Metrics::Fractional)
+        } else {
+            None
+        };
+        if let Some(metrics) = metrics {
+            self.ui_fonts.write().unwrap().insert(id, metrics);
         }
         Ok(id)
     }
@@ -103,13 +127,13 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
         let layout = self.inner.layout_line(text, font_size, runs);
         // The text's byte ranges that are UI text, by the fonts their runs asked for.
-        let ui_ranges: Vec<(usize, usize)> = {
+        let ui_ranges: Vec<(usize, usize, Metrics)> = {
             let ui_fonts = self.ui_fonts.read().unwrap();
             let mut start = 0;
             let mut ranges = Vec::new();
             for run in runs {
-                if ui_fonts.contains(&run.font_id) {
-                    ranges.push((start, start + run.len));
+                if let Some(&metrics) = ui_fonts.get(&run.font_id) {
+                    ranges.push((start, start + run.len, metrics));
                 }
                 start += run.len;
             }
@@ -118,7 +142,12 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
         if ui_ranges.is_empty() {
             return layout;
         }
-        whole_pixel_advances(layout, &ui_ranges, |font_id, glyph_id| self.integer_advance(font_id, glyph_id, font_size))
+        let metrics_at = |index: usize| {
+            ui_ranges.iter().find(|&&(start, end, _)| (start..end).contains(&index)).map(|&(_, _, metrics)| metrics)
+        };
+        advance_layout(layout, |font_id, glyph_id, index| {
+            metrics_at(index).map(|metrics| self.advance(font_id, glyph_id, font_size, metrics))
+        })
     }
 
     fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
@@ -130,14 +159,10 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
     }
 }
 
-/// Moves the glyphs of `layout` that come from the UI text in `ui_ranges` onto whole-pixel
-/// advances; any other glyph keeps the advance it had. The line's width follows.
-fn whole_pixel_advances(
-    mut layout: LineLayout,
-    ui_ranges: &[(usize, usize)],
-    integer_advance: impl Fn(FontId, GlyphId) -> f32,
-) -> LineLayout {
-    let is_ui = |index: usize| ui_ranges.iter().any(|&(start, end)| (start..end).contains(&index));
+/// Places the glyphs of `layout` one after another by the advance `advance` gives each (from its
+/// font, its id and its index in the text); a glyph it gives none keeps the advance it had. The
+/// line's width follows.
+fn advance_layout(mut layout: LineLayout, advance: impl Fn(FontId, GlyphId, usize) -> Option<f32>) -> LineLayout {
     // The exact positions, in paint order, to keep the advances of the glyphs left as they are.
     let exact: Vec<f32> =
         layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| f32::from(glyph.position.x))).collect();
@@ -146,11 +171,8 @@ fn whole_pixel_advances(
     for run in &mut layout.runs {
         let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
         for glyph in &mut glyphs {
-            let advance = if is_ui(glyph.index) {
-                integer_advance(run.font_id, glyph.id)
-            } else {
-                exact.get(k + 1).copied().unwrap_or(f32::from(layout.width)) - exact[k]
-            };
+            let advance = advance(run.font_id, glyph.id, glyph.index)
+                .unwrap_or_else(|| exact.get(k + 1).copied().unwrap_or(f32::from(layout.width)) - exact[k]);
             glyph.position.x = px(x);
             x += advance;
             k += 1;
@@ -171,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn rounds_ui_glyphs_and_keeps_the_rest() {
+    fn advances_ui_glyphs_and_keeps_the_rest() {
         let layout = LineLayout {
             font_size: px(13.),
             width: px(30.4),
@@ -187,7 +209,7 @@ mod tests {
             len: 4,
         };
         // Every glyph advances 7.6 pixels exactly; the UI ones, the first three, by 8.
-        let layout = whole_pixel_advances(layout, &[(0, 3)], |_, _| 8.);
+        let layout = advance_layout(layout, |_, _, index| (index < 3).then_some(8.));
         let xs: Vec<f32> = layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|g| f32::from(g.position.x))).collect();
         assert_eq!(xs, vec![0., 8., 16., 24.]);
         assert!((f32::from(layout.width) - 31.6).abs() < 0.001);

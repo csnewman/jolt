@@ -119,18 +119,19 @@ pub fn painter_fractional_metrics() -> bool {
 /// The features of UI text drawn with fractional metrics: [`ui_font_features`]' own, listed in
 /// another order, so that the text system tells this text apart and keeps its exact advances
 /// (`integer_metrics`).
-fn fractional_ui_font_features() -> gpui::FontFeatures {
+pub fn fractional_ui_font_features() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("calt".into(), 0), ("liga".into(), 0), ("kern".into(), 0)]))
+}
+
+/// The UI font laid out with fractional metrics, as `GraphicsUtil.fontMetrics` measures it.
+pub fn fractional_ui_font(family: &gpui::SharedString) -> gpui::Font {
+    gpui::Font { features: fractional_ui_font_features(), ..gpui::font(family.clone()) }
 }
 
 /// The UI font of a painter that sets up its graphics through `UISettings.setupAntialiasing`: laid
 /// out with fractional metrics where [`painter_fractional_metrics`] says so.
 pub fn painter_font(family: &gpui::SharedString) -> gpui::Font {
-    if painter_fractional_metrics() {
-        gpui::Font { features: fractional_ui_font_features(), ..gpui::font(family.clone()) }
-    } else {
-        ui_font(family)
-    }
+    if painter_fractional_metrics() { fractional_ui_font(family) } else { ui_font(family) }
 }
 
 #[cfg(test)]

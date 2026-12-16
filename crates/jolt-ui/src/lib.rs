@@ -22,6 +22,7 @@ pub mod dialog;
 pub mod fonts;
 mod icon;
 pub mod scrollbar;
+pub mod search_field;
 pub mod status_text;
 pub mod text_field;
 pub mod text_metrics;

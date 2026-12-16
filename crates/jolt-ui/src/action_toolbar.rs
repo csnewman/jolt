@@ -4,11 +4,11 @@
 // - platform/platform-api/src/com/intellij/openapi/actionSystem/ActionToolbar.java (DEFAULT_MINIMUM_BUTTON_SIZE)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Toolbar.horizontalToolbarInsets)
 
-//! A horizontal toolbar of action buttons (`ActionToolbarImpl`): its insets, each button in a cell
-//! of the minimum button size and its insets, separators between groups, the buttons centered
-//! vertically in a toolbar taller than it needs. Laid out as `AutoLayoutStrategy` lays a regular
-//! toolbar out: what does not fit hides behind the expand icon at the end, and hovering that shows
-//! the whole toolbar in a popup over it.
+//! A toolbar of action buttons (`ActionToolbarImpl`), horizontal or vertical: its insets, each
+//! button in a cell of the minimum button size and its insets, separators between groups, the
+//! buttons centered across a toolbar wider than it needs. Laid out as `AutoLayoutStrategy` lays a
+//! regular toolbar out: what does not fit hides behind the expand icon at the end, and hovering
+//! that shows the whole toolbar in a popup over it.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -20,16 +20,22 @@ use gpui::{
 use crate::ActiveTheme;
 use crate::action_button::ActionButton;
 
-/// `ToolBar.horizontalToolbarInsets` in the New UI.
+/// `ToolBar.horizontalToolbarInsets` and `verticalToolbarInsets` in the New UI.
 pub const INSET_X: f32 = 7.;
 pub const INSET_Y: f32 = 5.;
-/// A button's cell: `DEFAULT_MINIMUM_BUTTON_SIZE` (22) with the button's insets (1, 2).
+/// A button's cell: `DEFAULT_MINIMUM_BUTTON_SIZE` (22) with the button's insets, 2 along the
+/// toolbar and 1 across it (`ActionToolbarImpl.getToolbarButtonInsets`): 26 along, 24 across.
 pub const BUTTON_WIDTH: f32 = 22. + 2. * 2.;
 pub const BUTTON_HEIGHT: f32 = 22. + 2. * 1.;
+/// A vertical toolbar's preferred width.
+pub const VERTICAL_WIDTH: f32 = BUTTON_HEIGHT + 2. * INSET_X;
 /// The toolbar's preferred height.
 pub const HEIGHT: f32 = BUTTON_HEIGHT + 2. * INSET_Y;
-/// `MySeparator`'s preferred width.
+/// `MySeparator`'s preferred width (its length along the toolbar), and where its line goes: a gap
+/// in from the button's edges, at the center of the width.
 const SEPARATOR_WIDTH: f32 = 7.;
+const SEPARATOR_GAP: f32 = 2.;
+const SEPARATOR_CENTER: f32 = 3.;
 /// The expand icon (`AllIcons.Ide.Link`, the New UI's chevron), whose room every item but the
 /// last leaves.
 const EXPAND_ICON: f32 = 16.;
@@ -48,7 +54,8 @@ enum Item {
 }
 
 impl Item {
-    fn width(&self) -> f32 {
+    /// The item's size along the toolbar.
+    fn length(&self) -> f32 {
         match self {
             Item::Button(_) => BUTTON_WIDTH,
             Item::Custom(width, _) => *width,
@@ -57,19 +64,39 @@ impl Item {
         }
     }
 
-    fn render(self, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render(self, vertical: bool, window: &mut Window, cx: &mut App) -> AnyElement {
         let theme = cx.theme();
+        let (width, height) = if vertical { (BUTTON_HEIGHT, BUTTON_WIDTH) } else { (BUTTON_WIDTH, BUTTON_HEIGHT) };
         match self {
             Item::Button(button) => div()
                 .flex_none()
-                .w(px(BUTTON_WIDTH))
-                .h(px(BUTTON_HEIGHT))
+                .w(px(width))
+                .h(px(height))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(*button)
                 .into_any_element(),
             Item::Custom(width, render) => div().flex_none().w(px(width)).child(render(window, cx)).into_any_element(),
+            Item::Separator if vertical => {
+                // `MySeparator.paintComponent` across a vertical toolbar: from the gap to the
+                // button's width less two gaps, at the center.
+                div()
+                    .flex_none()
+                    .w(px(BUTTON_HEIGHT))
+                    .h(px(SEPARATOR_WIDTH))
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(SEPARATOR_GAP))
+                            .top(px(SEPARATOR_CENTER))
+                            .w(px(BUTTON_HEIGHT - 2. * SEPARATOR_GAP))
+                            .h(px(1.))
+                            .bg(crate::current_theme::action_button::separator(theme)),
+                    )
+                    .into_any_element()
+            }
             Item::Separator => crate::toolbar_separator_sized(px(BUTTON_HEIGHT), theme).into_any_element(),
             // The right toolbar's own left inset and the left one's right inset meet here.
             Item::Spacer => div().flex_1().into_any_element(),
@@ -90,11 +117,18 @@ pub struct ActionToolbar {
     id: ElementId,
     items: Vec<Item>,
     height: f32,
+    vertical: bool,
 }
 
 impl ActionToolbar {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), items: Vec::new(), height: HEIGHT }
+        Self { id: id.into(), items: Vec::new(), height: HEIGHT, vertical: false }
+    }
+
+    /// A vertical toolbar (`SwingConstants.VERTICAL`), as tall as its panel.
+    pub fn vertical(mut self) -> Self {
+        self.vertical = true;
+        self
     }
 
     /// The height the toolbar is laid out at, when its panel makes it taller than it needs.
@@ -128,17 +162,17 @@ impl ActionToolbar {
         self
     }
 
-    /// `AutoLayoutStrategy.doCalculateBounds` for the items before the spacer, in `width`: how many
-    /// show, each but the last leaving room for the expand icon.
-    fn visible_count(items: &[Item], width: f32) -> usize {
+    /// `AutoLayoutStrategy.doCalculateBounds` for the items before the spacer, in `length` along
+    /// the toolbar: how many show, each but the last leaving room for the expand icon.
+    fn visible_count(items: &[Item], length: f32) -> usize {
         let mut x = 0.;
         for (index, item) in items.iter().enumerate() {
             let last = index + 1 == items.len();
             let room = if last { 0. } else { EXPAND_ICON };
-            if x + item.width() + room > width {
+            if x + item.length() + room > length {
                 return index;
             }
-            x += item.width();
+            x += item.length();
         }
         items.len()
     }
@@ -149,28 +183,29 @@ impl RenderOnce for ActionToolbar {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| ToolbarState::default());
         let split = self.items.iter().position(|item| matches!(item, Item::Spacer)).unwrap_or(self.items.len());
         let (left, right) = self.items.split_at(split);
-        let right_width: f32 = right.iter().map(Item::width).sum();
+        let vertical = self.vertical;
+        let right_length: f32 = right.iter().map(Item::length).sum();
         let bounds = state.read(cx).bounds;
         let visible = match bounds {
-            Some(bounds) => Self::visible_count(left, f32::from(bounds.size.width) - 2. * INSET_X - right_width),
+            Some(bounds) if vertical => Self::visible_count(left, f32::from(bounds.size.height) - 2. * INSET_Y - right_length),
+            Some(bounds) => Self::visible_count(left, f32::from(bounds.size.width) - 2. * INSET_X - right_length),
             None => left.len(),
         };
         let overflows = visible < left.len();
         let popup = overflows && state.read(cx).popup;
-        let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(window, cx)).collect();
+        let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
         if overflows {
             // `paintComponent`: the icon at the end of the space past the last item shown, a
-            // pixel in, centered vertically; the mouse over that space shows the popup.
+            // pixel in, centered across the toolbar; the mouse over that space shows the popup.
             let hover = state.clone();
+            let space = div().id("toolbar-expand").flex_1().flex();
+            let space = if vertical {
+                space.w(px(BUTTON_HEIGHT)).flex_col().items_center().justify_end().pb(px(1.))
+            } else {
+                space.h(px(BUTTON_HEIGHT)).items_center().justify_end().pr(px(1.))
+            };
             row.push(
-                div()
-                    .id("toolbar-expand")
-                    .flex_1()
-                    .h(px(BUTTON_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .pr(px(1.))
+                space
                     .child(crate::icon(EXPAND_ICON_PATH).size(px(EXPAND_ICON)))
                     .on_hover(move |hovered, _, cx| {
                         if *hovered {
@@ -183,20 +218,17 @@ impl RenderOnce for ActionToolbar {
                     .into_any_element(),
             );
         }
-        let right: Vec<AnyElement> = right.iter().cloned().map(|item| item.render(window, cx)).collect();
+        let right: Vec<AnyElement> = right.iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
         row.extend(right);
         let measured = state.clone();
         let height = self.height;
-        div()
-            .relative()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .flex_none()
-            .h(px(height))
-            .px(px(INSET_X))
-            .flex()
-            .items_center()
+        let toolbar = div().relative().overflow_hidden().flex_none().px(px(INSET_X)).flex();
+        let toolbar = if vertical {
+            toolbar.w(px(VERTICAL_WIDTH)).h_full().min_h_0().py(px(INSET_Y)).flex_col().items_center()
+        } else {
+            toolbar.w_full().min_w_0().h(px(height)).items_center()
+        };
+        toolbar
             .children(row)
             .child(
                 canvas(
@@ -229,17 +261,18 @@ impl RenderOnce for ActionToolbar {
                     .iter()
                     .filter(|item| !matches!(item, Item::Spacer))
                     .cloned()
-                    .map(|item| item.render(window, cx))
+                    .map(|item| item.render(vertical, window, cx))
                     .collect();
+                let frame = frame.id("toolbar-popup").px(px(INSET_X)).flex();
+                let frame = if vertical {
+                    frame.w(px(VERTICAL_WIDTH)).py(px(INSET_Y)).flex_col().items_center()
+                } else {
+                    frame.h(px(height)).items_center()
+                };
                 toolbar.child(
                     deferred(
                         anchored().position(bounds.origin).child(
                             frame
-                                .id("toolbar-popup")
-                                .h(px(height))
-                                .px(px(INSET_X))
-                                .flex()
-                                .items_center()
                                 .children(items)
                                 .on_hover(move |hovered, _, cx| {
                                     if !*hovered {

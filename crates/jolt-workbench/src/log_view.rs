@@ -28,6 +28,7 @@ use gpui::{
 };
 use jolt_git::{Commit, Ref, RefKind, Repository};
 use jolt_ui::current_theme::{tree, window as window_theme};
+use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
@@ -353,26 +354,27 @@ impl GitLogView {
         .detach();
     }
 
+    /// The branches panel's toolbar (`BranchesInGitLogUiFactoryProvider`: Hide Branches, then
+    /// `BranchesDashboardTreeComponent.createActionGroup`), a vertical toolbar whose overflow hides
+    /// behind the expand icon at its bottom. The branch actions wait for a selected branch, and
+    /// Fetch for a remote.
     fn render_strip(&self) -> AnyElement {
-        let button = |id: &'static str, path: &'static str| {
-            div().w(px(26.)).h(px(24.)).flex().items_center().justify_center().child(ActionButton::new(id, path))
-        };
-        div()
-            .flex_none()
-            .w(px(STRIP_WIDTH))
-            .h_full()
-            .pt(px(5.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.))
-            .child(button("log-hide-branches", "expui/general/chevronLeft.svg"))
-            .child(button("log-new-branch", general::ADD))
-            .child(button("log-delete-branch", "expui/general/delete.svg"))
-            .child(button("log-update", "expui/vcs/update.svg"))
-            .child(button("log-fetch", "expui/vcs/fetch.svg"))
-            .child(button("log-search", "expui/general/search.svg"))
-            .into_any_element()
+        let toolbar = ActionToolbar::new("log-branches-toolbar")
+            .vertical()
+            .button(ActionButton::new("Git.Log.Hide.Branches", "expui/general/chevronLeft.svg"))
+            .separator()
+            .button(ActionButton::new("Git.New.Branch.In.Log", general::ADD).disabled(true))
+            .button(ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg").disabled(true))
+            .button(ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg").disabled(true))
+            .button(ActionButton::new("Git.Show.My.Branches", "expui/general/search.svg"))
+            .button(ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg").disabled(self.refs.iter().all(|r| r.kind != RefKind::RemoteBranch)))
+            .button(ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg").disabled(true))
+            .button(ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE).disabled(true))
+            .separator()
+            .button(ActionButton::new("Git.Log.Branches.Settings", "expui/general/settings.svg").dropdown(true))
+            .button(ActionButton::new("ExpandAll", "expui/general/expandAll.svg"))
+            .button(ActionButton::new("CollapseAll", "expui/general/collapseAll.svg"));
+        div().flex_none().w(px(STRIP_WIDTH)).h_full().flex().flex_col().child(toolbar).into_any_element()
     }
 
     /// The branches tree's structure (`BranchesTreeModel`): the current branch's node, then the
@@ -440,38 +442,15 @@ impl GitLogView {
         });
     }
 
-    fn render_branches(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let info = window_theme::info_foreground(theme);
-        let ring = theme.color_or("Component.borderColor", 0x40434A);
+    fn render_branches(&self) -> AnyElement {
         div()
             .flex_none()
             .w(px(BRANCHES_WIDTH))
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                // The search field (`BranchesTreeSearchField`).
-                div().flex_none().h(px(36.)).pt(px(4.)).px(px(4.)).child(
-                    div()
-                        .relative()
-                        .h(px(28.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(ring)
-                        .child(div().absolute().left(px(8.)).top(px(5.)).child(icon("expui/general/search.svg")))
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(31.))
-                                .top(metrics.top_for_baseline(metrics.colored_component_baseline(26)))
-                                .line_height(metrics.line_height())
-                                .text_color(info)
-                                .child("Branch or tag"),
-                        ),
-                ),
-            )
+            // The search field (`BranchesTreeSearchField`).
+            .child(div().flex_none().h(px(search_field::HEIGHT)).child(SearchFieldWithExtension::new("Branch or tag")))
             .child(div().flex_1().min_h_0().child(self.branches_tree.clone()))
             .into_any_element()
     }
@@ -482,9 +461,6 @@ impl GitLogView {
     /// first two give up equal amounts when the row is narrower than they want.
     fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let ring = theme.color_or("Component.borderColor", 0x40434A);
-        let info = window_theme::info_foreground(theme);
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
 
@@ -497,41 +473,12 @@ impl GitLogView {
             .flex_basis(px(text_filter_width))
             .min_w(px(2. * SEARCH_FIELD_INSET + 2. + options))
             .h(px(TOOLBAR_ROW_HEIGHT))
-            .p(px(SEARCH_FIELD_INSET))
             .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(ring)
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_hidden()
-                            // `SearchTextField` with history: the search icon with its arrow.
-                            .child(div().absolute().left(px(7.)).top(px(5.)).child(icon("expui/inline/searchHistory.svg")))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(30.))
-                                    .top(metrics.top_for_baseline(metrics.colored_component_baseline(28)))
-                                    .line_height(metrics.line_height())
-                                    .whitespace_nowrap()
-                                    .text_color(info)
-                                    .child("Text or hash"),
-                            ),
-                    )
-                    .child(div().flex_none().h_full().flex().items_center().children(TEXT_FILTER_OPTIONS.iter().map(|(id, icon_path)| {
-                        div()
-                            .w(px(jolt_ui::action_toolbar::BUTTON_WIDTH))
-                            .flex()
-                            .justify_center()
-                            .child(ActionButton::new(*id, *icon_path))
-                    }))),
+                SearchFieldWithExtension::new("Text or hash").history(true).extension(div().flex().children(
+                    TEXT_FILTER_OPTIONS.iter().map(|(id, icon_path)| {
+                        div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(ActionButton::new(*id, *icon_path))
+                    }),
+                )),
             );
 
         // The filters (`VcsLogPopupComponent`s): their name, 3 pixels, the arrow, 4 around.
@@ -745,20 +692,24 @@ impl GitLogView {
         let selected = self.selected.and_then(|row| self.commits.get(row));
         let editor_font = theme.editor_font();
         let changes = self.changes_tree.clone();
-        // The changes browser's toolbars (`TreeActionsToolbarPanel`, 36 pixels tall): diff, revert
-        // and view options, then expand and collapse at the right.
-        // Diff and revert act on the selected changes; expand and collapse on a tree with rows
-        // (`DefaultTreeExpander.isEnabled`).
+        // The changes browser's toolbars (`TreeActionsToolbarPanel`, 36 pixels tall): diff, revert,
+        // the file's history and view options, then expand and collapse at the right.
+        // Diff shows the selected changes, or all of them with none selected
+        // (`ChangesBrowserBase.canShowDiff`); revert acts on the selected ones, and the history on
+        // a single selected file (`TabbedShowHistoryForRevisionAction`); expand and collapse need a
+        // tree with rows (`DefaultTreeExpander.isEnabled`).
         let changes_view = cx.weak_entity();
         let expand = changes_view.clone();
         let (has_rows, change_selected) = {
             let tree = self.changes_tree.read(cx);
             (!tree.rows().is_empty(), matches!(tree.selected(), Some(NodeId::File(..))))
         };
+        let has_changes = self.selected_changes.as_ref().is_some_and(|nodes| !nodes.is_empty());
         let toolbar = ActionToolbar::new("log-changes-toolbar")
             .height(36.)
-            .button(ActionButton::new("log-diff", "expui/vcs/diff.svg").disabled(!change_selected))
+            .button(ActionButton::new("log-diff", "expui/vcs/diff.svg").disabled(!(change_selected || has_changes)))
             .button(ActionButton::new("log-revert", "expui/vcs/revert.svg").disabled(!change_selected))
+            .button(ActionButton::new("log-history", "expui/general/history.svg").disabled(!change_selected))
             // `ChangesBrowser.ViewOptions`, a popup group: its button has the dropdown mark.
             .button(ActionButton::new("log-view-options", "expui/general/show.svg").dropdown(true))
             .spacer()
@@ -811,7 +762,7 @@ impl Render for GitLogView {
             return div().size_full().flex().items_center().justify_center().text_color(info).child(text).into_any_element();
         }
         let strip = self.render_strip();
-        let branches = self.render_branches(cx);
+        let branches = self.render_branches();
         let filters = self.render_filters(window, cx);
         let table = self.render_table(window, cx);
         let details = self.render_details(cx);

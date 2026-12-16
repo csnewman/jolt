@@ -112,7 +112,7 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
                 .flex()
                 .flex_none()
                 .pr(run_widget::TOOLBAR_RIGHT_INSET)
-                .child(run_configuration_selector(theme, texts.run_configuration.clone()))
+                .child(run_configuration_selector(theme, texts.run_configuration.clone(), texts.run_configuration_width, cx))
                 // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
                 // cannot run. The run widget draws its icons as strokes.
                 .child(run_widget_button("run", run::RUN, theme, |b| b.stroke(run_color).disabled(true)))
@@ -188,6 +188,8 @@ struct CompressedTexts {
     project: SharedString,
     branch: Option<SharedString>,
     run_configuration: SharedString,
+    /// The run configuration's text width, as the selector measures it (fractional metrics).
+    run_configuration_width: i32,
 }
 
 /// `MainToolbar` gives its toolbars its width less four layout gaps, and `CompressingLayoutStrategy`
@@ -203,13 +205,24 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     let measure = |text: &str| -> i32 {
         f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window)) as i32
     };
+    // The run configuration selector lays its text out with `GraphicsUtil.fontMetrics`, whose
+    // metrics are fractional.
+    let fractional_font = jolt_ui::fonts::fractional_ui_font(&theme.ui_font_family);
+    let fractional = |text: &str| -> i32 {
+        f32::from(jolt_ui::text_metrics::fractional_string_width(text, &fractional_font, theme.ui_font_size, window)) as i32
+    };
     let px_i = |p: Pixels| f32::from(p) as i32;
     let icon_insets = main_toolbar::icon_insets(theme);
     let margin = main_toolbar::dropdown::border_insets(theme);
     let run_insets = run_widget::button_insets(theme);
     let run_margin = run_widget::selector_margins(theme);
     let combo_frame = px_i(icon_insets.left + icon_insets.right + margin.left + margin.right) + BEFORE_CHEVRON_GAP + CHEVRON;
-    let selector_frame = px_i(run_insets.left + run_insets.right + run_margin.left + run_margin.right) + BEFORE_CHEVRON_GAP + CHEVRON;
+    // The selector's icon is `ActionButtonWithText.getFallbackIcon`, `EmptyIcon.ICON_0`: no width,
+    // but the label layout still puts `iconTextSpace` (`gapAfterLeftIcons`) before the text.
+    let selector_frame = px_i(run_insets.left + run_insets.right + run_margin.left + run_margin.right)
+        + SELECTOR_ICON_TEXT_GAP
+        + BEFORE_CHEVRON_GAP
+        + CHEVRON;
 
     // (text, width without the text)
     let mut combos: Vec<(String, i32)> = vec![(model.project_name.to_string(), combo_frame + PROJECT_ICON_SIZE as i32 + ICON_TEXT_GAP)];
@@ -217,10 +230,24 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
         combos.push((branch.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
     }
     combos.push(("Current File".to_string(), selector_frame));
+    let selector = combos.len() - 1;
 
-    let preferred: Vec<i32> = combos.iter().map(|(text, frame)| frame + measure(text)).collect();
-    let minimum: Vec<i32> = combos.iter().zip(&preferred).map(|((text, frame), pref)| {
-        // `computeTextComponentMinimumSize`: keep 4 characters and the ellipsis.
+    // The selector (`RedesignedRunConfigurationSelectorButton`) wants its text's fractional width;
+    // its minimum (`getMinimumSize`) keeps 5 characters and the ellipsis, by the component's
+    // integer metrics. The combo widgets keep 4 and "..." (`computeTextComponentMinimumSize`).
+    let preferred: Vec<i32> = combos
+        .iter()
+        .enumerate()
+        .map(|(i, (text, frame))| frame + if i == selector { fractional(text) } else { measure(text) })
+        .collect();
+    let minimum: Vec<i32> = combos.iter().enumerate().zip(&preferred).map(|((i, (text, frame)), pref)| {
+        if i == selector {
+            if text.chars().count() <= SELECTOR_MIN_LENGTH {
+                return *pref;
+            }
+            let kept: String = text.chars().take(SELECTOR_MIN_LENGTH).collect();
+            return pref - (measure(text) - measure(&format!("{kept}{ELLIPSIS}")));
+        }
         if text.chars().count() <= CUT_MIN_LENGTH { *pref } else { frame + measure(&cut_prefix(text)) }
     }).collect();
     let resizable: Vec<usize> = (0..combos.len()).filter(|&i| minimum[i] < preferred[i]).collect();
@@ -238,15 +265,72 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     let mut shown: Vec<SharedString> = combos.iter().map(|(text, _)| SharedString::from(text.clone())).collect();
     for (slot, &i) in resizable.iter().enumerate() {
         let (text, frame) = &combos[i];
-        shown[i] = cut_text(text, widths[slot] - frame, &measure).into();
+        shown[i] = if i == selector {
+            // `layout`'s room for the text leaves out the arrow and its button rect, but not the
+            // gap before the arrow.
+            trim_run_configuration_name(text, widths[slot] - (frame - TEXT_ARROW_SPACE), &fractional)
+        } else {
+            cut_text(text, widths[slot] - frame, &measure)
+        }
+        .into();
     }
     let run_configuration = shown.pop().unwrap_or_default();
+    let run_configuration_width = fractional(&run_configuration);
     let branch = model.branch.as_ref().map(|_| shown.pop().unwrap_or_default());
-    CompressedTexts { project: shown.remove(0), branch, run_configuration }
+    CompressedTexts { project: shown.remove(0), branch, run_configuration, run_configuration_width }
 }
 
 /// `DefaultCutStrategy.MIN_TEXT_LENGTH`.
 const CUT_MIN_LENGTH: usize = 4;
+/// The characters the run configuration selector keeps at its narrowest, and its ellipsis
+/// (`StringUtil.ELLIPSIS`).
+const SELECTOR_MIN_LENGTH: usize = 5;
+const ELLIPSIS: &str = "\u{2026}";
+/// `ActionButtonWithText.TEXT_ARROW_SPACE`: between the text and the arrow.
+const TEXT_ARROW_SPACE: i32 = 2;
+/// The arrow's size: `getDownArrowIcon`, `AllIcons.General.ChevronDown`, a 16x16 icon.
+const ARROW_ICON_SIZE: i32 = 16;
+/// `RedesignedRunConfigurationSelectorButton.iconTextSpace`: `ToolbarComboWidgetUiSizes.gapAfterLeftIcons`.
+const SELECTOR_ICON_TEXT_GAP: i32 = 6;
+
+/// `trimRunConfigurationName`: the longest cut of `text` within `max_width`, found by a binary
+/// search over the characters kept, which `split_char_count` shares between its two ends.
+fn trim_run_configuration_name(text: &str, max_width: i32, measure: &impl Fn(&str) -> i32) -> String {
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |count: usize| -> String {
+        let (prefix, suffix) = split_char_count(count);
+        if prefix + suffix >= chars.len() {
+            return text.to_owned();
+        }
+        let head: String = chars[..prefix].iter().collect();
+        let tail: String = chars[chars.len() - suffix..].iter().collect();
+        format!("{head}{ELLIPSIS}{tail}")
+    };
+    // `binarySearch` over 0..len: the last length whose cut still fits.
+    let (mut low, mut high) = (0usize, chars.len());
+    while low < high {
+        let middle = (low + high) / 2;
+        if measure(&cut(middle)) <= max_width {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    cut(low.saturating_sub(1))
+}
+
+/// `splitCharCount`: past 16 characters the end keeps 8 and the start the rest; from 9 to 16 the
+/// start keeps 8 and the end the rest; up to 8, all at the start.
+fn split_char_count(count: usize) -> (usize, usize) {
+    match count {
+        16.. => (count - 8, 8),
+        9..=15 => (8, count - 8),
+        _ => (count, 0),
+    }
+}
 
 fn cut_prefix(text: &str) -> String {
     format!("{}...", text.chars().take(CUT_MIN_LENGTH).collect::<String>())
@@ -329,10 +413,39 @@ fn combo_cell(id: &'static str, theme: &Theme, left_icon: Option<AnyElement>, te
 }
 
 /// The run configuration selector (`RedesignedRunConfigurationSelector`, an `ActionButtonWithText`):
-/// the run widget button border, its own margins, the text and the chevron.
-fn run_configuration_selector(theme: &Theme, text: SharedString) -> Div {
-    let combo = dropdown("run-configuration", theme, run_widget::selector_margins(theme), run_widget::button_size(theme).height);
-    cell(run_widget::button_insets(theme), with_chevron(combo, text))
+/// the run widget button border, its own margins, the text and the chevron. The text takes the width
+/// the layout measured and sits on the label baseline of the button's inner height; the button
+/// paints it after `UISettings.setupAntialiasing`, so with the painter font.
+fn run_configuration_selector(theme: &Theme, text: SharedString, text_width: i32, cx: &App) -> Div {
+    const BEFORE_CHEVRON_GAP: f32 = TEXT_ARROW_SPACE as f32;
+    let height = run_widget::button_size(theme).height;
+    let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    let baseline = metrics.label_baseline(0, f32::from(height) as i32);
+    let combo = dropdown("run-configuration", theme, run_widget::selector_margins(theme), height)
+        // The empty fallback icon's gap.
+        .child(div().flex_none().w(px(SELECTOR_ICON_TEXT_GAP as f32)))
+        .child(
+            div().relative().flex_none().w(px(text_width as f32)).h(height).child(
+                div()
+                    .absolute()
+                    .top(metrics.top_for_baseline(baseline))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .font(jolt_ui::fonts::painter_font(&theme.ui_font_family))
+                    .child(text),
+            ),
+        )
+        .child(div().w(px(BEFORE_CHEVRON_GAP)).flex_none())
+        // `paintComponent`: the arrow at `textRect.y + (textRect.height - arrowIcon.iconHeight) / 2 + 1`,
+        // the text rect being the label layout's (its top the baseline less the ascent, as tall as
+        // the font's height).
+        .child(div().relative().flex_none().w(px(ARROW_ICON_SIZE as f32)).h(height).child(
+            div()
+                .absolute()
+                .top(px((baseline - metrics.ascent + (metrics.height - ARROW_ICON_SIZE) / 2 + 1) as f32))
+                .child(icon(general::CHEVRON_DOWN)),
+        ));
+    cell(run_widget::button_insets(theme), combo)
 }
 
 fn with_chevron(combo: Stateful<Div>, text: SharedString) -> Stateful<Div> {
@@ -493,6 +606,18 @@ mod compression_tests {
         assert_eq!(cut_text("master", 100, &measure), "master");
         assert_eq!(cut_text("master", 50, &measure), "mast...");
         assert_eq!(cut_text("Current File", 90, &measure), "Curren...");
+    }
+
+    #[test]
+    fn trims_run_configurations_in_the_middle() {
+        let measure = |text: &str| text.chars().count() as i32 * 10;
+        assert_eq!(split_char_count(20), (12, 8));
+        assert_eq!(split_char_count(12), (8, 4));
+        assert_eq!(split_char_count(5), (5, 0));
+        assert_eq!(trim_run_configuration_name("Current File", 200, &measure), "Current File");
+        // 14 characters fit: 13 kept with the ellipsis, 8 at the start and 5 at the end.
+        assert_eq!(trim_run_configuration_name("A very long configuration name", 140, &measure), "A very l\u{2026} name");
+        assert_eq!(trim_run_configuration_name("A very long configuration name", 60, &measure), "A ver\u{2026}");
     }
 
     #[test]

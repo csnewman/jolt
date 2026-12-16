@@ -129,6 +129,12 @@ pub fn painter_string_width(text: &str, font: &gpui::Font, size: Pixels, window:
     if !crate::fonts::painter_fractional_metrics() {
         return java_string_width(text, font, size, window);
     }
+    fractional_string_width(text, font, size, window)
+}
+
+/// `FontMetrics.stringWidth` with fractional metrics (`GraphicsUtil.fontMetrics`), for a font laid
+/// out with them (`fonts::fractional_ui_font`): the exact advances' sum, rounded.
+pub fn fractional_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
     let run = gpui::TextRun {
         len: text.len(),
         font: font.clone(),

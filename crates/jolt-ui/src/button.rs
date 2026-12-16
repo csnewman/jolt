@@ -120,7 +120,8 @@ impl RenderOnce for Button {
         // width as an int.
         let body_width = width - 2. * INSETS;
         let text_x = INSETS + ((body_width as i32) / 2 - (text_width as i32) / 2) as f32;
-        let baseline = INSETS as i32 + (28 - metrics.height) / 2 + metrics.ascent;
+        // ...and its height the same way (`layoutCompoundLabel`).
+        let baseline = metrics.label_baseline(INSETS as i32, 28);
 
         let mut body = div()
             .absolute()
