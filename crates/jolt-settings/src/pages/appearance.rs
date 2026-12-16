@@ -21,6 +21,7 @@ use jolt_ui::{ActiveTheme, Theme};
 
 use serde_json::{Map, Value};
 
+use super::tool_window_preview;
 use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::text::message;
 
@@ -462,11 +463,27 @@ impl Render for AppearancePage {
             vec![Row::new(vec![self.checkbox("smaller-indents", "checkbox.compact.tree.indents", o.smaller_indents, |o, v| o.smaller_indents = v, window, cx)])],
             vec![],
         ];
-        let columns: Vec<(Cell, Cell)> = left_column
+        let mut columns: Vec<(Cell, Cell)> = left_column
             .into_iter()
             .zip(right_column)
             .map(|(left, right)| (Cell::panel(left, None, window, cx), Cell::panel(right, None, window, cx)))
             .collect();
+        // Tool Windows: the layout preview at the right, top-aligned, following the options as
+        // they change. A panel, it has no gaps above or below.
+        if let Some((_, right)) = columns.get_mut(2) {
+            let layout = tool_window_preview::Layout {
+                wide_screen: o.widescreen_layout,
+                left_split: o.left_layout,
+                right_split: o.right_layout,
+                bars: o.tool_window_bars,
+                names: o.tool_window_names,
+            };
+            let preview = tool_window_preview::preview(layout, cx);
+            let mut cell = Cell::new(preview, tool_window_preview::WIDTH, tool_window_preview::HEIGHT, Default::default(), None);
+            cell.align_top = true;
+            cell.is_panel = true;
+            *right = cell;
+        }
         let column_width = columns.iter().map(|(left, _)| left.width).fold(0., f32::max);
         let mut columns = columns.into_iter().map(|(mut left, right)| {
             left.width = column_width;

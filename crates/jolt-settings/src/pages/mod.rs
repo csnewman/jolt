@@ -3,6 +3,7 @@
 mod appearance;
 mod editor_appearance;
 mod font;
+mod tool_window_preview;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity};
 
