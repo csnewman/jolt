@@ -164,7 +164,7 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str) -> Vec<MenuItem> {
         match entry {
             MenuEntry::Separator => items.push(MenuItem::separator()),
             MenuEntry::Action { id, text } => {
-                if APP_MENU_ACTIONS.contains(&id.as_str()) {
+                if APP_MENU_ACTIONS.contains(&id.as_str()) || text.is_empty() {
                     continue;
                 }
                 let action = PerformAction { id: id.clone().into() };

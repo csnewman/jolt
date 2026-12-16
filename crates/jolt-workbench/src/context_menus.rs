@@ -8,6 +8,8 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotateToggleAction.java
 // - plugins/git4idea/backend/src/actions/GitAdd.kt
 // - plugins/git4idea/backend/src/index/actions/GitStageShowVersionAction.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ChangesViewPopupJumpToSource.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/AbstractCommitChangesAction.kt
 
 //! The IDE's popup menus for files: what the selection is (`DataContext`), and how each action
 //! presents itself for it (`AnAction.update`): hidden where it does not apply, its text for the
@@ -197,6 +199,84 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.Revert.Abort" => return vcs.state == RepositoryState::Reverting,
         "Git.CherryPick.Abort" | "Git.CherryPick.Continue" => return vcs.state == RepositoryState::Grafting,
         _ => return false,
+    }
+    true
+}
+
+/// What a right click in the Commit tool window's changes tree selected (`ChangesListView`).
+pub(crate) enum ChangesNode {
+    /// The changelist, "Changes".
+    Changelist,
+    UnversionedGroup,
+    Change { deleted: bool },
+    Unversioned,
+}
+
+/// The changes tree's selection: the node, how many files it has, and the file (or, for a group,
+/// the project's folder) for the actions on files.
+pub(crate) struct ChangesContext {
+    pub node: ChangesNode,
+    pub files: Vec<PathBuf>,
+    pub file: FileContext,
+}
+
+/// The changes tree's popup menu (`ChangesViewPopupMenu`).
+pub(crate) fn changes_view_menu(context: &ChangesContext, cx: &App) -> Vec<MenuEntry> {
+    let git_group = ActionGroups::entries("Git.ContextMenu", cx);
+    present(ActionGroups::entries("ChangesViewPopupMenu", cx), &|item| present_changes_view(item, context, &git_group))
+}
+
+fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group: &[MenuEntry]) -> bool {
+    let single = context.files.len() == 1;
+    let file_node = matches!(context.node, ChangesNode::Change { .. } | ChangesNode::Unversioned);
+    let deleted = matches!(context.node, ChangesNode::Change { deleted: true });
+    let changelist = matches!(context.node, ChangesNode::Changelist);
+    let in_changelist = changelist || matches!(context.node, ChangesNode::Change { .. });
+    let on_disk = !deleted;
+    match item.id.as_ref() {
+        // `AbstractCommitChangesAction`: the commit of the selected files.
+        "CheckinFiles" => item.text = if single { "Commit File\u{2026}" } else { "Commit Files\u{2026}" }.into(),
+        "ChangesView.Revert" | "Diff.ShowDiff" => {}
+        "ChangesView.Move" => {
+            item.text = if single { "Move to Another Changelist\u{2026}" } else { "Move Files to Another Changelist\u{2026}" }.into()
+        }
+        "Diff.ShowStandaloneDiff" => item.text = "Show Diff in a New Tab".into(),
+        // `ChangesViewPopupJumpToSourceAction`, as `EditSource`.
+        "ChangesView.EditSource" => {
+            item.text = "Jump to Source".into();
+            item.enabled = file_node && on_disk;
+            return on_disk;
+        }
+        "CopyReferencePopupGroup" => {
+            item.submenu = None;
+            return on_disk;
+        }
+        "$Delete" => {
+            item.text = "Delete\u{2026}".into();
+            return on_disk;
+        }
+        // `ScheduleForAdditionAction`: unversioned files, or changes `GitAdd` adds.
+        "ChangesView.AddUnversioned" => item.enabled = !changelist,
+        "ChangesView.NewChangeList" | "ChangesView.Rename" => return in_changelist,
+        "ChangesView.RemoveChangeList" => return changelist,
+        "ChangesView.CreatePatch" | "ChangesView.CreatePatchToClipboard" | "ChangesView.Shelve" => {}
+        "ChangesView.Refresh" => item.enabled = true,
+        "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
+            if !(file_node && on_disk) {
+                return false;
+            }
+        }
+        "VcsFileGroupPopup" => {
+            if deleted || context.file.vcs.is_none() {
+                return false;
+            }
+            item.text = "Git".into();
+            item.submenu = Some(git_group.to_vec());
+        }
+        _ => return present_git(item, &context.file),
+    }
+    if item.submenu.is_some() {
+        item.enabled = true;
     }
     true
 }

@@ -129,6 +129,13 @@ pub struct CommitView {
 
 impl EventEmitter<OpenFile> for CommitView {}
 
+/// Emitted for a right click on a node of the changes tree, which selected it.
+pub struct ShowChangesMenu {
+    pub position: gpui::Point<gpui::Pixels>,
+}
+
+impl EventEmitter<ShowChangesMenu> for CommitView {}
+
 impl gpui::Focusable for CommitView {
     /// The tree shown (`ChangesViewPanel.getPreferredFocusableComponent`).
     fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
@@ -163,10 +170,10 @@ impl CommitView {
             tree.expand_all_of([Node::Changes], cx);
             tree
         });
-        cx.subscribe(&changes_tree, |this, _, event: &TreeEvent<Node>, cx| {
-            if let TreeEvent::Activated(Node::Change(path) | Node::Unversioned(path)) = event {
-                cx.emit(OpenFile(this.absolute(path)));
-            }
+        cx.subscribe(&changes_tree, |this, _, event: &TreeEvent<Node>, cx| match event {
+            TreeEvent::Activated(Node::Change(path) | Node::Unversioned(path)) => cx.emit(OpenFile(this.absolute(path))),
+            TreeEvent::ContextMenu { id: Some(_), position } => cx.emit(ShowChangesMenu { position: *position }),
+            _ => {}
         })
         .detach();
         let stage_layout = TreeLayout::with_insets(cx, TREE_INSET_X, TREE_INSET_Y, TREE_INSET_Y);
@@ -368,6 +375,26 @@ impl CommitView {
         let unversioned =
             if self.staging { 0 } else { self.status.unversioned.iter().filter(|path| self.included.contains(*path)).count() };
         (count(FileStatus::Added), count(FileStatus::Modified), count(FileStatus::Deleted), unversioned)
+    }
+
+    /// The changes tree's selection for its popup menu: the node and its files, as absolute paths.
+    pub(crate) fn changes_selection(&self, cx: &App) -> Option<(crate::context_menus::ChangesNode, Vec<PathBuf>)> {
+        use crate::context_menus::ChangesNode;
+        let node = self.changes_tree.read(cx).selected()?.clone();
+        let kind = match &node {
+            Node::Changes => ChangesNode::Changelist,
+            Node::UnversionedFiles => ChangesNode::UnversionedGroup,
+            Node::Change(path) => ChangesNode::Change {
+                deleted: self.status.changes.iter().any(|change| &change.path == path && change.status == FileStatus::Deleted),
+            },
+            Node::Unversioned(_) => ChangesNode::Unversioned,
+        };
+        Some((kind, self.files(&node).iter().map(|path| self.absolute(path)).collect()))
+    }
+
+    /// The project's folder.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The files under a node.

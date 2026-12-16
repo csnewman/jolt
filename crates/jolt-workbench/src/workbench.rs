@@ -17,7 +17,7 @@
 //! background.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable as _,
@@ -35,7 +35,8 @@ use crate::status_bar::{self, Crumb};
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::commit_view::CommitView;
 use crate::log_view::GitLogView;
-use crate::context_menus::{self, FileContext};
+use crate::commit_view::ShowChangesMenu;
+use crate::context_menus::{self, ChangesContext, ChangesNode, FileContext};
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 
@@ -102,6 +103,9 @@ impl Workbench {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();
         });
+        let changes_menu = cx.subscribe_in(&commit_view, window, |this, _, event: &ShowChangesMenu, window, cx| {
+            this.show_changes_menu(event.position, window, cx);
+        });
         editors.focus_handle(cx).focus(window, cx);
 
         Self {
@@ -125,7 +129,7 @@ impl Workbench {
             right_weight: 0.25,
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
-            _subscriptions: vec![subscription, project_menu, editors_changed, commit_open],
+            _subscriptions: vec![subscription, project_menu, editors_changed, commit_open, changes_menu],
         }
     }
 
@@ -142,6 +146,49 @@ impl Workbench {
             entries,
             position,
             move |this, id, window, cx| this.perform_on_file(&id, &context, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// The changes tree's popup menu (`ChangesViewPopupMenu`) for its selection.
+    fn show_changes_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((node, files)) = self.commit_view.read(cx).changes_selection(cx) else { return };
+        // A file's own state for its Git actions; a group's, as the project's folder.
+        let path = match (&node, files.as_slice()) {
+            (ChangesNode::Change { .. } | ChangesNode::Unversioned, [file]) => file.clone(),
+            _ => self.commit_view.read(cx).root().to_path_buf(),
+        };
+        let annotated = self.editors.read(cx).is_annotated(&path, cx);
+        let staging = crate::VcsSettings::get(cx).staging_area;
+        let context = ChangesContext { node, files, file: FileContext::read(&path, annotated, staging) };
+        let entries = context_menus::changes_view_menu(&context, cx);
+        jolt_ui::popup_menu::ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |this, id, window, cx| match id.as_ref() {
+                "ChangesView.Refresh" => this.commit_view.update(cx, |view, cx| view.refresh(cx)),
+                // `ChangesViewPopupJumpToSourceAction`: the file in the editor.
+                "ChangesView.EditSource" => {
+                    if let [file] = context.files.as_slice() {
+                        this.editors.update(cx, |editors, cx| editors.open(file.clone(), window, cx));
+                    }
+                }
+                // `ScheduleForAdditionAction`: `git add` of the selected files.
+                "ChangesView.AddUnversioned" => {
+                    if let Some(vcs) = &context.file.vcs {
+                        let root = vcs.repository.root().to_path_buf();
+                        let paths: Vec<PathBuf> = context.files.iter().filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf)).collect();
+                        if let Err(error) = vcs.repository.add(&paths) {
+                            log::error!("cannot add files: {error}");
+                        }
+                        this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                    }
+                }
+                _ => this.perform_on_file(&id, &context.file, window, cx),
+            },
             window,
             cx,
         );

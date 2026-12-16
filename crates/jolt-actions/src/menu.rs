@@ -35,10 +35,10 @@ impl ActionRegistry {
             };
             let Some(def) = self.get(id) else { continue };
             match &def.kind {
+                // An action without a text gets one when it shows (`copyFrom`, `update`): it
+                // stays, with an empty text, for whoever presents the menu.
                 ActionKind::Action => {
-                    if let Some(text) = &def.text {
-                        out.push(MenuEntry::Action { id: id.clone(), text: strip_mnemonic(text) });
-                    }
+                    out.push(MenuEntry::Action { id: id.clone(), text: def.text.as_deref().map(strip_mnemonic).unwrap_or_default() });
                 }
                 ActionKind::Group { popup, .. } => {
                     if *popup {
