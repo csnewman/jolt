@@ -41,6 +41,7 @@ use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::project_view::{OpenFile, file_icon_for};
+use crate::changes_comparator::compare_paths;
 use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
 
 /// The tree's insets (`ChangesTree`: `JBUI.Borders.empty(4, 12)`), under the 1 pixel inset of its
@@ -349,7 +350,7 @@ impl CommitView {
         });
         let mut roots = Vec::new();
         let mut changes: Vec<&jolt_git::Change> = self.status.changes.iter().collect();
-        changes.sort_by_key(|change| file_sort_key(&change.path));
+        changes.sort_by(|a, b| compare_paths(&a.path, false, &b.path, false, true));
         // `TreeModelBuilder.setChangeLists`: the default changelist's node shows even with no
         // changes in it, a leaf then, as Swing's tree model takes a node without children.
         if self.repository.is_some() {
@@ -361,7 +362,7 @@ impl CommitView {
         }
         if !self.status.unversioned.is_empty() {
             let mut files: Vec<&PathBuf> = self.status.unversioned.iter().collect();
-            files.sort_by_key(|path| file_sort_key(path));
+            files.sort_by(|a, b| compare_paths(a, false, b, false, true));
             roots.push(TreeNode::branch(Node::UnversionedFiles, files.into_iter().map(|path| TreeNode::leaf(Node::Unversioned(path.clone()))).collect()));
         }
         self.changes_tree.update(cx, |tree, cx| {
@@ -961,12 +962,6 @@ const AMEND_LINK: &str = "last commit";
 
 
 
-
-/// Files sort by name, case-insensitively, then by path (`ChangesComparator`).
-fn file_sort_key(path: &Path) -> (String, String) {
-    let name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-    (name, path.to_string_lossy().to_lowercase())
-}
 
 /// The folder a file is in, as `VcsPresentablePath` shows it: relative to the project, or the
 /// project's name for files at its root.

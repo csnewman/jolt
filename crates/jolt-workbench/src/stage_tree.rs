@@ -19,6 +19,8 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::{tree, window};
 use jolt_ui::icons::nodes;
 
+use crate::changes_comparator::compare_paths;
+
 /// Untracked files over this many get a node of their own without the files
 /// (`ChangesBrowserSpecificNode.MANY_FILES_LIMIT_DEFAULT`).
 const MANY_FILES: usize = 1000;
@@ -300,7 +302,7 @@ fn folder_children(kind: Kind, folder: Folder, path: &Path) -> Vec<Node> {
             Node { id: NodeId::Directory(kind, sub_path), text, file: None, files, children }
         })
         .collect();
-    directories.sort_by_key(|node| sort_key(node_path(node)));
+    directories.sort_by(|a, b| compare_paths(node_path(a), true, node_path(b), true, true));
     let mut files: Vec<Node> = folder
         .files
         .into_iter()
@@ -312,7 +314,7 @@ fn folder_children(kind: Kind, folder: Folder, path: &Path) -> Vec<Node> {
             children: Vec::new(),
         })
         .collect();
-    files.sort_by_key(|node| sort_key(node_path(node)));
+    files.sort_by(|a, b| compare_paths(node_path(a), false, node_path(b), false, true));
     directories.extend(files);
     directories
 }
@@ -322,12 +324,6 @@ fn node_path(node: &Node) -> &Path {
         NodeId::Directory(_, path) | NodeId::File(_, _, path) => path,
         _ => Path::new(""),
     }
-}
-
-/// `ChangesComparator`: by name, case-insensitively, then by path.
-fn sort_key(path: &Path) -> (String, String) {
-    let name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-    (name, path.to_string_lossy().to_lowercase())
 }
 
 /// The visible rows, depth first: each node with its depth (the kinds at 1).
