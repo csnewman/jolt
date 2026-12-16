@@ -2755,6 +2755,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-git"
+version = "0.1.0"
+
+[[package]]
 name = "jolt-icons"
 version = "0.1.0"
 dependencies = [
@@ -2804,6 +2808,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "jolt-editor",
+ "jolt-git",
  "jolt-ui",
  "log",
 ]

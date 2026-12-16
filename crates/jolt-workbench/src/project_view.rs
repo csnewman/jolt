@@ -221,7 +221,7 @@ impl ProjectView {
         } else if row.is_dir {
             (nodes::FOLDER, false)
         } else {
-            (file_icon(&row.name), false)
+            (file_icon_for(&row.path), false)
         };
 
         let mut label = div()
@@ -423,6 +423,28 @@ fn display_location(path: &Path) -> String {
 }
 
 /// The icon for a file name, by extension. A stand-in for file type detection.
+/// A file's icon by its name and, for a name without a known type, its content
+/// (`FileTypeManagerImpl` detects plain text in files of unknown type).
+pub fn file_icon_for(path: &Path) -> &'static str {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let icon = file_icon(&name);
+    if icon != file_types::ANY_TYPE {
+        return icon;
+    }
+    let mut head = [0u8; 1024];
+    let read = std::fs::File::open(path).and_then(|mut file| std::io::Read::read(&mut file, &mut head)).unwrap_or(0);
+    // A character cut off at the end of the sample still counts as text.
+    let utf8 = match std::str::from_utf8(&head[..read]) {
+        Ok(_) => true,
+        Err(error) => error.error_len().is_none(),
+    };
+    if read > 0 && !head[..read].contains(&0) && utf8 {
+        file_types::TEXT
+    } else {
+        icon
+    }
+}
+
 pub fn file_icon(name: &str) -> &'static str {
     let lower = name.to_lowercase();
     let extension = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");

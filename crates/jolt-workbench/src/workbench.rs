@@ -33,6 +33,7 @@ use crate::island::{editor_island, island};
 use crate::project_view::file_icon;
 use crate::status_bar::{self, Crumb};
 use crate::main_toolbar::{self, MainToolbarModel};
+use crate::commit_view::CommitView;
 use crate::project_view::{OpenFile, ProjectView};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 
@@ -40,6 +41,7 @@ pub struct Workbench {
     toolbar: MainToolbarModel,
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
+    commit_view: Entity<CommitView>,
     editors: Entity<EditorArea>,
     /// Focus handles of the tool windows that have no focusable content of their own yet.
     focus_handles: HashMap<&'static str, FocusHandle>,
@@ -69,6 +71,11 @@ impl Workbench {
             cx.notify();
         });
         let editors_changed = cx.observe(&editors, |_, _, cx| cx.notify());
+        let commit_view = cx.new(|cx| CommitView::new(root.clone(), window, cx));
+        let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {
+            this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
+            cx.notify();
+        });
         editors.focus_handle(cx).focus(window, cx);
 
         Self {
@@ -80,12 +87,13 @@ impl Workbench {
                 .collect(),
             tool_windows: layout::default_layout(),
             project_view,
+            commit_view,
             editors,
             // `WindowInfoImpl.DEFAULT_WEIGHT` and the Project tool window's 0.25, of the frame.
             left_width: window.viewport_size().width * 0.25,
             right_width: window.viewport_size().width * 0.25,
             bottom_height: window.viewport_size().height * 0.33,
-            _subscriptions: vec![subscription, editors_changed],
+            _subscriptions: vec![subscription, editors_changed, commit_open],
         }
     }
 
@@ -98,6 +106,8 @@ impl Workbench {
     fn focus_handle_of(&self, id: &str, cx: &App) -> Option<FocusHandle> {
         if id == layout::PROJECT {
             Some(self.project_view.focus_handle(cx))
+        } else if id == "Commit" {
+            Some(self.commit_view.focus_handle(cx))
         } else {
             self.focus_handles.get(id).cloned()
         }
@@ -121,6 +131,9 @@ impl Workbench {
         if target.visible && self.is_active(id, window, cx) {
             self.hide_tool_window(id, window, cx);
             return;
+        }
+        if id == "Commit" && !target.visible {
+            self.commit_view.update(cx, |view, cx| view.refresh(cx));
         }
         for tw in &mut self.tool_windows {
             if tw.id == id {
@@ -273,6 +286,8 @@ impl Workbench {
 
         let content = if is_project {
             self.project_view.clone().into_any_element()
+        } else if id == "Commit" {
+            self.commit_view.clone().into_any_element()
         } else {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {

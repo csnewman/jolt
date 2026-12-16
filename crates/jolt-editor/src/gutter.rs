@@ -61,6 +61,11 @@ impl GutterLayout {
 impl GutterLayout {
     /// The layout without line numbers (`isLineNumbersShown` off): the gap before them, their
     /// area and the gap after them are left out.
+    /// No gutter, as an editor embedded in a component has (`EditorTextField`).
+    pub fn none() -> Self {
+        Self { line_numbers_x: 0., line_numbers_width: 0., width: 0., separator_x: 0. }
+    }
+
     pub fn without_line_numbers() -> Self {
         let width = EMPTY_ANNOTATION_AREA_WIDTH
             + ICONS_AREA_WIDTH

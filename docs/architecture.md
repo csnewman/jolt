@@ -50,6 +50,7 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-actions` | Actions and groups read from IntelliJ's bundled action descriptors, their texts from its message bundles and shortcuts from its keymaps; menus built from groups | `ActionPluginRegistrar.kt`, `DefaultActionGroup.java`, `MacOSDefaultKeymap.kt` |
 | `jolt-ui` | gpui building blocks: the active theme, `JBUI.CurrentTheme` metrics, icons, action buttons, separators; later popups, lists, trees, scrollbars, text fields | `platform/util/ui`, `platform/platform-api` UI components, Jewel |
 | `jolt-editor` | The text editor: rope-backed documents with IntelliJ's file size limits, line metrics, the New UI gutter, and painting of only the visible lines (text, line numbers, caret row, right margin, caret) | `editor/impl/view/EditorView.java`, `EditorPainter.java`, `EditorCaretPainter.java`, `EditorGutterLayout.java`, `EditorGutterComponentImpl.java` |
+| `jolt-git` | Git repositories: finds them, reads `HEAD`, and runs the `git` executable for status and commits, as git4idea does | `git4idea`: `GitChangesCollector.java`, `GitIndexStatusUtil.kt`, `GitRepositoryReader.kt`, `GitRepositoryCommitter.kt` |
 | `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 

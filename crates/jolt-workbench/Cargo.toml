@@ -10,5 +10,6 @@ publish.workspace = true
 anyhow.workspace = true
 gpui.workspace = true
 jolt-editor.workspace = true
+jolt-git.workspace = true
 jolt-ui.workspace = true
 log.workspace = true

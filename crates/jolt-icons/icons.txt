@@ -106,3 +106,12 @@ platform/platform-resources/src/themes/expUI/icons/dark/checkBoxFocused.svg
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxSelected.svg
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxSelectedDisabled.svg
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxSelectedFocused.svg
+platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelected.svg
+platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelectedDisabled.svg
+platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelectedFocused.svg
+platform/icons/src/expui/general/refresh.svg
+platform/icons/src/expui/vcs/revert.svg
+platform/icons/src/expui/vcs/diff.svg
+platform/icons/src/expui/vcs/shelve.svg
+platform/icons/src/expui/general/show.svg
+platform/icons/src/expui/general/history.svg

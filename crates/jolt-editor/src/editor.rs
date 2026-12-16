@@ -19,7 +19,7 @@ use gpui::{
     SharedString, ShapedLine, Styled, TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
 };
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
-use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection};
+use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection, prelude::FluentBuilder as _};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
 use crate::document::Document;
@@ -131,6 +131,9 @@ pub struct Editor {
     /// The find bar above the text, while open (the editor's header component).
     search_bar: Option<Entity<SearchBar>>,
     _search_bar_events: Option<gpui::Subscription>,
+    /// Embedded in a component (`EditorTextField`), with this placeholder while empty: no
+    /// gutter, caret row, right margin, error stripe or inspection widget.
+    embedded: Option<SharedString>,
 }
 
 /// A search over the editor (`SearchResults`): its matches as character ranges and the current
@@ -185,6 +188,8 @@ struct Colors {
     line_number_on_caret_row: Option<Hsla>,
     separator: Option<Hsla>,
     right_margin: Option<Hsla>,
+    /// `SimpleTextAttributes.GRAYED_ATTRIBUTES`: `UIUtil.getInactiveTextColor`.
+    placeholder: Hsla,
     selection: Hsla,
     selection_inactive: Hsla,
     /// `TEXT_SEARCH_RESULT_ATTRIBUTES`: the background and BOXED frame of find matches.
@@ -208,6 +213,7 @@ impl Colors {
             line_number_on_caret_row: theme.scheme_color("LINE_NUMBER_ON_CARET_ROW_COLOR"),
             separator: theme.scheme_color("INDENT_GUIDE"),
             right_margin: theme.scheme_color("RIGHT_MARGIN_COLOR"),
+            placeholder: theme.color_or("Component.infoForeground", 0x6F737A),
             // `SelectionModelImpl.getTextAttributes`: the inactive color while unfocused.
             selection: theme.scheme_color("SELECTION_BACKGROUND").unwrap_or(gpui::hsla(0.6, 0.6, 0.32, 1.)),
             selection_inactive: theme.scheme_color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
@@ -230,6 +236,7 @@ impl Colors {
 
 /// Everything a paint needs, taken from the editor and theme when it renders.
 struct Frame {
+    embedded: Option<SharedString>,
     document: Arc<Document>,
     scroll: Point<Pixels>,
     caret: Position,
@@ -257,6 +264,18 @@ struct Frame {
 }
 
 impl Editor {
+    /// Embeds the editor in a component (`EditorTextField`): no gutter, caret row, right margin,
+    /// error stripe or inspection widget, and `placeholder` while it is empty.
+    pub fn set_embedded(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.embedded = Some(placeholder.into());
+        cx.notify();
+    }
+
+    /// The document's whole text.
+    pub fn text(&self) -> String {
+        self.document.text(0, self.document.len_chars())
+    }
+
     pub fn new(document: Arc<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         cx.on_focus(&focus_handle, window, |this, _, cx| this.restart_blink(cx)).detach();
@@ -315,6 +334,7 @@ impl Editor {
             search: None,
             search_bar: None,
             _search_bar_events: None,
+            embedded: None,
         }
     }
 
@@ -390,7 +410,7 @@ impl Editor {
     fn clamp_scroll(&mut self, cx: &App) {
         let metrics = Self::metrics(cx);
         let (bounds, widest) = self.painted.get();
-        let gutter = gutter_layout(&self.document, cx);
+        let gutter = gutter_layout(&self.document, self.embedded.is_some(), cx);
         let range = scroll_ranges(&self.document, &metrics, bounds, widest, px(gutter.width), self.scroll);
         self.scroll.y = self.scroll.y.clamp(px(0.), range.0.max_offset());
         self.scroll.x = self.scroll.x.clamp(px(0.), range.1.max_offset());
@@ -682,7 +702,7 @@ impl Editor {
     fn position_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Position {
         let metrics = Self::metrics(cx);
         let (bounds, _) = self.painted.get();
-        let gutter = gutter_layout(&self.document, cx);
+        let gutter = gutter_layout(&self.document, self.embedded.is_some(), cx);
         let y = point.y - bounds.origin.y + self.scroll.y;
         let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(self.document.line_count() - 1);
         let x = point.x - bounds.origin.x - px(gutter.width) + self.scroll.x;
@@ -1091,6 +1111,7 @@ impl Editor {
         let metrics = Self::metrics(cx);
         let number_font_size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
         Frame {
+            embedded: self.embedded.clone(),
             document: self.document.clone(),
             scroll: self.scroll,
             caret: self.caret,
@@ -1161,12 +1182,13 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.frame(window, cx);
-        let gutter = gutter_layout(&self.document, cx);
+        let gutter = gutter_layout(&self.document, self.embedded.is_some(), cx);
         let (stripe, horizontal) = (self.stripe.clone(), self.horizontal.clone());
         let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
         let (status_hover, status_pressed, status_radius) =
             (frame.colors.status_hover, frame.colors.status_pressed, frame.colors.status_button_radius);
+        let embedded = self.embedded.clone();
         let main = div()
             .id("editor")
             .track_focus(&self.focus_handle)
@@ -1192,58 +1214,62 @@ impl Render for Editor {
                     .pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
                     .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| frame.paint(bounds, window, cx)).size_full()),
             )
-            // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
-            // text below the status panel; the horizontal bar from the gutter to the stripe over
-            // the text, or to the edge below it when opaque.
-            .child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .top(STATUS_PANEL_SIZE)
-                    .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
-                    .w(error_stripe::WIDTH)
-                    .child(self.stripe.clone()),
-            )
-            // The inspection widget (`TrafficLightButton`) at the top of the stripe's column. With
-            // no analysis to wait for, it shows `InspectionsOK`, analysis finished without
-            // problems. Its hover is the editor toolbar look (`EditorToolbarButtonLook`): the
-            // scheme's action button colors in a `Button.arc` rounded rectangle inside the insets.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .size(STATUS_PANEL_SIZE)
-                    .p(STATUS_TOOLBAR_BORDER)
-                    .child(
-                        div()
-                            .id("traffic-light")
-                            .group("traffic-light")
-                            .size_full()
-                            .p(STATUS_BUTTON_INSETS)
-                            .child(
-                                div()
-                                    .id("traffic-light-look")
-                                    .size_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(status_radius)
-                                    .group_hover("traffic-light", move |style| style.bg(status_hover))
-                                    .group_active("traffic-light", move |style| style.bg(status_pressed))
-                                    .child(jolt_ui::icon("expui/general/inspections/inspectionsOK.svg")),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(gutter.width))
-                    .right(if legacy { px(0.) } else { error_stripe::WIDTH })
-                    .bottom_0()
-                    .h(scrollbar::THICKNESS)
-                    .child(self.horizontal.clone()),
-            );
+            // An embedded editor has none of the file editor's decorations.
+            .when(embedded.is_none(), |main| {
+                main
+                // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
+                // text below the status panel; the horizontal bar from the gutter to the stripe over
+                // the text, or to the edge below it when opaque.
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top(STATUS_PANEL_SIZE)
+                        .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
+                        .w(error_stripe::WIDTH)
+                        .child(self.stripe.clone()),
+                )
+                // The inspection widget (`TrafficLightButton`) at the top of the stripe's column. With
+                // no analysis to wait for, it shows `InspectionsOK`, analysis finished without
+                // problems. Its hover is the editor toolbar look (`EditorToolbarButtonLook`): the
+                // scheme's action button colors in a `Button.arc` rounded rectangle inside the insets.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .size(STATUS_PANEL_SIZE)
+                        .p(STATUS_TOOLBAR_BORDER)
+                        .child(
+                            div()
+                                .id("traffic-light")
+                                .group("traffic-light")
+                                .size_full()
+                                .p(STATUS_BUTTON_INSETS)
+                                .child(
+                                    div()
+                                        .id("traffic-light-look")
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(status_radius)
+                                        .group_hover("traffic-light", move |style| style.bg(status_hover))
+                                        .group_active("traffic-light", move |style| style.bg(status_pressed))
+                                        .child(jolt_ui::icon("expui/general/inspections/inspectionsOK.svg")),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(gutter.width))
+                        .right(if legacy { px(0.) } else { error_stripe::WIDTH })
+                        .bottom_0()
+                        .h(scrollbar::THICKNESS)
+                        .child(self.horizontal.clone()),
+                )
+            });
         // The find bar is the editor's header (`EditorImpl.setHeaderComponent`): above the
         // gutter and text, across the editor's width.
         div().flex().flex_col().size_full().children(self.search_bar.clone()).child(main)
@@ -1256,8 +1282,11 @@ impl Frame {
         window.handle_input(&self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
         let line_height = self.metrics.line_height_px();
         let line_count = self.document.line_count();
-        let line_numbers = EditorSettings::get(cx).line_numbers;
-        let gutter = if line_numbers {
+        let embedded = self.embedded.is_some();
+        let line_numbers = EditorSettings::get(cx).line_numbers && !embedded;
+        let gutter = if embedded {
+            GutterLayout::none()
+        } else if line_numbers {
             GutterLayout::new(string_width(self.number_advance(&line_count.to_string(), window)))
         } else {
             GutterLayout::without_line_numbers()
@@ -1270,7 +1299,7 @@ impl Frame {
 
         // The caret row, across the gutter and the text (`paintCaretRowBackground` and the caret
         // row attributes of `IterationState`).
-        if let Some(color) = self.colors.caret_row
+        if let Some(color) = self.colors.caret_row.filter(|_| !embedded)
             && (first..last).contains(&self.caret.line)
         {
             window.paint_quad(fill(
@@ -1294,7 +1323,7 @@ impl Frame {
         }
 
         // The gutter's separator (`paintWhitespaceSeparator`).
-        if let Some(color) = self.colors.separator {
+        if let Some(color) = self.colors.separator.filter(|_| !embedded) {
             window.paint_quad(fill(
                 Bounds::new(point(bounds.origin.x + px(gutter.separator_x), bounds.origin.y), size(px(1.), bounds.size.height)),
                 color,
@@ -1302,7 +1331,7 @@ impl Frame {
         }
 
         // The right margin (`paintRightMargin`): `(int)(left inset + margin * space width)`.
-        if let Some(color) = self.colors.right_margin.filter(|_| EditorSettings::get(cx).right_margin) {
+        if let Some(color) = self.colors.right_margin.filter(|_| EditorSettings::get(cx).right_margin && !embedded) {
             let x = text_x + px((RIGHT_MARGIN as f32 * self.metrics.space_width).floor());
             if x >= text_area.origin.x {
                 window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)), color));
@@ -1340,6 +1369,14 @@ impl Frame {
                 if line == self.caret.line {
                     caret_x = Some(x + display.x_for_column(self.caret.column, &shaped, &self.metrics));
                 }
+            }
+            // An embedded editor's placeholder while it is empty (`EditorImpl.setPlaceholder`),
+            // in the grayed text color.
+            if let Some(placeholder) = self.embedded.clone().filter(|_| self.document.len_chars() == 0) {
+                let shaped = self.shape(placeholder, self.font_size, self.colors.placeholder, window);
+                let baseline = f32::from(line_top(0)) as i32 + self.metrics.ascent;
+                let origin = point(text_x, text_metrics.top_for_baseline(baseline));
+                shaped.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
             }
             caret_x
         });
@@ -1556,7 +1593,10 @@ fn char_byte(text: &str, char_index: usize) -> usize {
 }
 
 /// The gutter layout for a document, outside a paint.
-fn gutter_layout(document: &Document, cx: &App) -> GutterLayout {
+fn gutter_layout(document: &Document, embedded: bool, cx: &App) -> GutterLayout {
+    if embedded {
+        return GutterLayout::none();
+    }
     let theme = cx.theme();
     let size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
     let text_system = cx.text_system();
@@ -1741,7 +1781,7 @@ impl EntityInputHandler for Editor {
         // Where an input method puts its candidate window: the start of the range, by columns.
         let position = self.position_of(self.document.utf16_to_char(range_utf16.start));
         let metrics = Self::metrics(cx);
-        let gutter = gutter_layout(&self.document, cx);
+        let gutter = gutter_layout(&self.document, self.embedded.is_some(), cx);
         let x = element_bounds.origin.x + px(gutter.width) + px(position.column as f32 * metrics.space_width) - self.scroll.x;
         let y = element_bounds.origin.y + metrics.line_height_px() * position.line as f32 - self.scroll.y;
         Some(Bounds::new(point(x, y), size(px(metrics.space_width), metrics.line_height_px())))
