@@ -684,8 +684,10 @@ impl GitLogView {
         }
         let main_width = 2. * jolt_ui::action_toolbar::INSET_X + toolbar_items_width(&["Branch", "User", "Date", "Paths"], &font, font_size, window)
             + jolt_ui::action_toolbar::BUTTON_WIDTH;
-        // `VcsCherryPickAction`: with commits selected that Git can pick.
-        let toolbar = toolbar.button(ActionButton::new("log-cherry-pick", "new/cherryPick.svg").disabled(self.selected.is_none()));
+        // `VcsLogClassicFilterUi.createGraphComponent`: the graph options, a popup group
+        // (`VcsLogGraphOptionsChooserGroup`, `VcsLogIcons.IntelliSort`). The separator and the
+        // log toolbar group after it (`Vcs.Log.Toolbar.Internal`) show nothing in a tool window.
+        let toolbar = toolbar.button(ActionButton::new("log-graph-options", "new/intelliSort.svg").dropdown(true));
 
         // `Vcs.Log.Toolbar.RightCorner` (Resume Indexing shows only while indexing is paused).
         let mut corner = ActionToolbar::new("log-corner");

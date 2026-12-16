@@ -153,3 +153,4 @@ platform/icons/src/expui/general/questionDialog.svg
 platform/icons/src/expui/general/informationDialog.svg
 platform/icons/src/expui/general/warningDialog.svg
 platform/icons/src/expui/general/errorDialog.svg
+platform/vcs-log/impl/resources/icons/new/intelliSort.svg
