@@ -225,8 +225,9 @@ impl Render for AlertDialog {
         let theme = cx.theme();
         let background = theme.color_chain(&["AlertDialog.background", "Panel.background"], 0x26282C);
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
-        let border = theme.color_chain(&["Popup.borderColor", "Component.borderColor"], 0x33353B);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
+        // `WindowRoundedCornersManager.configure`: rounded, with the popup's border.
+        let (radius, border, inner) = crate::popup_menu::window_frame(cx);
         let title = title_metrics(cx);
         let message = message_metrics(cx);
         let text_x = LEFT + ICON_SIZE + ICON_GAP;
@@ -275,7 +276,7 @@ impl Render for AlertDialog {
             .on_action(cx.listener(Self::confirm))
             .size_full()
             .relative()
-            .rounded(px(10.))
+            .rounded(px(radius))
             .bg(background)
             .font(font)
             .text_color(foreground)
@@ -289,6 +290,9 @@ impl Render for AlertDialog {
             )
             .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
             // The window's border, over the content's outer pixels as the system draws it.
-            .child(div().absolute().inset_0().rounded(px(10.)).border_1().border_color(border))
+            .children(border.map(|border| div().absolute().inset_0().rounded(px(radius)).border_1().border_color(border)))
+            .children(inner.map(|inner| {
+                div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)
+            }))
     }
 }

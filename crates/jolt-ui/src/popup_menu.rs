@@ -700,6 +700,20 @@ pub fn window_overlay(
     .into_any_element()
 }
 
+/// The frame of a real window that looks like a popup (`WindowRoundedCornersManager.configure`
+/// on an undecorated dialog): its corner radius, the border JBR draws inside it and, on macOS
+/// in the dark, the faint line JBR leaves inside that. The system draws the window's outline, its
+/// highlight over the border and its shadow itself; on macOS it also rounds the window's corners
+/// with its own radius, which gpui cannot set as JBR does.
+pub fn window_frame(cx: &App) -> (f32, Option<Hsla>, Option<Hsla>) {
+    let dark = cx.theme().is_dark();
+    let colors = Colors::new(cx.theme());
+    let chrome = Chrome::new(dark, &colors);
+    let border = if cfg!(target_os = "macos") { dark.then_some(colors.border) } else { chrome.border };
+    let inner = chrome.system_frame.then(|| gpui::hsla(0., 0., 1., SYSTEM_INNER_HIGHLIGHT_ALPHA));
+    (chrome.radius, border, inner)
+}
+
 /// A popup window's frame (`OurPopupFactory`, `WindowRoundedCornersManager`): its background, its
 /// corners, border and shadow as the platform draws them; and the border's width, which takes a
 /// pixel of the content's insets.
@@ -713,14 +727,34 @@ pub fn popup_frame(background: Hsla, cx: &App) -> (gpui::Div, f32) {
         .when_some(chrome.border, |panel, color| panel.border_1().border_color(color))
         .rounded(px(chrome.radius))
         .when(chrome.shadow, |panel| {
-            // The window's system shadow. Not yet compared with IntelliJ's: the OS draws it.
+            // The window's system shadow, fitted to a screen capture of the reference build's
+            // popup: a Gaussian of 8 pixels, 30% black at its core, 4 pixels down.
             panel.shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.35),
+                color: gpui::hsla(0., 0., 0., 0.30),
                 offset: point(px(0.), px(4.)),
-                blur_radius: px(16.),
+                blur_radius: px(8.),
                 spread_radius: px(0.),
                 inset: false,
             }])
+        })
+        .when(chrome.system_frame, |panel| {
+            // Children sit inside the border, which paints over them: the outline goes two pixels
+            // out, a pixel outside the border, and the inner highlight just inside it.
+            let ring = |inset: f32, radius: f32, color: Hsla| {
+                div()
+                    .absolute()
+                    .left(px(inset))
+                    .top(px(inset))
+                    .right(px(inset))
+                    .bottom(px(inset))
+                    .rounded(px(radius))
+                    .border_1()
+                    .border_color(color)
+            };
+            let r = chrome.radius;
+            panel
+                .child(ring(-2., r + 1., gpui::hsla(0., 0., 0., SYSTEM_OUTLINE_ALPHA)))
+                .child(ring(0., r - 1., gpui::hsla(0., 0., 1., SYSTEM_INNER_HIGHLIGHT_ALPHA)))
         });
     (frame, border)
 }
@@ -832,19 +866,31 @@ struct Chrome {
     radius: f32,
     border: Option<Hsla>,
     shadow: bool,
+    /// macOS's dark window frame over the border JBR draws: a black outline just outside the
+    /// window and a faint white highlight on its outer two pixels inside.
+    system_frame: bool,
 }
 
 impl Chrome {
     fn new(dark: bool, colors: &Colors) -> Self {
         if cfg!(target_os = "macos") {
-            Self { radius: CORNER_RADIUS, border: dark.then_some(colors.border), shadow: true }
+            // macOS lays its highlight over the border JBR draws.
+            let border = colors.border.blend(gpui::hsla(0., 0., 1., SYSTEM_HIGHLIGHT_ALPHA));
+            Self { radius: CORNER_RADIUS, border: dark.then_some(border), shadow: true, system_frame: dark }
         } else if cfg!(target_os = "windows") {
-            Self { radius: CORNER_RADIUS, border: Some(colors.border), shadow: true }
+            Self { radius: CORNER_RADIUS, border: Some(colors.border), shadow: true, system_frame: false }
         } else {
-            Self { radius: 0., border: Some(colors.menu_border), shadow: false }
+            Self { radius: 0., border: Some(colors.menu_border), shadow: false, system_frame: false }
         }
     }
 }
+
+/// The window frame macOS draws around a dark popup window, as a screen capture of the reference
+/// build shows it: an outline 86% black a pixel outside, a highlight 8% white on the border pixel
+/// and about 1% on the pixel inside it.
+const SYSTEM_OUTLINE_ALPHA: f32 = 0.86;
+const SYSTEM_HIGHLIGHT_ALPHA: f32 = 0.08;
+const SYSTEM_INNER_HIGHLIGHT_ALPHA: f32 = 0.012;
 
 /// The menu's colors (`IdeaPopupMenuUI`, `BegMenuItemUI` and the theme's `MenuItem` keys).
 struct Colors {
