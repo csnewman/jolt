@@ -60,6 +60,12 @@ pub fn start(cx: &mut App) {
         loop {
             while let Ok((line, reply)) = incoming.try_recv() {
                 let answer = cx.update(|cx| state.handle(&line, cx));
+                // The platform's activation callback updates the window itself, so it runs here,
+                // with the app not borrowed.
+                #[cfg(target_os = "macos")]
+                if let Some(native) = state.fake_key.take() {
+                    fake_key::make_key(native);
+                }
                 let _ = reply.send(answer);
             }
             cx.background_executor().timer(Duration::from_millis(5)).await;
@@ -73,6 +79,9 @@ struct State {
     pressed: Option<MouseButton>,
     /// The window commands act on, as an index into the app's windows (`use N`).
     target: usize,
+    /// The native window `fakeactive` makes key once the command returns.
+    #[cfg(target_os = "macos")]
+    fake_key: Option<usize>,
 }
 
 impl State {
@@ -225,6 +234,15 @@ impl State {
                         .collect();
                     return Ok(format!("width={} {}", f32::from(width), chars.join(" ")));
                 }
+                // Whether the window draws as active (the platform's key window).
+                "active" => return Ok(format!("active={}", window.is_window_active())),
+                // Makes the window draw as active when the system can't activate the application
+                // (a locked screen): it reports itself key and its delegate hears it became key.
+                #[cfg(target_os = "macos")]
+                "fakeactive" => {
+                    self.fake_key = Some(fake_key::native_window(window).ok_or("no native window")?);
+                    return Ok("ok".into());
+                }
                 // Brings the application and this window to the front, so that it draws as active.
                 "activate" => {
                     cx.activate(true);
@@ -242,6 +260,103 @@ impl State {
             Ok(Ok(answer)) => answer,
             Ok(Err(error)) => format!("error: {error}"),
             Err(error) => format!("error: {error}"),
+        }
+    }
+}
+
+/// Fake activation for macOS: gpui takes a window's active state from `isKeyWindow`, asked when
+/// its delegate hears `windowDidBecomeKey:`. With the screen locked no window can become key, so
+/// the window's class answers `isKeyWindow` from a set of windows marked here, and the original
+/// answer for the rest.
+#[cfg(target_os = "macos")]
+mod fake_key {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+
+    use gpui::Window;
+    use objc2::ffi;
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::sel;
+
+    type IsKeyWindow = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
+
+    /// The windows answering YES, by address.
+    static KEY: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+    /// `isKeyWindow` as each patched class implemented it, by the class's address.
+    static ORIGINAL: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+
+    unsafe extern "C-unwind" fn is_key_window(this: *mut AnyObject, sel: Sel) -> Bool {
+        if KEY.lock().ok().and_then(|key| key.as_ref().map(|key| key.contains(&(this as usize)))).unwrap_or(false) {
+            return Bool::YES;
+        }
+        // The original of the nearest patched class (a subclass, such as one KVO makes, inherits it).
+        let original = ORIGINAL.lock().ok().and_then(|originals| {
+            let originals = originals.as_ref()?;
+            let mut class = unsafe { ffi::object_getClass(this) };
+            while !class.is_null() {
+                if let Some(&imp) = originals.get(&(class as usize)) {
+                    return Some(imp);
+                }
+                class = unsafe { ffi::class_getSuperclass(class) };
+            }
+            None
+        });
+        match original {
+            Some(imp) => unsafe { std::mem::transmute::<usize, IsKeyWindow>(imp)(this, sel) },
+            None => Bool::NO,
+        }
+    }
+
+    /// The window's `NSWindow`, by address.
+    pub(super) fn native_window(window: &Window) -> Option<usize> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        // SAFETY: the handle's view is the window's live content view, on the main thread.
+        let native: *mut AnyObject = unsafe { msg_send![view, window] };
+        (!native.is_null()).then_some(native as usize)
+    }
+
+    /// Marks the window key (and no other), and tells the delegates as AppKit would.
+    pub(super) fn make_key(native: usize) {
+        let window = native as *mut AnyObject;
+        // SAFETY: a live window from `native_window`, on the main thread; the replacement keeps
+        // the method's signature (its type encoding is the original's).
+        unsafe {
+            let class = ffi::object_getClass(window) as *mut AnyClass;
+            let sel = sel!(isKeyWindow);
+            {
+                let mut originals = ORIGINAL.lock().expect("originals");
+                let originals = originals.get_or_insert_with(HashMap::new);
+                if !originals.contains_key(&(class as usize)) {
+                    let method = ffi::class_getInstanceMethod(class, sel);
+                    let Some(original) = ffi::method_getImplementation(method) else { return };
+                    originals.insert(class as usize, original as usize);
+                    let replacement: Imp = std::mem::transmute::<IsKeyWindow, Imp>(is_key_window);
+                    ffi::class_replaceMethod(class, sel, replacement, ffi::method_getTypeEncoding(method));
+                }
+            }
+            let resigned: Vec<usize> = {
+                let mut key = KEY.lock().expect("key windows");
+                let key = key.get_or_insert_with(HashSet::new);
+                let others = key.iter().copied().filter(|&other| other != native).collect();
+                key.clear();
+                key.insert(native);
+                others
+            };
+            let nil: *mut AnyObject = std::ptr::null_mut();
+            for other in resigned {
+                let delegate: *mut AnyObject = msg_send![other as *mut AnyObject, delegate];
+                if !delegate.is_null() {
+                    let _: () = msg_send![delegate, windowDidResignKey: nil];
+                }
+            }
+            let delegate: *mut AnyObject = msg_send![window, delegate];
+            if !delegate.is_null() {
+                let _: () = msg_send![delegate, windowDidBecomeKey: nil];
+            }
         }
     }
 }
