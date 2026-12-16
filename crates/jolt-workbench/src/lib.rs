@@ -27,8 +27,11 @@ pub fn open_project(root: PathBuf, cx: &mut App) -> Task<anyhow::Result<WindowHa
     // Center the traffic lights vertically in the main toolbar.
     let toolbar_height = toolbar_theme::height(cx.theme());
     let traffic_light_y = (toolbar_height - px(14.)) / 2.;
+    // A fractional origin makes the window a pixel taller once macOS rounds its frame.
+    let mut bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+    bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             appears_transparent: true,

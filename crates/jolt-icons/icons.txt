@@ -89,3 +89,10 @@ platform/icons/src/expui/general/up.svg
 platform/icons/src/expui/general/down.svg
 platform/icons/src/expui/general/filter.svg
 platform/icons/src/expui/general/close.svg
+
+# Settings dialog
+platform/icons/src/expui/general/left.svg
+platform/icons/src/expui/general/right.svg
+platform/icons/src/expui/general/pin.svg
+platform/icons/src/expui/general/help.svg
+platform/icons/src/expui/general/projectConfigurable.svg

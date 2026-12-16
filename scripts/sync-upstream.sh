@@ -86,6 +86,15 @@ for keymap in '$default.xml' 'Mac OS X 10.5+.xml'; do
 done
 echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc -w <<< "$bundles" | tr -d ' ') bundles"
 
+# The message bundles that hold the Settings dialog's page names and descriptions, listed in
+# crates/jolt-settings/bundles.txt. Copied under crates/jolt-settings/upstream/ at their upstream paths.
+settings_dst="$root/crates/jolt-settings/upstream"
+clear_copies "$settings_dst"
+grep -v -e '^#' -e '^\s*$' "$root/crates/jolt-settings/bundles.txt" | while read -r bundle; do
+  path="$(grep -E "/messages/$bundle\.properties$" <<< "$all_files" | grep -v -E '/(test|testData)/' | head -1)"
+  if [[ -n "$path" ]]; then copy "$path" "$settings_dst/$path"; else echo "warning: no bundle $bundle" >&2; fi
+done
+
 # JetBrains Mono (SIL Open Font License 1.1), the weights Jolt uses. OFL.txt and README.md next to
 # the fonts are kept: OFL.txt comes from each font's own repository.
 fonts_dst="$root/crates/jolt-ui/fonts/jetbrains-mono"

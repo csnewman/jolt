@@ -16,7 +16,7 @@ pub use jolt_ui::PerformAction;
 const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
 
 /// Actions Jolt can run so far.
-const IMPLEMENTED: &[&str] = &["Exit"];
+const IMPLEMENTED: &[&str] = &["Exit", "ShowSettings"];
 
 struct Actions(ActionSystem);
 
@@ -38,6 +38,8 @@ pub fn init(cx: &mut App) {
     // modifier or a function key: plain keys belong to whatever has focus.
     let mut ids = HashSet::new();
     collect_ids(&system.registry.menu(MAIN_MENU), &mut ids);
+    // The app menu's own items, which macOS puts outside the main menu.
+    ids.insert("ShowSettings".to_owned());
     let mut bindings = vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -78,6 +80,13 @@ pub fn init(cx: &mut App) {
 fn perform(id: &str, cx: &mut App) {
     match id {
         "Exit" => cx.quit(),
+        "ShowSettings" => {
+            let project = cx
+                .active_window()
+                .and_then(|window| window.downcast::<jolt_workbench::Workbench>())
+                .and_then(|window| window.read(cx).ok().map(|workbench| workbench.project_name()));
+            jolt_settings::open(project, cx);
+        }
         _ => log::info!("action {id} is not ported yet"),
     }
 }
@@ -141,7 +150,7 @@ fn set_menus(cx: &mut App) {
     let mut menus = vec![Menu::new("Jolt").items([
         MenuItem::action("About Jolt", PerformAction { id: "About".into() }).disabled(true),
         MenuItem::separator(),
-        MenuItem::action("Settings…", PerformAction { id: "ShowSettings".into() }).disabled(true),
+        MenuItem::action("Settings…", PerformAction { id: "ShowSettings".into() }),
         MenuItem::separator(),
         MenuItem::os_submenu("Services", SystemMenuType::Services),
         MenuItem::separator(),

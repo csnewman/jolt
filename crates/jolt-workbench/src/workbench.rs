@@ -50,6 +50,11 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    /// The project's name, as the main toolbar shows it.
+    pub fn project_name(&self) -> SharedString {
+        self.toolbar.project_name.clone()
+    }
+
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project_name: SharedString = root
             .file_name()

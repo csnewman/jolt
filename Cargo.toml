@@ -12,6 +12,7 @@ publish = false
 jolt-actions = { path = "crates/jolt-actions" }
 jolt-editor = { path = "crates/jolt-editor" }
 jolt-icons = { path = "crates/jolt-icons" }
+jolt-settings = { path = "crates/jolt-settings" }
 jolt-theme = { path = "crates/jolt-theme" }
 jolt-ui = { path = "crates/jolt-ui" }
 jolt-workbench = { path = "crates/jolt-workbench" }

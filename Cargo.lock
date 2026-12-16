@@ -2726,6 +2726,7 @@ dependencies = [
  "gpui_platform",
  "jolt-actions",
  "jolt-editor",
+ "jolt-settings",
  "jolt-theme",
  "jolt-ui",
  "jolt-workbench",
@@ -2758,6 +2759,17 @@ name = "jolt-icons"
 version = "0.1.0"
 dependencies = [
  "jolt-theme",
+ "rust-embed",
+]
+
+[[package]]
+name = "jolt-settings"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "jolt-actions",
+ "jolt-ui",
+ "log",
  "rust-embed",
 ]
 

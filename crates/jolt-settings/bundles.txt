@@ -1,0 +1,14 @@
+# Message bundles copied from intellij-community by scripts/sync-upstream.sh for the Settings dialog's
+# page names and group descriptions.
+ApplicationBundle
+CodeInsightBundle
+DiffBundle
+FileTypesBundle
+IdeBundle
+KeyMapBundle
+LangBundle
+OptionsBundle
+ToolsBundle
+UIBundle
+VcsBundle
+VcsLogBundle

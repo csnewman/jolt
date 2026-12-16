@@ -1,0 +1,71 @@
+//! The Settings dialog (`com.intellij.openapi.options.newEditor`) and its pages.
+
+mod dialog;
+pub mod registry;
+
+use gpui::{
+    App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+};
+
+pub use dialog::SettingsDialog;
+
+/// The open Settings window, if any: `ShowSettings` brings it forward rather than opening another.
+#[derive(Default)]
+struct OpenDialog(Option<WindowHandle<SettingsDialog>>);
+
+impl Global for OpenDialog {}
+
+/// The dialog's title: "Settings – <project>" (`SettingsNonModalDialog`).
+pub(crate) struct DialogTitle(pub SharedString);
+
+impl Global for DialogTitle {}
+
+/// Registers the dialog's key bindings. Call once at startup.
+pub fn init(cx: &mut App) {
+    dialog::bind_keys(cx);
+}
+
+/// `ShowSettingsAction`: opens the Settings dialog centered over the active window, or brings the
+/// open one forward.
+pub fn open(project: Option<SharedString>, cx: &mut App) {
+    if let Some(handle) = cx.default_global::<OpenDialog>().0
+        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
+    }
+    let title: SharedString = match &project {
+        Some(project) => format!("{} \u{2013} {project}", dialog::TITLE).into(),
+        None => dialog::TITLE.into(),
+    };
+    cx.set_global(DialogTitle(title.clone()));
+    let content = size(dialog::WIDTH, dialog::HEIGHT);
+    let center = cx
+        .active_window()
+        .and_then(|window| window.update(cx, |_, window, _| window.bounds().center()).ok());
+    let mut bounds = match center {
+        Some(center) => Bounds::centered_at(center, content),
+        None => Bounds::centered(None, content, cx),
+    };
+    // A fractional origin makes the window a pixel taller once macOS rounds its frame.
+    bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.), (dialog::TITLE_BAR_HEIGHT - px(14.)) / 2.)),
+        }),
+        window_min_size: Some(size(px(400.), px(300.))),
+        ..Default::default()
+    };
+    let task = cx.open_window(options, |window, cx| cx.new(|cx| SettingsDialog::new(window, cx)));
+    cx.spawn(async move |cx| match task.await {
+        Ok(handle) => cx.update(|cx| {
+            // The tree has the focus when the dialog opens.
+            handle.update(cx, |dialog, window, cx| dialog.focus_tree(window, cx)).ok();
+            cx.set_global(OpenDialog(Some(handle)));
+        }),
+        Err(error) => log::error!("cannot open the Settings dialog: {error:#}"),
+    })
+    .detach();
+}

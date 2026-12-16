@@ -10,6 +10,8 @@
 //!   the screen is locked or the window is hidden. Every command draws a frame first, since none
 //!   are drawn while the screen is locked.
 //! - `resize W H`: resizes the window's content; `size`: the window's content size.
+//! - `windows`: how many windows are open; `use N`: the window the commands act on, by the order
+//!   they opened (0, the first, by default).
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -69,6 +71,8 @@ pub fn start(cx: &mut App) {
 #[derive(Default)]
 struct State {
     pressed: Option<MouseButton>,
+    /// The window commands act on, as an index into the app's windows (`use N`).
+    target: usize,
 }
 
 impl State {
@@ -76,7 +80,17 @@ impl State {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let Some((&command, args)) = parts.split_first() else { return "error: empty command".into() };
         let number = |index: usize| args.get(index).and_then(|value| value.parse::<f32>().ok());
-        let Some(window) = cx.windows().first().copied() else { return "error: no window".into() };
+        match command {
+            "windows" => return format!("{} windows, using {}", cx.windows().len(), self.target),
+            "use" => {
+                self.target = number(0).map_or(0, |index| index as usize);
+                return "ok".into();
+            }
+            _ => {}
+        }
+        let Some(window) = cx.windows().get(self.target).or(cx.windows().first()).copied() else {
+            return "error: no window".into();
+        };
         let result = window.update(cx, |_, window: &mut Window, cx: &mut App| -> Result<String, String> {
             let at = || match (number(0), number(1)) {
                 (Some(x), Some(y)) => Ok(point(px(x), px(y))),

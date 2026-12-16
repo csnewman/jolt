@@ -25,6 +25,7 @@ fn main() {
             jolt_ui::init(jolt_theme::default_theme_id(true), cx).expect("the default theme loads");
         }
         jolt_workbench::init(cx);
+        jolt_settings::init(cx);
         menus::init(cx);
 
         cx.on_window_closed(|cx, _| {

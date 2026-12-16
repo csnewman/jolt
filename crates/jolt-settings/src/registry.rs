@@ -1,0 +1,351 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/options/ex/ConfigurableExtensionPointUtil.java
+// - platform/platform-impl/src/com/intellij/openapi/options/ex/Weighted.java
+// - platform/platform-impl/resources/intellij.platform.ide.impl.xml (the groupConfigurable and page declarations)
+// - platform/lang-impl/resources/intellij.platform.lang.impl.xml (the page declarations)
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/configurable/VcsManagerConfigurable.java (its children)
+
+//! The Settings dialog's pages: IntelliJ's groups (`groupConfigurable`) and the platform pages Jolt
+//! shows, declared with IntelliJ's ids, parents, weights and message keys, and built into a tree as
+//! `ConfigurableExtensionPointUtil` builds it: each group's children sorted by weight, highest
+//! first, then by name (`Weighted.COMPARATOR`).
+//!
+//! Pages of IntelliJ's own plugins (Java, Kotlin, Gradle, ...) are left out; pages Jolt has not
+//! ported yet are listed, so the dialog has IntelliJ's shape, and show an empty page.
+
+use std::cmp::Ordering;
+
+use jolt_actions::Bundles;
+use rust_embed::RustEmbed;
+
+#[derive(RustEmbed)]
+#[folder = "upstream/"]
+struct Upstream;
+
+/// A group (`groupConfigurable`): its name and description come from `OptionsBundle`
+/// (`configurable.group.<id>.settings.display.name` and `.description`).
+struct GroupDecl {
+    id: &'static str,
+    parent: &'static str,
+    weight: i32,
+}
+
+/// A page: its parent (a group or page id), its `groupWeight` and its name's bundle and key.
+struct PageDecl {
+    id: &'static str,
+    parent: &'static str,
+    weight: i32,
+    bundle: &'static str,
+    key: &'static str,
+}
+
+const fn page(id: &'static str, parent: &'static str, weight: i32, bundle: &'static str, key: &'static str) -> PageDecl {
+    PageDecl { id, parent, weight, bundle, key }
+}
+
+/// The pages declared as `projectConfigurable`: the tree marks them, and their children, with the
+/// project icon (`SettingsTreeView.findConfigurableProject`).
+const PROJECT_PAGES: &[&str] = &[
+    "preferences.general",
+    "reference.settings.ide.settings.file-colors",
+    "project.scopes",
+    "preferences.pathVariables",
+    "preferences.sourceCode",
+    "Errors",
+    "fileTemplates",
+    "File.Encoding",
+    "inlay.hints",
+    "editor.reader.mode",
+    "project.propVCSSupport.Mappings",
+    "actions.on.save",
+];
+
+const ROOT: &str = "root";
+const IDE: &str = "messages.IdeBundle";
+const APPLICATION: &str = "messages.ApplicationBundle";
+const VCS: &str = "messages.VcsBundle";
+
+/// `intellij.platform.ide.impl.xml`: the groups Jolt has pages in.
+const GROUPS: &[GroupDecl] = &[
+    GroupDecl { id: "appearance", parent: ROOT, weight: 70 },
+    GroupDecl { id: "editor", parent: ROOT, weight: 60 },
+    GroupDecl { id: "language", parent: ROOT, weight: 20 },
+    GroupDecl { id: "tools", parent: ROOT, weight: 10 },
+];
+
+/// The pages, from the platform's descriptors (`applicationConfigurable`, `projectConfigurable`,
+/// `editorOptionsProvider`) and the children `VcsManagerConfigurable` adds.
+const PAGES: &[PageDecl] = &[
+    // Appearance & Behavior.
+    page("preferences.lookFeel", "appearance", 150, IDE, "title.appearance"),
+    page("preferences.accessibility", "appearance", 140, IDE, "configurable.AccessibilityConfigurable.display.name"),
+    page("preferences.customizations", "appearance", 130, IDE, "title.customizations"),
+    page("preferences.general", "appearance", 120, IDE, "title.general"),
+    page("consents", "preferences.general", 0, IDE, "consent.configurable"),
+    page("ide.date.format", "preferences.general", 0, IDE, "date.time.format.configurable"),
+    page("http.proxy", "preferences.general", 0, IDE, "http.proxy.configurable"),
+    page("preferences.language.and.region", "preferences.general", 0, IDE, "title.language.and.region"),
+    page("http.certificates", "preferences.general", 0, "messages.UIBundle", "configurable.CertificateConfigurable.display.name"),
+    page("preferences.updates", "preferences.general", 0, IDE, "updates.settings.title"),
+    page("reference.settings.ide.settings.file-colors", "appearance", 112, IDE, "configurable.file.colors"),
+    page("project.scopes", "appearance", 111, IDE, "scopes.display.name"),
+    page("reference.settings.ide.settings.notifications", "appearance", 110, IDE, "configurable.notifications.name"),
+    page("reference.idesettings.quicklists", "appearance", 0, IDE, "configurable.quick.lists.name"),
+    page("trusted.hosts", "appearance", 0, IDE, "configurable.trusted.hosts.display.name"),
+    page("preferences.pathVariables", "appearance", -10, APPLICATION, "title.path.variables"),
+    // Keymap.
+    page("preferences.keymap", ROOT, 65, "messages.KeyMapBundle", "keymap.display.name"),
+    // Editor.
+    page("preferences.editor", "editor", 190, APPLICATION, "title.editor"),
+    page("editor.preferences.appearance", "preferences.editor", 0, APPLICATION, "tab.editor.settings.appearance"),
+    page("editor.breadcrumbs", "preferences.editor", 0, APPLICATION, "configurable.breadcrumbs"),
+    page("editor.preferences.completion", "preferences.editor", 0, APPLICATION, "title.code.completion"),
+    page("editor.preferences.folding", "preferences.editor", 0, APPLICATION, "group.code.folding"),
+    page("editor.preferences.tabs", "preferences.editor", 0, APPLICATION, "configurable.editor.tabs.display.name"),
+    page("editor.preferences.gutterIcons", "preferences.editor", 0, IDE, "configurable.GutterIconsConfigurable.display.name"),
+    page("editor.preferences.smartKeys", "preferences.editor", 0, APPLICATION, "group.smart.keys"),
+    page("editor.stickyLines", "preferences.editor", 0, APPLICATION, "configurable.sticky.lines"),
+    page("preferences.editor.code.editing", "editor", 189, APPLICATION, "title.code.editing"),
+    page("editor.preferences.fonts.default", "editor", 188, IDE, "configurable.font.name"),
+    page("reference.settingsdialog.IDE.editor.colors", "editor", 180, APPLICATION, "title.colors.and.fonts"),
+    page("preferences.sourceCode", "editor", 170, IDE, "configurable.CodeStyle.display.name"),
+    page("Errors", "editor", 160, "messages.CodeInsightBundle", "configurable.InspectionToolsConfigurable.display.name"),
+    page("fileTemplates", "editor", 150, IDE, "title.file.templates"),
+    page("File.Encoding", "editor", 140, IDE, "file.encodings.configurable"),
+    page("editing.templates", "editor", 130, "messages.CodeInsightBundle", "templates.settings.page.title"),
+    page("preferences.fileTypes", "editor", 120, "messages.FileTypesBundle", "filetype.settings.title"),
+    page("inlay.hints", "editor", 1, APPLICATION, "settings.hints"),
+    page("preferences.intentionPowerPack", "editor", 0, "messages.CodeInsightBundle", "intention.settings"),
+    page("editor.reader.mode", "editor", 0, "messages.LangBundle", "title.reader.mode"),
+    page("preferences.toDoOptions", "editor", 0, IDE, "title.todo"),
+    // Plugins.
+    page("preferences.pluginManager", ROOT, 55, IDE, "title.plugins"),
+    // Version Control.
+    page("project.propVCSSupport.Mappings", ROOT, 45, VCS, "version.control.main.configurable.name"),
+    page("project.propVCSSupport.Confirmation", "project.propVCSSupport.Mappings", 0, VCS, "configurable.VcsGeneralConfigurationConfigurable.display.name"),
+    page("project.propVCSSupport.DirectoryMappings", "project.propVCSSupport.Mappings", 0, VCS, "configurable.VcsDirectoryConfigurationPanel.display.name"),
+    page("project.propVCSSupport.Issue.Navigation", "project.propVCSSupport.Mappings", 0, VCS, "configurable.IssueNavigationConfigurationPanel.display.name"),
+    page("project.propVCSSupport.ChangelistConflict", "project.propVCSSupport.Mappings", 0, VCS, "configurable.ChangelistConflictConfigurable.display.name"),
+    page("project.propVCSSupport.CommitDialog", "project.propVCSSupport.Mappings", 0, VCS, "commit.dialog.configurable"),
+    page("Shelf.Project.Settings", "project.propVCSSupport.Mappings", 0, VCS, "shelf.tab"),
+    page("file.status.colors", "project.propVCSSupport.Mappings", 0, APPLICATION, "title.file.status.colors"),
+    page("vcs.log", "project.propVCSSupport.Mappings", 0, "messages.VcsLogBundle", "vcs.log.settings.group.title"),
+    // Languages & Frameworks.
+    page("analysis.ignore.defaults", "language", 0, "messages.LangBundle", "analysis.ignore.settings.defaults.display.name"),
+    // Tools.
+    page("actions.on.save", "tools", 0, IDE, "actions.on.save.page.title"),
+    page("diff.base", "tools", 0, "messages.DiffBundle", "configurable.DiffSettingsConfigurable.display.name"),
+    page("preferences.externalTools", "tools", 0, "messages.ToolsBundle", "tools.settings.title"),
+    page("reference.settings.ide.settings.web.browsers", "tools", 0, IDE, "browsers.settings"),
+    // Advanced Settings.
+    page("advanced.settings", ROOT, 0, APPLICATION, "title.advanced.settings"),
+];
+
+/// A node of the tree: a group, whose page lists its children, or a page.
+#[derive(Clone, Debug)]
+pub struct SettingsNode {
+    pub id: &'static str,
+    pub name: String,
+    /// A group's description (`configurable.group.<id>.settings.description`).
+    pub description: Option<String>,
+    pub is_group: bool,
+    /// Its settings belong to the project (`projectConfigurable`).
+    pub project_level: bool,
+    weight: i32,
+    pub children: Vec<SettingsNode>,
+}
+
+impl SettingsNode {
+    /// The node with `id` in this subtree, and the path of names to it.
+    pub fn find(&self, id: &str) -> Option<&SettingsNode> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.children.iter().find_map(|child| child.find(id))
+    }
+}
+
+/// The bundled message bundles the pages' names come from.
+pub fn bundles() -> Bundles {
+    let mut bundles = Bundles::default();
+    for path in Upstream::iter() {
+        if let Some(file) = Upstream::get(&path)
+            && let Ok(text) = std::str::from_utf8(&file.data)
+            && let Some((_, name)) = path.strip_suffix(".properties").and_then(|p| p.rsplit_once("/messages/"))
+        {
+            bundles.insert(format!("messages.{name}"), text);
+        }
+    }
+    bundles
+}
+
+/// The tree's top level (`ConfigurableExtensionPointUtil.buildGroupTree`), its children sorted.
+pub fn build_tree(bundles: &Bundles) -> Vec<SettingsNode> {
+    build_children(ROOT, bundles)
+}
+
+fn build_children(parent: &str, bundles: &Bundles) -> Vec<SettingsNode> {
+    let options = "messages.OptionsBundle";
+    let mut children: Vec<SettingsNode> = GROUPS
+        .iter()
+        .filter(|group| group.parent == parent)
+        .map(|group| SettingsNode {
+            id: group.id,
+            name: text(bundles, options, &format!("configurable.group.{}.settings.display.name", group.id)),
+            description: bundles
+                .get(options, &format!("configurable.group.{}.settings.description", group.id))
+                .map(plain_text),
+            is_group: true,
+            project_level: false,
+            weight: group.weight,
+            children: build_children(group.id, bundles),
+        })
+        .chain(PAGES.iter().filter(|page| page.parent == parent).map(|page| SettingsNode {
+            id: page.id,
+            name: text(bundles, page.bundle, page.key),
+            description: None,
+            is_group: false,
+            project_level: PROJECT_PAGES.contains(&page.id),
+            weight: page.weight,
+            children: build_children(page.id, bundles),
+        }))
+        .collect();
+    children.sort_by(|a, b| b.weight.cmp(&a.weight).then_with(|| natural_compare(&a.name, &b.name)));
+    children
+}
+
+fn text(bundles: &Bundles, bundle: &str, key: &str) -> String {
+    match bundles.get(bundle, key) {
+        Some(value) => without_mnemonic(value),
+        None => {
+            log::warn!("no {key} in {bundle}");
+            key.to_owned()
+        }
+    }
+}
+
+/// `BundleBase.replaceMnemonicAmpersand` for display: `\&` is a literal `&`; another `&` (or
+/// `&&`) marks the mnemonic, which names do not show.
+fn without_mnemonic(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'&') => {
+                chars.next();
+                out.push('&');
+            }
+            '&' => {
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A description's text: its HTML tags left out and its whitespace collapsed.
+fn plain_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `StringUtil.naturalCompare`: case-insensitive, with runs of digits compared as numbers, and
+/// case only breaking ties.
+pub fn natural_compare(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut digits = String::new();
+                    while let Some(ch) = it.peek().copied().filter(char::is_ascii_digit) {
+                        digits.push(ch);
+                        it.next();
+                    }
+                    digits
+                };
+                let (m, n) = (take(&mut x), take(&mut y));
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                match m.len().cmp(&n.len()).then_with(|| m.cmp(n)) {
+                    Ordering::Equal => {}
+                    other => return other,
+                }
+            }
+            (Some(c), Some(d)) => {
+                match c.to_lowercase().cmp(d.to_lowercase()) {
+                    Ordering::Equal => {}
+                    other => return other,
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(nodes: &[SettingsNode]) -> Vec<&str> {
+        nodes.iter().map(|node| node.name.as_str()).collect()
+    }
+
+    #[test]
+    fn top_level_follows_weights() {
+        let tree = build_tree(&bundles());
+        assert_eq!(
+            names(&tree),
+            [
+                "Appearance & Behavior",
+                "Keymap",
+                "Editor",
+                "Plugins",
+                "Version Control",
+                "Languages & Frameworks",
+                "Tools",
+                "Advanced Settings"
+            ]
+        );
+    }
+
+    #[test]
+    fn children_sort_by_weight_then_name() {
+        let tree = build_tree(&bundles());
+        let editor = tree.iter().find(|node| node.id == "editor").unwrap();
+        assert_eq!(&names(&editor.children)[..4], ["General", "Code Editing", "Font", "Color Scheme"]);
+        let general = editor.find("preferences.editor").unwrap();
+        assert_eq!(
+            names(&general.children),
+            ["Appearance", "Breadcrumbs", "Code Completion", "Code Folding", "Editor Tabs", "Gutter Icons", "Smart Keys", "Sticky Lines"]
+        );
+        let vcs = tree.iter().find(|node| node.id == "project.propVCSSupport.Mappings").unwrap();
+        assert_eq!(
+            names(&vcs.children),
+            ["Changelists", "Commit", "Confirmation", "Directory Mappings", "File Status Colors", "Issue Navigation", "Log", "Shelf"]
+        );
+        assert!(editor.description.as_deref().unwrap().starts_with("Personalize source code appearance"));
+    }
+
+    #[test]
+    fn natural_order() {
+        assert_eq!(natural_compare("a2", "a10"), Ordering::Less);
+        assert_eq!(natural_compare("abc", "ABD"), Ordering::Less);
+    }
+}

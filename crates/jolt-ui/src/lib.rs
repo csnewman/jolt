@@ -4,6 +4,7 @@
 //! the UI needs (the equivalent of `JBUI.CurrentTheme`), and the components draw with them.
 
 mod action_button;
+pub mod button;
 pub mod current_theme;
 pub mod fonts;
 mod icon;
