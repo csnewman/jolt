@@ -173,6 +173,10 @@ impl Workbench {
             position,
             move |this, id, window, cx| match id.as_ref() {
                 "ChangesView.Refresh" => this.commit_view.update(cx, |view, cx| view.refresh(cx)),
+                "CopyReferencePopupGroup" => {
+                    let position = this.commit_view.read(cx).changes_popup_location(cx).unwrap_or_default();
+                    this.show_copy_reference(&context.file, position, window, cx);
+                }
                 // `RollbackAction`: the selected changes, checked in the Rollback Changes dialog.
                 "ChangesView.Revert" => {
                     if let Some(vcs) = &context.file.vcs {
@@ -273,33 +277,10 @@ impl Workbench {
             // `DeleteHandler`: the safe delete dialog, then the file to the trash.
             "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
             "RevealIn" => context_menus::reveal(&context.path),
-            // `CopyReferencePopup`: a list of what to copy, under the selection.
+            // `CopyReferencePopup`: a list of what to copy, under the Project view's selection.
             "CopyReferencePopupGroup" => {
-                let entries = context_menus::copy_reference_entries(context, cx);
-                let texts: std::collections::HashMap<SharedString, String> = entries
-                    .iter()
-                    .filter_map(|entry| match entry {
-                        jolt_ui::list_popup::ListEntry::Item(item) => {
-                            context_menus::copy_reference(&item.id, context, &self.root).map(|text| (item.id.clone(), text))
-                        }
-                        jolt_ui::list_popup::ListEntry::Separator => None,
-                    })
-                    .collect();
                 let position = self.project_view.read(cx).popup_location(cx).unwrap_or_default();
-                jolt_ui::popup_menu::ContextMenu::show_list(
-                    self,
-                    |this| &mut this.context_menu,
-                    Some("Copy Path/Reference\u{2026}".into()),
-                    entries,
-                    position,
-                    move |_, id, _, cx| {
-                        if let Some(text) = texts.get(&id) {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-                        }
-                    },
-                    window,
-                    cx,
-                );
+                self.show_copy_reference(context, position, window, cx);
             }
             "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path),
             // `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
@@ -397,6 +378,34 @@ impl Workbench {
                     })
                     .ok();
             },
+            cx,
+        );
+    }
+
+    /// `CopyReferencePopup`: the list of what to copy for a file, at `position`.
+    fn show_copy_reference(&mut self, context: &FileContext, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = context_menus::copy_reference_entries(context, cx);
+        let texts: std::collections::HashMap<SharedString, String> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                jolt_ui::list_popup::ListEntry::Item(item) => {
+                    context_menus::copy_reference(&item.id, context, &self.root).map(|text| (item.id.clone(), text))
+                }
+                jolt_ui::list_popup::ListEntry::Separator => None,
+            })
+            .collect();
+        jolt_ui::popup_menu::ContextMenu::show_list(
+            self,
+            |this| &mut this.context_menu,
+            Some("Copy Path/Reference\u{2026}".into()),
+            entries,
+            position,
+            move |_, id, _, cx| {
+                if let Some(text) = texts.get(&id) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                }
+            },
+            window,
             cx,
         );
     }

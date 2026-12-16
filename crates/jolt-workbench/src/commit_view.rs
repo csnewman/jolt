@@ -418,6 +418,11 @@ impl CommitView {
         self.absolute(path)
     }
 
+    /// Where a popup for the changes tree's selection shows, in window coordinates.
+    pub(crate) fn changes_popup_location(&self, cx: &App) -> Option<gpui::Point<gpui::Pixels>> {
+        self.changes_tree.read(cx).popup_location()
+    }
+
     /// The project's folder.
     pub(crate) fn root(&self) -> &Path {
         &self.root
