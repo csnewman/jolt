@@ -35,8 +35,8 @@ use crate::status_bar::{self, Crumb};
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::commit_view::CommitView;
 use crate::log_view::GitLogView;
-use crate::commit_view::ShowChangesMenu;
-use crate::context_menus::{self, ChangesContext, ChangesNode, FileContext};
+use crate::commit_view::{ShowChangesMenu, ShowStageMenu};
+use crate::context_menus::{self, ChangesContext, ChangesNode, FileContext, StageContext};
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 
@@ -106,6 +106,9 @@ impl Workbench {
         let changes_menu = cx.subscribe_in(&commit_view, window, |this, _, event: &ShowChangesMenu, window, cx| {
             this.show_changes_menu(event.position, window, cx);
         });
+        let stage_menu = cx.subscribe_in(&commit_view, window, |this, _, event: &ShowStageMenu, window, cx| {
+            this.show_stage_menu(event.position, window, cx);
+        });
         editors.focus_handle(cx).focus(window, cx);
 
         Self {
@@ -129,7 +132,7 @@ impl Workbench {
             right_weight: 0.25,
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
-            _subscriptions: vec![subscription, project_menu, editors_changed, commit_open, changes_menu],
+            _subscriptions: vec![subscription, project_menu, editors_changed, commit_open, changes_menu, stage_menu],
         }
     }
 
@@ -188,6 +191,56 @@ impl Workbench {
                     }
                 }
                 _ => this.perform_on_file(&id, &context.file, window, cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The staging area tree's popup menu (`Git.Stage.Tree.Menu`) for its selection.
+    fn show_stage_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::stage_tree::Kind;
+        let files = self.commit_view.read(cx).stage_selection(cx);
+        if files.is_empty() {
+            return;
+        }
+        let has = |kind: Kind| files.iter().any(|(k, ..)| *k == kind);
+        let absolute: Vec<PathBuf> = files.iter().map(|(.., path)| self.commit_view.read(cx).absolute_path(path)).collect();
+        let on_disk: Vec<PathBuf> = absolute.iter().filter(|path| path.exists()).cloned().collect();
+        let context = StageContext {
+            staged: has(Kind::Staged),
+            unstaged: has(Kind::Unstaged),
+            untracked: has(Kind::Untracked),
+            conflicted: has(Kind::Conflicted),
+            on_disk,
+        };
+        let entries = context_menus::stage_menu(&context, cx);
+        jolt_ui::popup_menu::ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |this, id, window, cx| {
+                // `StagingAreaOperation`s on the files of their kinds.
+                let paths = |kinds: &[Kind]| -> Vec<PathBuf> {
+                    files.iter().filter(|(kind, ..)| kinds.contains(kind)).map(|(.., path)| path.clone()).collect()
+                };
+                match id.as_ref() {
+                    "Git.Stage.Add" => {
+                        let paths = paths(&[Kind::Unstaged, Kind::Untracked]);
+                        this.commit_view.update(cx, |view, cx| view.stage_operation(true, paths, cx));
+                    }
+                    "Git.Stage.Reset" => {
+                        let paths = paths(&[Kind::Staged]);
+                        this.commit_view.update(cx, |view, cx| view.stage_operation(false, paths, cx));
+                    }
+                    "EditSource" => {
+                        if let [file] = context.on_disk.as_slice() {
+                            this.editors.update(cx, |editors, cx| editors.open(file.clone(), window, cx));
+                        }
+                    }
+                    _ => log::info!("action {id} is not ported yet"),
+                }
             },
             window,
             cx,

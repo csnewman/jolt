@@ -2847,6 +2847,7 @@ dependencies = [
  "gpui",
  "jolt-editor",
  "jolt-git",
+ "jolt-icons",
  "jolt-ui",
  "log",
 ]

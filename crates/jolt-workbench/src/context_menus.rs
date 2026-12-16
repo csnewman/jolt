@@ -10,6 +10,11 @@
 // - plugins/git4idea/backend/src/index/actions/GitStageShowVersionAction.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ChangesViewPopupJumpToSource.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/AbstractCommitChangesAction.kt
+// - plugins/git4idea/backend/src/index/actions/GitFileStatusNodeAction.kt
+// - plugins/git4idea/backend/src/index/actions/StagingAreaOperation.kt
+// - plugins/git4idea/backend/src/index/actions/GitStageStashFilesAction.kt
+// - plugins/git4idea/backend/src/index/actions/GitStageConflictActions.kt
+// - plugins/git4idea/backend/src/index/actions/GitStageDiffAction.kt
 
 //! The IDE's popup menus for files: what the selection is (`DataContext`), and how each action
 //! presents itself for it (`AnAction.update`): hidden where it does not apply, its text for the
@@ -279,6 +284,100 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         item.enabled = true;
     }
     true
+}
+
+/// What a right click in the staging area's tree selected: the kinds of its file nodes
+/// (`GitStageDataKeys.GIT_FILE_STATUS_NODES`).
+pub(crate) struct StageContext {
+    pub staged: bool,
+    pub unstaged: bool,
+    pub untracked: bool,
+    pub conflicted: bool,
+    /// The selected nodes' files that are on disk.
+    pub on_disk: Vec<PathBuf>,
+}
+
+/// The staging area tree's popup menu (`Git.Stage.Tree.Menu`).
+pub(crate) fn stage_menu(context: &StageContext, cx: &App) -> Vec<MenuEntry> {
+    present(ActionGroups::entries("Git.Stage.Tree.Menu", cx), &|item| present_stage(item, context))
+}
+
+fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
+    let tracked = context.staged || context.unstaged || context.conflicted;
+    let any = tracked || context.untracked;
+    let on_disk = !context.on_disk.is_empty();
+    match item.id.as_ref() {
+        // `GitStageConflictAction`s: unmerged files.
+        "Git.Stage.Merge" => {
+            item.text = "Merge\u{2026}".into();
+            return context.conflicted;
+        }
+        "Git.Stage.AcceptTheirs" => {
+            item.text = "Accept Theirs".into();
+            return context.conflicted;
+        }
+        "Git.Stage.AcceptYours" => {
+            item.text = "Accept Yours".into();
+            return context.conflicted;
+        }
+        // `StagingAreaOperation`s, each for the files of its kinds.
+        "Git.Stage.Add" => {
+            item.text = "Stage".into();
+            item.icon = action_icon("AllIcons.General.Add");
+            item.enabled = true;
+            return context.unstaged || context.untracked;
+        }
+        "Git.Stage.Add.No.Content" => {
+            item.text = "Stage Without Content".into();
+            return context.untracked;
+        }
+        "Git.Stage.Reset" => {
+            item.text = "Unstage".into();
+            item.icon = action_icon("AllIcons.General.Remove");
+            item.enabled = true;
+            return context.staged;
+        }
+        "Git.Stage.Stash.Files" => {
+            item.text = "Stash Files".into();
+            return any;
+        }
+        "Git.Stage.Revert" => {
+            item.text = "Rollback".into();
+            item.icon = action_icon("AllIcons.Actions.Rollback");
+            return context.unstaged;
+        }
+        "$Delete" => {
+            item.text = "Delete\u{2026}".into();
+            return on_disk;
+        }
+        // `updateStageDiffAvailability`: files that are not ignored.
+        "Diff.ShowDiff" | "Git.Stage.ThreeSideDiff" => return any,
+        "Diff.ShowStandaloneDiff" => {
+            item.text = "Show Diff in a New Tab".into();
+            return any;
+        }
+        "EditSource" => {
+            item.enabled = context.on_disk.len() == 1;
+            return on_disk;
+        }
+        "ChangesView.CreatePatchFromChanges" | "ChangesView.CreatePatchToClipboard" => return any,
+        "Vcs.ShowTabbedFileHistory" => return tracked,
+        "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
+            if !on_disk {
+                return false;
+            }
+            if item.submenu.is_some() {
+                item.enabled = true;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// An icon an action sets in code (`StagingAreaOperation.icon`), by its `AllIcons` field.
+fn action_icon(reference: &str) -> MenuIcon {
+    jolt_icons::action_icon(reference).map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()))
 }
 
 /// The paste group's Paste action, whose shortcut and icon the group shows.

@@ -136,6 +136,13 @@ pub struct ShowChangesMenu {
 
 impl EventEmitter<ShowChangesMenu> for CommitView {}
 
+/// Emitted for a right click on a node of the staging area's tree, which selected it.
+pub struct ShowStageMenu {
+    pub position: gpui::Point<gpui::Pixels>,
+}
+
+impl EventEmitter<ShowStageMenu> for CommitView {}
+
 impl gpui::Focusable for CommitView {
     /// The tree shown (`ChangesViewPanel.getPreferredFocusableComponent`).
     fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
@@ -185,10 +192,10 @@ impl CommitView {
             };
             Tree::new(stage_layout, renderer, cx).smart_expander(true)
         });
-        cx.subscribe(&stage_tree, |this, _, event: &TreeEvent<NodeId>, cx| {
-            if let TreeEvent::Activated(NodeId::File(_, _, path)) = event {
-                cx.emit(OpenFile(this.absolute(path)));
-            }
+        cx.subscribe(&stage_tree, |this, _, event: &TreeEvent<NodeId>, cx| match event {
+            TreeEvent::Activated(NodeId::File(_, _, path)) => cx.emit(OpenFile(this.absolute(path))),
+            TreeEvent::ContextMenu { id: Some(_), position } => cx.emit(ShowStageMenu { position: *position }),
+            _ => {}
         })
         .detach();
         let mut view = Self {
@@ -390,6 +397,24 @@ impl CommitView {
             Node::Unversioned(_) => ChangesNode::Unversioned,
         };
         Some((kind, self.files(&node).iter().map(|path| self.absolute(path)).collect()))
+    }
+
+    /// The staging tree's selection for its popup menu: the files under the selected node, each
+    /// with the kind it is listed as and its path from the repository root.
+    pub(crate) fn stage_selection(&self, cx: &App) -> Vec<(Kind, Option<FileStatus>, PathBuf)> {
+        let Some(id) = self.stage_tree.read(cx).selected() else { return Vec::new() };
+        let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return Vec::new() };
+        node.all_files().into_iter().map(|file| (file.kind, file.status, file.path.clone())).collect()
+    }
+
+    /// Stages or unstages files from the repository root, as the staging tree's hover buttons do.
+    pub(crate) fn stage_operation(&mut self, add: bool, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.perform(if add { Operation::Add } else { Operation::Reset }, paths, cx);
+    }
+
+    /// A path from the repository root as an absolute path.
+    pub(crate) fn absolute_path(&self, path: &Path) -> PathBuf {
+        self.absolute(path)
     }
 
     /// The project's folder.
