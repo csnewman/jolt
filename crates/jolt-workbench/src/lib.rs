@@ -1,6 +1,7 @@
 //! The IDE frame: the window of an open project.
 
 mod annotate;
+mod changes_ui;
 mod commit_view;
 mod context_menus;
 mod dialogs;
@@ -10,6 +11,7 @@ mod log_graph;
 mod log_view;
 mod main_toolbar;
 mod project_view;
+mod rollback_dialog;
 mod stage_tree;
 mod status_bar;
 mod tool_window;

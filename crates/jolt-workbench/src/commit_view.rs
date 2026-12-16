@@ -48,7 +48,6 @@ use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
 const TREE_INSET_X: f32 = 12.;
 const TREE_INSET_Y: f32 = 4.;
 /// The inclusion check box's width in a row (`ThreeStateCheckBox`).
-const CHECKBOX_WIDTH: f32 = 24.;
 /// `ChangesViewCommitPanelSplitter`: the changes take this much of the height.
 const PROPORTION: f32 = 0.6;
 /// The staging area's splitter (`git.stage.tree.message.splitter`, vertical).
@@ -649,31 +648,10 @@ impl CommitView {
                     .append(Fragment::new(format!("{thin_space}{}", presentable_parent(&self.root, path)), grey))
             }
         };
-        let checkbox_icon = match self.inclusion(node) {
-            Some(true) => "dark/checkBoxSelected.svg",
-            Some(false) => "dark/checkBox.svg",
-            None => "dark/checkBoxIndeterminateSelected.svg",
-        };
         let check_node = node.clone();
-        div()
-            .relative()
-            .size_full()
-            .child(
-                // The check box takes the press (`CheckboxTreeHelper`), so the row keeps its
-                // selection.
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px((state.row_height - jolt_ui::checkbox::ICON_SIZE) / 2.))
-                    .size(px(jolt_ui::checkbox::ICON_SIZE))
-                    .child(icon(checkbox_icon).size(px(jolt_ui::checkbox::ICON_SIZE)))
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                        view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
-                    }),
-            )
-            .child(div().absolute().top_0().bottom_0().left(px(CHECKBOX_WIDTH)).right_0().child(cell))
-            .into_any_element()
+        crate::changes_ui::inclusion_cell(self.inclusion(node), cell, state.row_height, move |cx| {
+            view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
+        })
     }
 
     /// The commit legend (`CommitLegendComponent`) at the status row's right: what the commit
@@ -681,37 +659,14 @@ impl CommitView {
     fn render_legend(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme();
         let (added, modified, deleted, unversioned) = self.legend_counts();
-        let added_number = match (added, unversioned) {
-            (0, 0) => String::new(),
-            (new, 0) | (0, new) => format_int(new),
-            (new, unversioned) => format!("{}+{}", format_int(new), format_int(unversioned)),
-        };
-        let number = |count: usize| if count > 0 { format_int(count) } else { String::new() };
-        let chunks = [
-            (added_number, "added", "+", FileStatus::Added),
-            (number(modified), "modified", "*", FileStatus::Modified),
-            (number(deleted), "deleted", "-", FileStatus::Deleted),
-        ];
-        let chunks: Vec<_> = chunks.into_iter().filter(|(value, ..)| !value.is_empty()).collect();
-        if chunks.is_empty() {
+        let counts = crate::changes_ui::LegendCounts { added, modified, deleted, unversioned };
+        let available = self.width - 1. - 12. - STATUS_TOOLBAR_WIDTH;
+        let texts = crate::changes_ui::legend_fragments(counts, Some(available), window, cx);
+        if texts.is_empty() {
             return None;
         }
-        let full: Vec<String> = chunks.iter().map(|(value, label, ..)| format!("{value} {label}")).collect();
-        let font = gpui::font(theme.ui_font_family.clone());
-        let full_width = f32::from(jolt_ui::text_metrics::java_string_width(&full.join(SEPARATOR), &font, theme.ui_font_size, window));
-        let available = self.width - 1. - 12. - STATUS_TOOLBAR_WIDTH;
-        let compact = full_width > available;
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(STATUS_HEIGHT as i32);
-        let foreground = window_theme::foreground(theme);
-        let mut texts = Vec::new();
-        for (i, (value, label, compact_label, status)) in chunks.into_iter().enumerate() {
-            if i > 0 {
-                texts.push(Fragment::new(SEPARATOR, foreground));
-            }
-            let text = if compact { format!("{compact_label}{value}") } else { format!("{value} {label}") };
-            texts.push(Fragment::new(text, status_color(Some(status), theme)));
-        }
         let width = jolt_ui::colored_text::fragments_width(&texts, window, cx);
         // Right-aligned in the space the amend toolbar leaves, inside the panel's 12 pixel inset
         // and the component's 1 pixel border; clipped by that space when it is too narrow.
@@ -885,21 +840,7 @@ impl Render for CommitView {
 /// The amend link's text for amending the last commit (`dropdown.link.amend`).
 const AMEND_LINK: &str = "last commit";
 
-/// `CommitLegendComponent`'s separator.
-const SEPARATOR: &str = "   ";
 
-/// `"%,d"`: a count with thousands separators.
-fn format_int(count: usize) -> String {
-    let digits = count.to_string();
-    let mut text = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
 
 
 /// Files sort by name, case-insensitively, then by path (`ChangesComparator`).

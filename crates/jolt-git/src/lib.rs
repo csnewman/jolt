@@ -286,6 +286,46 @@ impl Repository {
         self.run(&mut command).map(|_| ())
     }
 
+    /// Rolls changes back to `HEAD` (`GitRollbackEnvironment.rollbackChanges`): an added file leaves
+    /// the index (`git rm --cached -f`), and is deleted too with `delete_added`; a moved file's old
+    /// path comes back and its new one leaves the index and the disk; other files are checked out
+    /// from `HEAD`, index and work tree.
+    pub fn rollback(&self, changes: &[Change], delete_added: bool) -> Result<()> {
+        let mut unindex = Vec::new();
+        let mut unversion = Vec::new();
+        let mut revert = Vec::new();
+        let mut delete = Vec::new();
+        for change in changes {
+            match (change.status, &change.old_path) {
+                (FileStatus::Added, None) => unversion.push(change.path.clone()),
+                (_, Some(old)) => {
+                    revert.push(old.clone());
+                    unindex.push(change.path.clone());
+                    delete.push(change.path.clone());
+                }
+                _ => revert.push(change.path.clone()),
+            }
+        }
+        for paths in [&unindex, &unversion] {
+            if !paths.is_empty() {
+                self.run(self.git().args(["rm", "--cached", "-f", "--"]).args(paths.iter()))?;
+            }
+        }
+        if delete_added {
+            delete.extend(unversion);
+        }
+        for path in delete {
+            let path = self.root.join(path);
+            if path.exists() {
+                std::fs::remove_file(&path).map_err(|error| Error(format!("cannot delete {}: {error}", path.display())))?;
+            }
+        }
+        if !revert.is_empty() {
+            self.run(self.git().args(["checkout", "HEAD", "--"]).args(revert.iter()))?;
+        }
+        Ok(())
+    }
+
     /// Drops the unstaged changes of `paths`, the work tree taking the index's state
     /// (`GitFileUtils.revertUnstagedPaths`: `git checkout -- paths`).
     pub fn revert_unstaged(&self, paths: &[PathBuf]) -> Result<()> {
@@ -711,6 +751,42 @@ mod tests {
         changes.sort();
         assert_eq!(changes, [("a.txt".into(), FileStatus::Modified), ("b.txt".into(), FileStatus::Deleted)]);
         assert_eq!(status.unversioned, [PathBuf::from("c.txt")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rolls_changes_back_to_head() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-rollback-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("gone.txt"), "gone\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+
+        // Modified (staged and not), deleted, and added.
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        git(&["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "unstaged\n").unwrap();
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        git(&["add", "new.txt"]);
+
+        let repository = Repository::discover(&dir).unwrap();
+        let changes = repository.status().unwrap().changes;
+        assert_eq!(changes.len(), 3);
+        repository.rollback(&changes, true).unwrap();
+        assert!(repository.status_records().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a\n");
+        assert!(dir.join("gone.txt").exists());
+        assert!(!dir.join("new.txt").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

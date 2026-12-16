@@ -44,15 +44,29 @@ pub struct DialogButton {
     pub label: SharedString,
     /// The default action (`DEFAULT_ACTION`), filled, and performed by Enter.
     pub default: bool,
+    /// Whether the action is enabled, read as the dialog renders (`Action.setEnabled`).
+    enabled: Option<std::rc::Rc<EnabledCheck>>,
 }
+
+type EnabledCheck = dyn Fn(&App) -> bool;
 
 impl DialogButton {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: false }
+        Self { label: label.into(), default: false, enabled: None }
     }
 
     pub fn default(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: true }
+        Self { label: label.into(), default: true, enabled: None }
+    }
+
+    /// Enabled while `enabled` holds, as the content's state changes.
+    pub fn enabled_when(mut self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+        self.enabled = Some(std::rc::Rc::new(enabled));
+        self
+    }
+
+    fn is_enabled(&self, cx: &App) -> bool {
+        self.enabled.as_ref().is_none_or(|enabled| enabled(cx))
     }
 }
 
@@ -89,6 +103,8 @@ pub struct DialogOptions {
     pub content_size: Size<f32>,
     pub buttons: Vec<DialogButton>,
     pub help: bool,
+    /// The component that has the focus when the dialog opens (`getPreferredFocusedComponent`).
+    pub focus: Option<FocusHandle>,
 }
 
 impl DialogWrapper {
@@ -116,11 +132,12 @@ impl DialogWrapper {
             is_minimizable: false,
             ..Default::default()
         };
-        let DialogOptions { title, content, buttons, help, .. } = options;
+        let DialogOptions { title, content, buttons, help, focus, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
         cx.open_window(window_options, move |window, cx| {
             let dialog = cx.new(|cx| Self { title, content, buttons, help, on_close: Some(on_close), focus_handle: cx.focus_handle() });
-            window.focus(&dialog.focus_handle(cx), cx);
+            let focus = focus.unwrap_or_else(|| dialog.focus_handle(cx));
+            window.focus(&focus, cx);
             dialog
         })
         .detach();
@@ -139,7 +156,7 @@ impl DialogWrapper {
     }
 
     fn confirm(&mut self, _: &ConfirmDialog, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.buttons.iter().position(|button| button.default) {
+        if let Some(index) = self.buttons.iter().position(|button| button.default && button.is_enabled(cx)) {
             self.close(DialogResult::Button(index), window, cx);
         }
     }
@@ -176,6 +193,7 @@ impl Render for DialogWrapper {
                 let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
                 let element = Button::new(("dialog-button", index), button.label.clone())
                     .default_button(button.default)
+                    .enabled(button.is_enabled(cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
                     .into_any_element();
                 gap.into_iter().chain(std::iter::once(element))

@@ -189,7 +189,10 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         }
         "Compare.Selected" | "Show.Current.Revision" => return file && vcs.tracked,
         "Git.CompareWithBranch" | "Vcs.ShowTabbedFileHistory" => return vcs.tracked,
-        "ChangesView.Revert" => return changed,
+        "ChangesView.Revert" => {
+            item.enabled = true;
+            return changed;
+        }
         // `GitStageShowVersionAction` and the staging comparisons, with the staging area.
         "Git.Stage.Show.Staged" | "Git.Stage.Compare.Local.Staged" | "Git.Stage.Compare.Three.Versions" => return vcs.staging && file && vcs.tracked,
         "Git.ResolveConflicts" | "Git.RevertResolved" => return vcs.conflicted,
@@ -244,7 +247,8 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
     match item.id.as_ref() {
         // `AbstractCommitChangesAction`: the commit of the selected files.
         "CheckinFiles" => item.text = if single { "Commit File\u{2026}" } else { "Commit Files\u{2026}" }.into(),
-        "ChangesView.Revert" | "Diff.ShowDiff" => {}
+        "ChangesView.Revert" => item.enabled = true,
+        "Diff.ShowDiff" => {}
         "ChangesView.Move" => {
             item.text = if single { "Move to Another Changelist\u{2026}" } else { "Move Files to Another Changelist\u{2026}" }.into()
         }

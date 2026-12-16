@@ -173,6 +173,14 @@ impl Workbench {
             position,
             move |this, id, window, cx| match id.as_ref() {
                 "ChangesView.Refresh" => this.commit_view.update(cx, |view, cx| view.refresh(cx)),
+                // `RollbackAction`: the selected changes, checked in the Rollback Changes dialog.
+                "ChangesView.Revert" => {
+                    if let Some(vcs) = &context.file.vcs {
+                        let root = vcs.repository.root().to_path_buf();
+                        let paths = context.files.iter().filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf)).collect();
+                        this.show_rollback(vcs.repository.clone(), paths, window, cx);
+                    }
+                }
                 // `ChangesViewPopupJumpToSourceAction`: the file in the editor.
                 "ChangesView.EditSource" => {
                     if let [file] = context.files.as_slice() {
@@ -255,6 +263,13 @@ impl Workbench {
     /// Runs a file action from a popup menu.
     fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
         match id {
+            // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
+            "ChangesView.Revert" => {
+                if let Some(vcs) = &context.vcs {
+                    let paths = if context.is_directory { Vec::new() } else { vec![vcs.relative.clone()] };
+                    self.show_rollback(vcs.repository.clone(), paths, window, cx);
+                }
+            }
             // `DeleteHandler`: the safe delete dialog, then the file to the trash.
             "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
             "RevealIn" => context_menus::reveal(&context.path),
@@ -294,6 +309,7 @@ impl Workbench {
             content_size,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
             help: true,
+            focus: None,
         };
         jolt_ui::dialog::DialogWrapper::open(
             options,
@@ -308,6 +324,48 @@ impl Workbench {
                         this.project_view.update(cx, |view, cx| view.refresh(cx));
                         this.editors.update(cx, |editors, cx| editors.close_missing(cx));
                         this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                    })
+                    .ok();
+            },
+            cx,
+        );
+    }
+
+    /// `RollbackChangesDialog.rollbackChanges`: the repository's changes, `include` (paths from its
+    /// root) checked; Rollback rolls the checked ones back.
+    fn show_rollback(&mut self, repository: jolt_git::Repository, include: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let content = cx.new(|cx| crate::rollback_dialog::RollbackDialog::new(repository, &root, &include, cx));
+        let focus = content.read(cx).tree_focus(cx);
+        let enabled = content.downgrade();
+        let result_content = content.clone();
+        let workbench = cx.weak_entity();
+        let options = jolt_ui::dialog::DialogOptions {
+            title: "Rollback Changes".into(),
+            content: content.into(),
+            content_size: crate::rollback_dialog::RollbackDialog::preferred_size(),
+            buttons: vec![
+                jolt_ui::dialog::DialogButton::new("Close"),
+                jolt_ui::dialog::DialogButton::default("Rollback")
+                    .enabled_when(move |cx| enabled.upgrade().is_some_and(|content| content.read(cx).has_included())),
+            ],
+            help: false,
+            focus: Some(focus),
+        };
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |result, cx| {
+                if result != jolt_ui::dialog::DialogResult::Button(1) {
+                    return;
+                }
+                if let Err(error) = result_content.read(cx).rollback() {
+                    log::error!("cannot roll back: {error}");
+                }
+                workbench
+                    .update(cx, |this, cx| {
+                        this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                        this.project_view.update(cx, |view, cx| view.refresh(cx));
                     })
                     .ok();
             },
