@@ -2,10 +2,12 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaCheckBoxUI.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaCheckBoxBorder.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaRadioButtonUI.java
 
 //! A check box (`DarculaCheckBoxUI`): the theme's 24 pixel box icon at its top left, then the text
 //! 4 pixels after it, so 28 pixels in, on a baseline 17 pixels down; 25 pixels tall with insets
-//! (4, 4, 4, 0) around the visible box and text.
+//! (4, 4, 4, 0) around the visible box and text. A radio button (`DarculaRadioButtonUI`) is laid
+//! out the same way with the theme's radio icons.
 
 use gpui::{
     App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
@@ -33,12 +35,18 @@ pub struct CheckBox {
     checked: bool,
     enabled: bool,
     focused: bool,
+    radio: bool,
     on_toggle: Option<ToggleHandler>,
 }
 
 impl CheckBox {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
-        Self { id: id.into(), label: label.into(), checked, enabled: true, focused: false, on_toggle: None }
+        Self { id: id.into(), label: label.into(), checked, enabled: true, focused: false, radio: false, on_toggle: None }
+    }
+
+    /// A radio button: selecting it reports `true`; a selected one does not report.
+    pub fn radio(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Self {
+        Self { radio: true, ..Self::new(id, label, selected) }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -68,15 +76,17 @@ impl RenderOnce for CheckBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let width = Self::width(&self.label, window, cx);
         let theme = cx.theme();
-        // `LafIconLookup`: checkBox[Selected][Focused|Disabled].
-        let icon = match (self.checked, self.enabled, self.focused) {
-            (false, false, _) => "dark/checkBoxDisabled.svg",
-            (true, false, _) => "dark/checkBoxSelectedDisabled.svg",
-            (false, true, false) => "dark/checkBox.svg",
-            (false, true, true) => "dark/checkBoxFocused.svg",
-            (true, true, false) => "dark/checkBoxSelected.svg",
-            (true, true, true) => "dark/checkBoxSelectedFocused.svg",
+        // `LafIconLookup`: checkBox|radio, then [Selected][Focused|Disabled].
+        let base = if self.radio { "radio" } else { "checkBox" };
+        let state = match (self.checked, self.enabled, self.focused) {
+            (false, false, _) => "Disabled",
+            (true, false, _) => "SelectedDisabled",
+            (false, true, false) => "",
+            (false, true, true) => "Focused",
+            (true, true, false) => "Selected",
+            (true, true, true) => "SelectedFocused",
         };
+        let icon = format!("dark/{base}{state}.svg");
         let color = if self.enabled {
             theme.color_or("CheckBox.foreground", 0xD1D3D9)
         } else {
@@ -104,6 +114,7 @@ impl RenderOnce for CheckBox {
                     .child(self.label),
             );
         if self.enabled
+            && !(self.radio && self.checked)
             && let Some(handler) = self.on_toggle
         {
             let checked = self.checked;

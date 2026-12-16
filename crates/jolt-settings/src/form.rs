@@ -23,6 +23,8 @@ pub const SMALL_ROW_GAP: f32 = 8.;
 pub const MEDIUM_ROW_GAP: f32 = 20.;
 /// `verticalCommentBottomGap`.
 pub const COMMENT_BOTTOM_GAP: f32 = 2.;
+/// `buttonGroupHeaderBottomGap`.
+pub const BUTTON_GROUP_HEADER_BOTTOM_GAP: f32 = 2.;
 
 /// A component's visual padding: the part of its bounds outside what is drawn (focus room).
 #[derive(Clone, Copy, Default)]
@@ -55,6 +57,8 @@ pub struct Cell {
     pub is_panel: bool,
     /// Placed at the top of its row (`align(TOP)`), not centered.
     pub align_top: bool,
+    /// No gap below (`VerticalComponentGap(bottom = false)`), as a buttons group's title has.
+    pub no_bottom_gap: bool,
     /// The texts the settings search's spotlight looks for in it: a label's or a check box's
     /// text, a button's, or a combo box's items.
     pub search: Vec<SharedString>,
@@ -73,6 +77,7 @@ impl Cell {
             is_toggle: false,
             is_panel: false,
             align_top: false,
+            no_bottom_gap: false,
             search: Vec::new(),
         }
     }
@@ -145,6 +150,11 @@ impl Cell {
         self
     }
 
+    pub fn no_bottom_gap(mut self) -> Self {
+        self.no_bottom_gap = true;
+        self
+    }
+
     /// A nested panel (`panel { … }`): its rows laid out on their own grid, `width` wide when
     /// given (a two-column row's shared column); no gaps above or below it.
     pub fn panel(rows: Vec<Row>, width: Option<f32>, window: &Window, cx: &App) -> Self {
@@ -201,11 +211,13 @@ pub struct Row {
     pub separator: Option<SharedString>,
     /// A comment under the row above, `offset` pixels further in (to a check box's text).
     pub comment: Option<(SharedString, f32)>,
+    /// `RowLayout.INDEPENDENT`: the label is not in the labels' column; the cells follow it.
+    pub independent: bool,
 }
 
 impl Row {
     pub fn new(cells: Vec<Cell>) -> Self {
-        Self { label: None, cells, indent: 0, top_gap: 0., bottom_gap: 0., separator: None, comment: None }
+        Self { label: None, cells, indent: 0, top_gap: 0., bottom_gap: 0., separator: None, comment: None, independent: false }
     }
 
     /// `group(title)` / `groupRowsRange(title)`: the title row, 20 pixels below what precedes it.
@@ -226,6 +238,12 @@ impl Row {
 
     pub fn labeled(label: impl Into<SharedString>, cells: Vec<Cell>) -> Self {
         Self { label: Some(label.into()), ..Self::new(cells) }
+    }
+
+    /// `layout(RowLayout.INDEPENDENT)`.
+    pub fn independent(mut self) -> Self {
+        self.independent = true;
+        self
     }
 
     pub fn top_gap(mut self, gap: f32) -> Self {
@@ -257,6 +275,7 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
         .collect();
     let label_column = rows
         .iter()
+        .filter(|(row, _)| !row.independent)
         .filter_map(|(row, label)| {
             let label = label.as_ref()?;
             let to_toggle = row.cells.first().is_some_and(|cell| cell.is_toggle);
@@ -320,6 +339,7 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
 
         // The row's height: the deepest reach above and below the shared baseline.
         let gaps = |cell: &Cell| if cell.is_panel { 0. } else { COMPONENT_GAP };
+        let bottom_gaps = |cell: &Cell| if cell.no_bottom_gap { 0. } else { gaps(cell) };
         let mut above: f32 = 0.;
         let mut below: f32 = 0.;
         let mut centered: f32 = 0.;
@@ -328,15 +348,16 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
             match cell.baseline {
                 Some(baseline) => {
                     above = above.max(baseline as f32 + gaps(cell) - cell.padding.top);
-                    below = below.max(cell.height - baseline as f32 + gaps(cell) - cell.padding.bottom);
+                    below = below.max(cell.height - baseline as f32 + bottom_gaps(cell) - cell.padding.bottom);
                 }
-                None => centered = centered.max(visible + 2. * gaps(cell)),
+                None => centered = centered.max(visible + gaps(cell) + bottom_gaps(cell)),
             }
         }
         let row_height = (above + below).max(centered);
 
         let mut x = row.indent as f32 * INDENT;
         let count = cells.len();
+        let toggles: Vec<bool> = cells.iter().map(|cell| cell.is_toggle).collect();
         for (cell_index, cell) in cells.into_iter().enumerate() {
             let visible_width = cell.width - cell.padding.left - cell.padding.right;
             let cell_x = x - cell.padding.left;
@@ -345,7 +366,7 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
                 None if cell.align_top => y + gaps(&cell) - cell.padding.top,
                 None => {
                     let visible = cell.height - cell.padding.top - cell.padding.bottom;
-                    y + ((row_height - (visible + 2. * gaps(&cell))) / 2.).floor() + gaps(&cell) - cell.padding.top
+                    y + ((row_height - (visible + gaps(&cell) + bottom_gaps(&cell))) / 2.).floor() + gaps(&cell) - cell.padding.top
                 }
             };
             let last = cell_index + 1 == count;
@@ -354,7 +375,7 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
             } else if let Some(gap) = cell.right_gap {
                 gap
             } else if cell.is_label {
-                SMALL_GAP
+                if toggles.get(cell_index + 1).copied().unwrap_or(false) { DEFAULT_GAP } else { SMALL_GAP }
             } else {
                 DEFAULT_GAP
             };
@@ -366,7 +387,11 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
             }
             placed.push((cell.element, cell_x, cell_y, cell.width, cell.height));
             // The label column: the first cell after a row's label starts at its end.
-            x = if has_label && cell_index == 0 { row.indent as f32 * INDENT + label_column } else { x + visible_width + gap };
+            x = if has_label && cell_index == 0 && !row.independent {
+                row.indent as f32 * INDENT + label_column
+            } else {
+                x + visible_width + gap
+            };
         }
         y += row_height;
     }

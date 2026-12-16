@@ -21,6 +21,28 @@ use jolt_ui::current_theme::main_toolbar as toolbar_theme;
 pub use commit_view::VcsSettings;
 pub use workbench::Workbench;
 
+/// The open projects, by their windows: what actions outside a window (the Settings dialog) need
+/// to know of the project they act on, readable while the window itself is being updated.
+#[derive(Default)]
+pub struct OpenProjects(pub Vec<OpenProject>);
+
+impl gpui::Global for OpenProjects {}
+
+#[derive(Clone)]
+pub struct OpenProject {
+    pub window: gpui::WindowId,
+    pub name: gpui::SharedString,
+    pub root: PathBuf,
+}
+
+impl OpenProjects {
+    /// The project of `window`, or the first one open.
+    pub fn find(window: Option<gpui::WindowId>, cx: &App) -> Option<OpenProject> {
+        let projects = &cx.try_global::<Self>()?.0;
+        projects.iter().find(|project| Some(project.window) == window).or(projects.first()).cloned()
+    }
+}
+
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
     project_view::bind_keys(cx);

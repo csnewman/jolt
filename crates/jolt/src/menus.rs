@@ -81,10 +81,9 @@ fn perform(id: &str, cx: &mut App) {
     match id {
         "Exit" => cx.quit(),
         "ShowSettings" => {
-            let project = cx
-                .active_window()
-                .and_then(|window| window.downcast::<jolt_workbench::Workbench>())
-                .and_then(|window| window.read(cx).ok().map(|workbench| workbench.project_name()));
+            // The active window's project, or the first one open.
+            let project = jolt_workbench::OpenProjects::find(cx.active_window().map(|window| window.window_id()), cx)
+                .map(|project| (project.name, project.root));
             jolt_settings::open(project, cx);
         }
         _ => log::info!("action {id} is not ported yet"),

@@ -39,6 +39,7 @@ use crate::project_view::{OpenFile, ProjectView};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 
 pub struct Workbench {
+    root: PathBuf,
     toolbar: MainToolbarModel,
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
@@ -59,12 +60,21 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    /// The project's folder.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     /// The project's name, as the main toolbar shows it.
     pub fn project_name(&self) -> SharedString {
         self.toolbar.project_name.clone()
     }
 
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let window_id = window.window_handle().window_id();
+        let name: SharedString = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
+        cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone() });
+        cx.on_release(move |_, cx| cx.default_global::<crate::OpenProjects>().0.retain(|project| project.window != window_id)).detach();
         let project_name: SharedString = root
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -88,6 +98,7 @@ impl Workbench {
 
         Self {
             toolbar: MainToolbarModel { project_name, branch: current_branch(&root).map(Into::into) },
+            root,
             focus_handles: layout::default_layout()
                 .iter()
                 .filter(|tw| tw.id != layout::PROJECT)

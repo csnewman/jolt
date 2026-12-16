@@ -109,6 +109,13 @@ platform/platform-resources/src/themes/expUI/icons/dark/checkBoxSelectedFocused.
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelected.svg
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelectedDisabled.svg
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelectedFocused.svg
+# Radio buttons (DarculaRadioButtonUI)
+platform/platform-resources/src/themes/expUI/icons/dark/radio.svg
+platform/platform-resources/src/themes/expUI/icons/dark/radioDisabled.svg
+platform/platform-resources/src/themes/expUI/icons/dark/radioFocused.svg
+platform/platform-resources/src/themes/expUI/icons/dark/radioSelected.svg
+platform/platform-resources/src/themes/expUI/icons/dark/radioSelectedDisabled.svg
+platform/platform-resources/src/themes/expUI/icons/dark/radioSelectedFocused.svg
 platform/icons/src/expui/general/refresh.svg
 platform/icons/src/expui/vcs/revert.svg
 platform/icons/src/expui/vcs/diff.svg
@@ -129,3 +136,6 @@ platform/icons/src/expui/nodes/star.svg
 # Staging area (GitStagePanel)
 platform/icons/src/expui/general/remove.svg
 platform/vcs-impl/resources/icons/new/stash.svg
+
+# Text field extensions (ExtendableTextField): TextFieldWithBrowseButton's browse button
+platform/icons/src/expui/inline/browse.svg

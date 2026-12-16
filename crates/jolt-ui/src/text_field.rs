@@ -47,6 +47,8 @@ pub struct TextField {
     layout: Option<(Bounds<Pixels>, ShapedLine)>,
     dragging: bool,
     undo: Vec<(String, usize)>,
+    /// The text ends at the right edge (`JTextField.RIGHT`), as a spinner's does.
+    align_right: bool,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -71,6 +73,7 @@ impl TextField {
             layout: None,
             dragging: false,
             undo: Vec::new(),
+            align_right: false,
         }
     }
 
@@ -96,6 +99,10 @@ impl TextField {
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();
+    }
+
+    pub fn set_align_right(&mut self, align_right: bool) {
+        self.align_right = align_right;
     }
 
     pub fn set_style(&mut self, style: TextFieldStyle) {
@@ -268,6 +275,7 @@ impl Render for TextField {
         let (start, end) = self.selection();
         let (start_byte, end_byte, caret_byte) = (self.byte(start), self.byte(end), self.byte(self.caret));
         let scroll_x = self.scroll_x;
+        let align_right = self.align_right;
         let focus_handle = self.focus_handle.clone();
         div()
             .id("text-field")
@@ -307,7 +315,9 @@ impl Render for TextField {
                         let height = f32::from(bounds.size.height) as i32;
                         let baseline = if style.top_aligned { metrics.ascent } else { metrics.string_y(height) };
                         let top = bounds.origin.y + metrics.top_for_baseline(baseline);
-                        let x = bounds.origin.x - scroll_x;
+                        // Right-aligned text ends a caret's width before the edge.
+                        let align = if align_right { (bounds.size.width - shaped.width - px(1.)).max(px(0.)) } else { px(0.) };
+                        let x = bounds.origin.x + align - scroll_x;
                         if focused && start_byte != end_byte && !text.is_empty() {
                             let (x0, x1) = (shaped.x_for_index(start_byte), shaped.x_for_index(end_byte));
                             window.paint_quad(fill(
@@ -323,7 +333,8 @@ impl Render for TextField {
                                 style.caret,
                             ));
                         }
-                        let layout = if text.is_empty() { None } else { Some((bounds, shaped)) };
+                        let text_bounds = Bounds::new(point(bounds.origin.x + align, bounds.origin.y), bounds.size);
+                        let layout = if text.is_empty() { None } else { Some((text_bounds, shaped)) };
                         entity.update(cx, |this, _| this.layout = layout);
                     },
                 )

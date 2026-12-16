@@ -35,6 +35,9 @@ const POPUP_TEXT_X: f32 = 16.;
 
 actions!(combo_box, [SelectNext, SelectPrevious, SelectFirst, SelectLast, Confirm, Cancel, TogglePopup]);
 
+/// The gap between a `listCellRenderer` row's texts (`LcrRowImpl.DEFAULT_GAP`).
+const LCR_GAP: f32 = 6.;
+
 /// The keys of a focused combo box (`BasicComboBoxUI`'s actions): Down opens the popup, or moves
 /// down in it; Up moves up in it, or selects the previous item when it is closed; Space toggles
 /// it; Enter chooses the item under the keyboard and Escape closes it, both going on to the
@@ -141,10 +144,18 @@ impl ComboBox {
         }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
+        // An item with grey text is as wide as both with the renderer's gap.
         let widest = self
             .items
             .iter()
-            .map(|item| f32::from(java_string_width(item, &font, theme.ui_font_size, window)))
+            .enumerate()
+            .map(|(index, item)| {
+                let text = f32::from(java_string_width(item, &font, theme.ui_font_size, window));
+                match self.secondary.get(index).cloned().flatten() {
+                    Some(secondary) => text + LCR_GAP + f32::from(java_string_width(&secondary, &font, theme.ui_font_size, window)),
+                    None => text,
+                }
+            })
             .fold(0., f32::max);
         (widest + 48.).max(52. + ARROW_WIDTH)
     }
@@ -279,11 +290,11 @@ impl Render for ComboBox {
         let value_baseline = metrics.label_baseline(INSETS as i32 + 1, (HEIGHT - 2. * INSETS) as i32 - 2);
         let popup_baseline = metrics.string_y(POPUP_ROW as i32);
         let grey = theme.color_or("Label.infoForeground", 0x73767C);
-        // An item's grey text follows its text after `listCellRenderer`'s 4 pixel gap.
+        // An item's grey text follows its text after `listCellRenderer`'s gap.
         let secondary_x = |index: usize, x: f32| -> Option<(SharedString, f32)> {
             let secondary = self.secondary.get(index).cloned().flatten()?;
             let item = self.items.get(index)?;
-            Some((secondary, x + f32::from(java_string_width(item, &font, size, window)) + 4.))
+            Some((secondary, x + f32::from(java_string_width(item, &font, size, window)) + LCR_GAP))
         };
         let text = |text: SharedString, x: f32, baseline: i32, color: Hsla| {
             div()

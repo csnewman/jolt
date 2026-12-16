@@ -347,6 +347,13 @@ impl Repository {
         Ok(changes)
     }
 
+    /// A configuration value as git resolves it for the repository (`GitConfigUtil.getValue`).
+    pub fn config(&self, key: &str) -> Option<String> {
+        let output = self.run(self.git().args(["config", "--get", key])).ok()?;
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    }
+
     /// `git config user.name`: who "me" is, whose commits the log shows in bold.
     pub fn user_name(&self) -> Option<String> {
         let output = self.run(self.git().args(["config", "user.name"])).ok()?;

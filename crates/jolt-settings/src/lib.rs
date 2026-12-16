@@ -13,6 +13,8 @@ mod storage;
 mod text;
 mod theme_sync;
 
+use std::path::PathBuf;
+
 use gpui::{
     App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
@@ -26,6 +28,12 @@ pub use storage::saved_theme;
 struct OpenDialog(Option<WindowHandle<SettingsDialog>>);
 
 impl Global for OpenDialog {}
+
+/// The project the dialog edits the settings of: its folder, for project-level pages such as Git's.
+#[derive(Clone, Default)]
+pub(crate) struct ProjectRoot(pub Option<PathBuf>);
+
+impl Global for ProjectRoot {}
 
 /// The dialog's title: "Settings – <project>" (`SettingsNonModalDialog`).
 pub(crate) struct DialogTitle(pub SharedString);
@@ -43,16 +51,17 @@ pub fn init(cx: &mut App) {
 
 /// `ShowSettingsAction`: opens the Settings dialog centered over the active window, or brings the
 /// open one forward.
-pub fn open(project: Option<SharedString>, cx: &mut App) {
+pub fn open(project: Option<(SharedString, PathBuf)>, cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenDialog>().0
         && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
         return;
     }
     let title: SharedString = match &project {
-        Some(project) => format!("{} \u{2013} {project}", dialog::TITLE).into(),
+        Some((project, _)) => format!("{} \u{2013} {project}", dialog::TITLE).into(),
         None => dialog::TITLE.into(),
     };
+    cx.set_global(ProjectRoot(project.map(|(_, root)| root)));
     cx.set_global(DialogTitle(title.clone()));
     let content = size(dialog::WIDTH, dialog::HEIGHT);
     let center = cx
