@@ -20,7 +20,7 @@
 //! area instead (`GitStagePanel`): the staged and unstaged changes, staged and unstaged from the
 //! tree, and the commit takes what is staged.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -228,6 +228,22 @@ impl CommitView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                let root = this.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default();
+                match &result {
+                    Ok(Refreshed::Status(status)) => {
+                        let changed = status.changes.iter().map(|change| (root.join(&change.path), Some(change.status)));
+                        let unversioned = status.unversioned.iter().map(|path| (root.join(path), None));
+                        cx.set_global(FileStatuses(changed.chain(unversioned).collect()));
+                    }
+                    Ok(Refreshed::Records(records)) => {
+                        let statuses = records.iter().map(|record| {
+                            let status = if record.is_untracked() { None } else { record.staged_status().or(record.unstaged_status()) };
+                            (root.join(&record.path), status)
+                        });
+                        cx.set_global(FileStatuses(statuses.collect()));
+                    }
+                    Err(_) => {}
+                }
                 match result {
                     Ok(Refreshed::Status(status)) => {
                         // Files that no longer change leave the commit.
@@ -860,6 +876,21 @@ fn presentable_parent(root: &Path, path: &Path) -> String {
     match path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         Some(parent) => parent.to_string_lossy().into_owned(),
         None => root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+    }
+}
+
+/// The files' version control states as `FileStatusManager` keeps them, for the views that color
+/// files by them (the Project view, editor tabs): changed files by their status and unversioned
+/// files as `None`, by absolute path. Files missing here are unchanged.
+#[derive(Default)]
+pub(crate) struct FileStatuses(pub HashMap<PathBuf, Option<FileStatus>>);
+
+impl gpui::Global for FileStatuses {}
+
+impl FileStatuses {
+    /// A file's status: unchanged (`None`), or changed, `Some(None)` being unversioned.
+    pub fn of(path: &Path, cx: &App) -> Option<Option<FileStatus>> {
+        cx.try_global::<Self>().and_then(|statuses| statuses.0.get(path).copied())
     }
 }
 

@@ -67,6 +67,8 @@ impl Focusable for EditorArea {
 
 impl EditorArea {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        // Tabs take their files' status colors as version control refreshes.
+        cx.observe_global::<crate::commit_view::FileStatuses>(|_, cx| cx.notify()).detach();
         Self {
             root,
             tabs: Vec::new(),
@@ -330,6 +332,11 @@ impl EditorArea {
         let geometry = TabGeometry::new(&tab.name, window, cx);
 
         let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
+        // `EditorTabPresentationUtil.getFileForegroundColor`: the file's status color, if changed.
+        let text = match crate::commit_view::FileStatuses::of(&tab.path, cx) {
+            Some(status) => crate::commit_view::status_color(status, theme),
+            None => text,
+        };
         // Tabs that are neither selected nor hovered are dimmed (`EditorTabLabel.paintDimmed`).
         let dimmed = blend(editor_tabs::background(theme), text, editor_tabs::unselected_blend(theme));
         let alpha = editor_tabs::unselected_alpha(theme);

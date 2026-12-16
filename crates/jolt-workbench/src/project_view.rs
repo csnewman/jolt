@@ -64,7 +64,13 @@ impl ProjectView {
                 if is_root {
                     cell.append(Fragment::bold(name, foreground)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
                 } else {
-                    cell.append(Fragment::new(name, foreground))
+                    // `ProjectViewNode.getFileStatus`: a file's name in its status's color; folders
+                    // keep theirs (`SHOW_DIRECTORIES_WITH_CHANGED_DESCENDANTS` is off).
+                    let color = match crate::commit_view::FileStatuses::of(&row.id, cx) {
+                        Some(status) if row.leaf => crate::commit_view::status_color(status, theme),
+                        _ => foreground,
+                    };
+                    cell.append(Fragment::new(name, color))
                 }
                 .into_any_element()
             }
@@ -79,6 +85,8 @@ impl ProjectView {
             TreeEvent::SelectionChanged(_) => {}
         })
         .detach();
+        // Files take their status's color as version control refreshes (`FileStatusListener`).
+        cx.observe_global::<crate::commit_view::FileStatuses>(|this, cx| this.tree.update(cx, |_, cx| cx.notify())).detach();
         let view = Self { root: root.clone(), tree };
         view.tree.update(cx, |tree, cx| {
             tree.expand_all_of([root.clone()], cx);
