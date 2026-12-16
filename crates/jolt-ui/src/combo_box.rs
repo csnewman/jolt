@@ -136,28 +136,31 @@ impl ComboBox {
         }
     }
 
-    /// The preferred width (`BasicComboBoxUI` with `DarculaComboBoxUI.getSizeWithButton`): the
-    /// widest item, the padding and the arrow area, at least 83.
+    /// The preferred width (`BasicComboBoxUI.getMinimumSize` with `DarculaComboBoxUI`): the
+    /// renderer's widest item (`getDisplaySize`, a `listCellRenderer` row: the text, and a grey
+    /// text after the row's 6 pixel gap) with the padding (`ComboBox.padding`, 9 left and 6 right),
+    /// the insets (3 each side) and the arrow button (`Component.arrowAreaWidth` and the right
+    /// inset); at least the minimum width (`ComboBox.minimumSize`, 49) with the left inset and the
+    /// arrow button.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
         if self.width > 0. {
             return self.width;
         }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        // An item with grey text is as wide as both with the renderer's gap.
-        let widest = self
+        let size = theme.ui_font_size;
+        let text = |text: &str| f32::from(java_string_width(text, &font, size, window));
+        let display = self
             .items
             .iter()
             .enumerate()
-            .map(|(index, item)| {
-                let text = f32::from(java_string_width(item, &font, theme.ui_font_size, window));
-                match self.secondary.get(index).cloned().flatten() {
-                    Some(secondary) => text + LCR_GAP + f32::from(java_string_width(&secondary, &font, theme.ui_font_size, window)),
-                    None => text,
-                }
+            .map(|(index, item)| match self.secondary.get(index).cloned().flatten() {
+                Some(secondary) => text(item) + LCR_GAP + text(&secondary),
+                None => text(item),
             })
             .fold(0., f32::max);
-        (widest + 48.).max(52. + ARROW_WIDTH)
+        let arrow_button = theme.int("Component.arrowAreaWidth", 23) as f32 + INSETS;
+        (display + 9. + 6. + 2. * INSETS + arrow_button).max(49. + INSETS + arrow_button)
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
