@@ -6,6 +6,8 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/ToolbarComboButtonUI.kt (widget layout)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/headertoolbar/MainToolbar.kt (button borders)
 // - platform/execution-impl/src/com/intellij/execution/ui/RedesignedRunWidget.kt (run widget layout)
+// - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/CompressingLayoutStrategy.kt
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/DefaultCutStrategy.java
 
 //! The main toolbar across the top of the frame: on macOS it shares the window title bar with
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
@@ -21,6 +23,10 @@ use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
 
 /// Width kept free for the macOS window buttons (`macWindowButtonsGap`: 26 + 52).
 const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
+
+/// `MainToolbar`'s `layoutGap`: its `HorizontalLayout` gap, of which it keeps four out of the width
+/// it shares among its toolbars.
+const LAYOUT_GAP: i32 = 10;
 
 /// `ide.project.icon.size`.
 const PROJECT_ICON_SIZE: f32 = 20.;
@@ -44,6 +50,7 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
     let active = window.is_window_active();
     let run_color = run_widget::run_icon_color(theme);
     let icon_color = run_widget::icon_color(theme);
+    let texts = compressed_texts(model, window, cx);
 
     div()
         .id("main-toolbar")
@@ -68,10 +75,10 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
             "project-widget",
             theme,
             Some(project_avatar(&model.project_name, model.color_index(), theme).into_any_element()),
-            model.project_name.clone(),
+            texts.project.clone(),
         ))
         .children(
-            model.branch.clone().map(|branch| combo_cell("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch)),
+            texts.branch.clone().map(|branch| combo_cell("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch)),
         )
         .child(div().flex_1())
         // The right toolbar (`MainToolbarRight`): the run widget (`RunToolbarMainActionGroup`) first,
@@ -81,7 +88,7 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
                 .flex()
                 .flex_none()
                 .pr(run_widget::TOOLBAR_RIGHT_INSET)
-                .child(run_configuration_selector(theme, "Current File".into()))
+                .child(run_configuration_selector(theme, texts.run_configuration.clone()))
                 // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
                 // cannot run. The run widget draws its icons as strokes.
                 .child(run_widget_button("run", run::RUN, theme, |b| b.stroke(run_color).disabled(true)))
@@ -150,6 +157,131 @@ fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
     let (a, b) = (from.to_rgb(), to.to_rgb());
     let mix = |x: f32, y: f32| x + (y - x) * ratio;
     Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
+}
+
+/// The texts the combo widgets show once the toolbar is fitted to the window.
+struct CompressedTexts {
+    project: SharedString,
+    branch: Option<SharedString>,
+    run_configuration: SharedString,
+}
+
+/// `MainToolbar` gives its toolbars its width less four layout gaps, and `CompressingLayoutStrategy`
+/// shares what the fixed components leave among the resizable ones: the combo widgets whose text can
+/// be cut. Each starts at its least width and the narrowest grows first, up to its preferred width.
+/// A widget narrower than preferred cuts its text (`DefaultCutStrategy`).
+fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> CompressedTexts {
+    const ICON_TEXT_GAP: i32 = 6;
+    const BEFORE_CHEVRON_GAP: i32 = 2;
+    const CHEVRON: i32 = 16;
+    let theme = cx.theme();
+    let measure = |text: &str| -> i32 {
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: jolt_ui::fonts::ui_font(&theme.ui_font_family),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(SharedString::from(text.to_owned()), theme.ui_font_size, &[run], None);
+        f32::from(jolt_ui::text_metrics::string_width(shaped.width)) as i32
+    };
+    let px_i = |p: Pixels| f32::from(p) as i32;
+    let icon_insets = main_toolbar::icon_insets(theme);
+    let margin = main_toolbar::dropdown::border_insets(theme);
+    let run_insets = run_widget::button_insets(theme);
+    let run_margin = run_widget::selector_margins(theme);
+    let combo_frame = px_i(icon_insets.left + icon_insets.right + margin.left + margin.right) + BEFORE_CHEVRON_GAP + CHEVRON;
+    let selector_frame = px_i(run_insets.left + run_insets.right + run_margin.left + run_margin.right) + BEFORE_CHEVRON_GAP + CHEVRON;
+
+    // (text, width without the text)
+    let mut combos: Vec<(String, i32)> = vec![(model.project_name.to_string(), combo_frame + PROJECT_ICON_SIZE as i32 + ICON_TEXT_GAP)];
+    if let Some(branch) = &model.branch {
+        combos.push((branch.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
+    }
+    combos.push(("Current File".to_string(), selector_frame));
+
+    let preferred: Vec<i32> = combos.iter().map(|(text, frame)| frame + measure(text)).collect();
+    let minimum: Vec<i32> = combos.iter().zip(&preferred).map(|((text, frame), pref)| {
+        // `computeTextComponentMinimumSize`: keep 4 characters and the ellipsis.
+        if text.chars().count() <= CUT_MIN_LENGTH { *pref } else { frame + measure(&cut_prefix(text)) }
+    }).collect();
+    let resizable: Vec<usize> = (0..combos.len()).filter(|&i| minimum[i] < preferred[i]).collect();
+
+    let run_buttons = 4 * px_i(run_widget::button_size(theme).width + run_insets.left + run_insets.right);
+    let icon_buttons = 2 * px_i(main_toolbar::button_size(theme) + icon_insets.left + icon_insets.right);
+    let fixed: i32 = run_buttons + px_i(run_widget::TOOLBAR_RIGHT_INSET) + icon_buttons
+        + (0..combos.len()).filter(|i| !resizable.contains(i)).map(|i| preferred[i]).sum::<i32>();
+    let toolbar_width = px_i(window.viewport_size().width) - TRAFFIC_LIGHTS_WIDTH as i32 - 4 * LAYOUT_GAP;
+    let widths = distribute(
+        toolbar_width - fixed,
+        &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>(),
+    );
+
+    let mut shown: Vec<SharedString> = combos.iter().map(|(text, _)| SharedString::from(text.clone())).collect();
+    for (slot, &i) in resizable.iter().enumerate() {
+        let (text, frame) = &combos[i];
+        shown[i] = cut_text(text, widths[slot] - frame, &measure).into();
+    }
+    let run_configuration = shown.pop().unwrap_or_default();
+    let branch = model.branch.as_ref().map(|_| shown.pop().unwrap_or_default());
+    CompressedTexts { project: shown.remove(0), branch, run_configuration }
+}
+
+/// `DefaultCutStrategy.MIN_TEXT_LENGTH`.
+const CUT_MIN_LENGTH: usize = 4;
+
+fn cut_prefix(text: &str) -> String {
+    format!("{}...", text.chars().take(CUT_MIN_LENGTH).collect::<String>())
+}
+
+/// `DefaultCutStrategy.calcShownText`: drop characters from the end until the text and "..." fit,
+/// keeping at least four.
+fn cut_text(text: &str, max_width: i32, measure: &impl Fn(&str) -> i32) -> String {
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    loop {
+        if chars.len() <= CUT_MIN_LENGTH {
+            break;
+        }
+        chars.pop();
+        let candidate: String = chars.iter().collect();
+        if measure(&format!("{candidate}...")) <= max_width {
+            break;
+        }
+    }
+    format!("{}...", chars.iter().collect::<String>())
+}
+
+/// `calculateResizableComponentWidths`: `available` shared among components given as
+/// (minimum, preferred) widths.
+fn distribute(available: i32, components: &[(i32, i32)]) -> Vec<i32> {
+    let preferred_sum: i32 = components.iter().map(|c| c.1).sum();
+    if available >= preferred_sum {
+        return components.iter().map(|c| c.1).collect();
+    }
+    let mut widths: Vec<i32> = components.iter().map(|c| c.0).collect();
+    let mut sum: i32 = widths.iter().sum();
+    loop {
+        // The narrowest compressible component, the one with most room to grow among equals.
+        let mut queue: Vec<usize> = (0..components.len()).filter(|&i| widths[i] < components[i].1).collect();
+        if sum >= available || queue.is_empty() {
+            break;
+        }
+        queue.sort_by_key(|&i| (widths[i], -components[i].1));
+        let first = queue[0];
+        let max_allowed = widths[first] + (available - sum);
+        let new_width = match queue.get(1) {
+            None => components[first].1.min(max_allowed),
+            Some(&next) => (widths[next] + 1).min(max_allowed).min(components[first].1),
+        };
+        sum += new_width - widths[first];
+        widths[first] = new_width;
+    }
+    widths
 }
 
 /// A toolbar component with an empty `border` around its inner area, which its hover background
@@ -318,5 +450,32 @@ mod tests {
         assert_eq!(initials("intellij-community"), "IC");
         assert_eq!(initials("John-Smith-Harris"), "JH");
         assert_eq!(initials("My-Project"), "MP");
+    }
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::*;
+
+    #[test]
+    fn distribute_keeps_preferred_widths_when_they_fit() {
+        assert_eq!(distribute(500, &[(50, 100), (60, 120)]), vec![100, 120]);
+    }
+
+    #[test]
+    fn distribute_grows_the_narrowest_first() {
+        // 150 to share: both start at their minimum (sum 110); the narrower grows past the other,
+        // then they take turns.
+        let widths = distribute(150, &[(50, 100), (60, 120)]);
+        assert_eq!(widths.iter().sum::<i32>(), 150);
+        assert!((widths[0] - widths[1]).abs() <= 1);
+    }
+
+    #[test]
+    fn cut_keeps_four_characters() {
+        let measure = |text: &str| text.chars().count() as i32 * 10;
+        assert_eq!(cut_text("master", 100, &measure), "master");
+        assert_eq!(cut_text("master", 50, &measure), "mast...");
+        assert_eq!(cut_text("Current File", 90, &measure), "Curren...");
     }
 }

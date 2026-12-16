@@ -8,7 +8,7 @@
 //! - `capture PATH`: renders the current frame offscreen and saves it as a PNG, which works when
 //!   the screen is locked or the window is hidden. Every command draws a frame first, since none
 //!   are drawn while the screen is locked.
-//! - `size`: the window's content size.
+//! - `resize W H`: resizes the window's content; `size`: the window's content size.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -134,6 +134,12 @@ impl State {
                     let image = window.render_to_image().map_err(|error| error.to_string())?;
                     image.save(path).map_err(|error| error.to_string())?;
                     return Ok(format!("{}x{}", image.width(), image.height()));
+                }
+                "resize" => {
+                    let (Some(width), Some(height)) = (number(0), number(1)) else {
+                        return Err("expected WIDTH HEIGHT".into());
+                    };
+                    window.resize(gpui::size(px(width), px(height)));
                 }
                 "size" => {
                     let size = window.viewport_size();

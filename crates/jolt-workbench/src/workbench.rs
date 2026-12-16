@@ -24,7 +24,7 @@ use gpui::{
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use jolt_ui::current_theme::{islands, status_bar as status_bar_theme, tool_window, window as window_theme};
+use jolt_ui::current_theme::{islands, main_toolbar as main_toolbar_theme, status_bar as status_bar_theme, tool_window, window as window_theme};
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, separator, toolbar_separator};
 
@@ -301,6 +301,23 @@ impl Workbench {
             .into_any_element()
     }
 
+    /// The docked sizes as laid out (`ThreeComponentsSplitter.doLayout`): when the window is too small
+    /// to leave the editor `ide.mainSplitter.min.size`, the side panes give up the lack in proportion
+    /// to their sizes, down to that minimum each. The stored sizes stay, for when it grows again.
+    fn fitted_sizes(&self, window: &Window, cx: &Context<Self>) -> (Pixels, Pixels, Pixels) {
+        let theme = cx.theme();
+        let viewport = window.viewport_size();
+        let stripe = tool_window::stripe::button_size(theme).width + px(1.);
+        let left = if self.visible(Anchor::Left).is_empty() { px(0.) } else { self.left_width };
+        let right = if self.visible(Anchor::Right).is_empty() { px(0.) } else { self.right_width };
+        let bottom = if self.visible(Anchor::Bottom).is_empty() { px(0.) } else { self.bottom_height };
+        let width = viewport.width - stripe * 2.;
+        let height = viewport.height - main_toolbar_theme::height(theme) - status_bar_theme::height(theme);
+        let (left, right) = fit_splitter(left, right, width);
+        let (_, bottom) = fit_splitter(px(0.), bottom, height);
+        (left, right, bottom)
+    }
+
     /// The tool windows docked at `anchor`, stacked when one is split.
     fn render_docked(&self, anchor: Anchor, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let visible = self.visible(anchor);
@@ -308,11 +325,12 @@ impl Workbench {
             return None;
         }
         let theme = cx.theme();
+        let (left_width, right_width, bottom_height) = self.fitted_sizes(window, cx);
         let mut column = div().flex().flex_col().flex_none();
         column = match anchor {
-            Anchor::Left => column.w(self.left_width).h_full(),
-            Anchor::Right => column.w(self.right_width).h_full(),
-            Anchor::Bottom => column.h(self.bottom_height).w_full(),
+            Anchor::Left => column.w(left_width).h_full(),
+            Anchor::Right => column.w(right_width).h_full(),
+            Anchor::Bottom => column.h(bottom_height).w_full(),
         };
         let islands: Vec<AnyElement> = visible
             .into_iter()
@@ -509,3 +527,37 @@ fn current_branch(root: &std::path::Path) -> Option<String> {
     }
 }
 
+
+/// `ide.mainSplitter.min.size`: the least size of the editor area and of each tool window pane.
+const SPLITTER_MIN_SIZE: Pixels = px(30.);
+
+/// `ThreeComponentsSplitter.doLayout` for the outer panes `first` and `last` (0 when hidden) around
+/// the inner one, in `total` length.
+fn fit_splitter(first: Pixels, last: Pixels, total: Pixels) -> (Pixels, Pixels) {
+    let lack = first + last - (total - SPLITTER_MIN_SIZE);
+    if lack <= px(0.) {
+        return (first, last);
+    }
+    let ratio = f32::from(first) / f32::from(first + last);
+    let shrink = |size: Pixels, share: f32| {
+        if size > px(0.) { (size - px((f32::from(lack) * share).trunc())).max(SPLITTER_MIN_SIZE) } else { size }
+    };
+    (shrink(first, ratio), shrink(last, 1. - ratio))
+}
+
+#[cfg(test)]
+mod splitter_tests {
+    use super::*;
+
+    #[test]
+    fn panes_keep_their_sizes_while_they_fit() {
+        assert_eq!(fit_splitter(px(300.), px(0.), px(1000.)), (px(300.), px(0.)));
+    }
+
+    #[test]
+    fn panes_shrink_to_leave_the_editor_its_minimum() {
+        // IntelliJ at 450px: a 424px pane in 374px shrinks to 344.
+        let (left, right) = fit_splitter(px(424.), px(0.), px(374.));
+        assert_eq!((left, right), (px(344.), px(0.)));
+    }
+}
