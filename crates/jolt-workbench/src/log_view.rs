@@ -29,6 +29,7 @@ use gpui::{
 use jolt_git::{Commit, Ref, RefKind, Repository};
 use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
+use jolt_ui::splitter::Splitter;
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
@@ -61,11 +62,15 @@ const MAX_DYNAMIC_COLUMN_WIDTH: f32 = 300.;
 /// `DateFormatUtil`'s times take the narrow no-break space that the locale data puts before the
 /// day period ("10:51\u{202F}am").
 const TIME_FORMAT: &str = "%-I:%M\u{202F}%P";
-/// The parts' widths: the toolbar strip, the branches (the splitter's 384 pixel part less its
-/// line at the left), the details.
-const STRIP_WIDTH: f32 = 38.;
-const BRANCHES_WIDTH: f32 = 383.;
-const DETAILS_WIDTH: f32 = 268.;
+/// The branches panel's toolbar strip: a vertical toolbar's width.
+const STRIP_WIDTH: f32 = jolt_ui::action_toolbar::VERTICAL_WIDTH;
+/// The splitters' default proportions: the branches beside the log
+/// (`BranchesInGitLogUiFactoryProvider`, "vcs.branch.view.splitter.proportion"), the table beside
+/// the details and the changes over the commit details (`MainFrame`, `CHANGES_SPLITTER_PROPORTION`
+/// and `DETAILS_SPLITTER_PROPORTION`).
+const BRANCHES_PROPORTION: f32 = 0.3;
+const CHANGES_PROPORTION: f32 = 0.7;
+const DETAILS_PROPORTION: f32 = 0.7;
 /// The filter bar above the table.
 const FILTER_HEIGHT: f32 = 37.;
 /// The log toolbar's row, under which the table's 1 pixel border runs.
@@ -444,9 +449,7 @@ impl GitLogView {
 
     fn render_branches(&self) -> AnyElement {
         div()
-            .flex_none()
-            .w(px(BRANCHES_WIDTH))
-            .h_full()
+            .size_full()
             .flex()
             .flex_col()
             // The search field (`BranchesTreeSearchField`).
@@ -688,7 +691,6 @@ impl GitLogView {
         let info = window_theme::info_foreground(theme);
         let foreground = tree::foreground(theme);
         let link = theme.color_or("Link.activeForeground", 0x71A1FE);
-        let divider = theme.color_or("OnePixelDivider.background", 0x26282C);
         let selected = self.selected.and_then(|row| self.commits.get(row));
         let editor_font = theme.editor_font();
         let changes = self.changes_tree.clone();
@@ -719,19 +721,14 @@ impl GitLogView {
             .button(ActionButton::new("log-collapse", general::COLLAPSE_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
                 changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
             }));
-        div()
-            .flex_none()
-            .w(px(DETAILS_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(toolbar)
-            .child(div().flex_1().min_h_0().pt(px(1.)).child(changes))
-            .child(div().flex_none().h(px(1.)).bg(divider))
-            .child(
+        let browser = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().pt(px(1.)).child(changes));
+        Splitter::new(
+            "log-details-splitter",
+            true,
+            DETAILS_PROPORTION,
+            browser,
                 div()
-                    .flex_none()
-                    .h(px(85.))
+                    .size_full()
                     .px(px(14.))
                     .py(px(12.))
                     .flex()
@@ -747,8 +744,8 @@ impl GitLogView {
                             .child(div().flex().child(div().text_color(link).child(format!("<{}>", commit.author_email))).child(div().text_color(foreground).child(format!(" on {date}"))))
                     })
                     .when(selected.is_none(), |details| details.items_center().justify_center().child("Commit details")),
-            )
-            .into_any_element()
+        )
+        .into_any_element()
     }
 }
 
@@ -766,16 +763,16 @@ impl Render for GitLogView {
         let filters = self.render_filters(window, cx);
         let table = self.render_table(window, cx);
         let details = self.render_details(cx);
+        // The strip, then the branches (their panel's own line at the left, `SideBorder.LEFT`)
+        // split from the log, whose table is split from the details.
+        let branches = div().size_full().flex().child(div().flex_none().w(px(1.)).h_full().bg(divider)).child(div().flex_1().min_w_0().child(branches));
+        let log = div().size_full().flex().flex_col().child(filters).child(table);
+        let main = Splitter::new("log-changes-splitter", false, CHANGES_PROPORTION, log, details);
         div()
             .size_full()
             .flex()
             .child(strip)
-            .child(div().flex_none().w(px(1.)).h_full().bg(divider))
-            .child(branches)
-            .child(div().flex_none().w(px(1.)).h_full().bg(divider))
-            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(filters).child(table))
-            .child(div().flex_none().w(px(1.)).h_full().bg(divider))
-            .child(details)
+            .child(div().flex_1().min_w_0().h_full().child(Splitter::new("log-branches-splitter", false, BRANCHES_PROPORTION, branches, main)))
             .into_any_element()
     }
 }
