@@ -5,6 +5,8 @@
 // - plugins/git4idea/backend/src/repo/GitRepositoryReader.kt
 // - plugins/git4idea/backend/src/checkin/GitRepositoryCommitter.kt
 // - plugins/git4idea/backend/src/checkin/GitCheckinEnvironment.kt
+// - plugins/git4idea/backend/src/index/GitFileStatus.kt
+// - plugins/git4idea/backend/src/util/GitFileUtils.kt
 
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
 //! the rest from the `git` executable (`git status --porcelain -z`, `git commit -F`).
@@ -159,11 +161,11 @@ impl Repository {
         let mut status = Status::default();
         let mut both_modified = Vec::new();
         for record in records {
-            if record.x == '?' {
+            if record.index == '?' {
                 status.unversioned.push(record.path);
                 continue;
             }
-            if record.x == 'M' && record.y == 'M' {
+            if record.index == 'M' && record.work_tree == 'M' {
                 both_modified.push(record.path);
                 continue;
             }
@@ -184,14 +186,37 @@ impl Repository {
         Ok(status)
     }
 
-    /// Adds files to the index (`GitFileUtils.addFiles`), as included unversioned files are before
-    /// a commit.
+    /// The staging area's records (`GitStagingAreaHolder` with the untracked files): every file
+    /// whose index or work tree differs, untracked ones included.
+    pub fn status_records(&self) -> Result<Vec<StatusRecord>> {
+        let output = self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=no"]))?;
+        parse_status(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    /// Adds files to the index (`GitFileUtils.addPaths`): their work tree state, deletions
+    /// included (`-A`), as staging does and included unversioned files are before a commit.
     pub fn add(&self, paths: &[PathBuf]) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
         }
         let mut command = self.git();
-        command.args(["add", "--ignore-errors", "--"]).args(paths);
+        command.args(["add", "--ignore-errors", "-A", "--"]).args(paths);
+        self.run(&mut command).map(|_| ())
+    }
+
+    /// Stashes the changes (`GitStashSilentlyAction`: `git stash push`).
+    pub fn stash(&self) -> Result<()> {
+        self.run(self.git().args(["stash", "push"])).map(|_| ())
+    }
+
+    /// Takes files out of the index back to their `HEAD` state (`GitFileUtils.resetPaths`), as
+    /// unstaging does.
+    pub fn reset(&self, paths: &[PathBuf]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut command = self.git();
+        command.args(["reset", "--"]).args(paths);
         self.run(&mut command).map(|_| ())
     }
 
@@ -199,6 +224,22 @@ impl Repository {
     /// the message goes through a file (`-F`), and only the given paths are committed, whatever
     /// else is staged. `amend` replaces the last commit.
     pub fn commit(&self, message: &str, paths: &[PathBuf], amend: bool) -> Result<()> {
+        self.run_commit(message, amend, |command| {
+            command.arg("--only").arg("--").args(paths);
+        })
+    }
+
+    /// Commits what the index holds (`GitRepositoryCommitter.commitStaged`), as the staging area
+    /// does.
+    pub fn commit_staged(&self, message: &str, amend: bool) -> Result<()> {
+        self.run_commit(message, amend, |command| {
+            command.arg("--");
+        })
+    }
+
+    /// `git commit -F file`, the message written to a file (`runWithMessageFile`), with the
+    /// options and the paths `finish` adds.
+    fn run_commit(&self, message: &str, amend: bool, finish: impl FnOnce(&mut Command)) -> Result<()> {
         let file = std::env::temp_dir().join(format!("jolt-commit-message-{}.txt", std::process::id()));
         std::fs::write(&file, message).map_err(|error| Error(format!("cannot write the commit message: {error}")))?;
         let mut command = self.git();
@@ -206,7 +247,7 @@ impl Repository {
         if amend {
             command.arg("--amend");
         }
-        command.arg("--only").arg("--").args(paths);
+        finish(&mut command);
         let result = self.run(&mut command).map(|_| ());
         std::fs::remove_file(&file).ok();
         result
@@ -327,14 +368,66 @@ impl Repository {
     }
 }
 
-/// A line of `git status --porcelain -z`: the index and work tree codes, the path and, for a
-/// rename or copy, the original path.
-#[derive(Debug)]
-struct StatusRecord {
-    x: char,
-    y: char,
-    path: PathBuf,
-    orig_path: Option<PathBuf>,
+/// A file's state in the staging area (`GitFileStatus`), a line of `git status --porcelain -z`:
+/// the index and work tree status codes, the path and, for a rename or copy, the original path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusRecord {
+    pub index: char,
+    pub work_tree: char,
+    pub path: PathBuf,
+    pub orig_path: Option<PathBuf>,
+}
+
+impl StatusRecord {
+    /// `isConflicted`: both sides added or deleted the file, or git reports it unmerged.
+    pub fn is_conflicted(&self) -> bool {
+        matches!((self.index, self.work_tree), ('D', 'D') | ('A', 'A') | ('T', 'T')) || self.index == 'U' || self.work_tree == 'U'
+    }
+
+    pub fn is_untracked(&self) -> bool {
+        self.index == '?' || self.work_tree == '?'
+    }
+
+    pub fn is_ignored(&self) -> bool {
+        self.index == '!' || self.work_tree == '!'
+    }
+
+    /// Whether the index holds the file (`isTracked`).
+    pub fn is_tracked(&self) -> bool {
+        self.index != '!' && self.index != '?'
+    }
+
+    /// The change staged in the index (`getStagedStatus`).
+    pub fn staged_status(&self) -> Option<FileStatus> {
+        if matches!(self.index, '!' | '?') || self.is_conflicted() { None } else { file_status(self.index) }
+    }
+
+    /// The change in the work tree that is not staged (`getUnStagedStatus`).
+    pub fn unstaged_status(&self) -> Option<FileStatus> {
+        if matches!(self.work_tree, '!' | '?') || self.is_conflicted() { None } else { file_status(self.work_tree) }
+    }
+
+    /// The path a rename staged in the index came from (`NodeKind.STAGED.origPath`).
+    pub fn staged_orig_path(&self) -> Option<&Path> {
+        if matches!(self.index, 'R' | 'C') { self.orig_path.as_deref() } else { None }
+    }
+
+    /// The path a rename in the work tree came from (`NodeKind.UNSTAGED.origPath`).
+    pub fn unstaged_orig_path(&self) -> Option<&Path> {
+        if matches!(self.work_tree, 'R' | 'C') { self.orig_path.as_deref() } else { None }
+    }
+}
+
+/// `getFileStatus`: the status a status code stands for; untracked and ignored files have none
+/// here.
+fn file_status(code: char) -> Option<FileStatus> {
+    match code {
+        'M' | 'R' | 'C' | 'T' => Some(FileStatus::Modified),
+        'A' => Some(FileStatus::Added),
+        'D' => Some(FileStatus::Deleted),
+        'U' => Some(FileStatus::Conflict),
+        _ => None,
+    }
 }
 
 /// `parseGitStatusOutput`: NUL-separated `XY path` records, a rename's record followed by the
@@ -360,7 +453,7 @@ fn parse_status(output: &str) -> Result<Vec<StatusRecord>> {
         } else {
             None
         };
-        records.push(StatusRecord { x, y, path, orig_path });
+        records.push(StatusRecord { index: x, work_tree: y, path, orig_path });
     }
     Ok(records)
 }
@@ -370,8 +463,8 @@ fn change_of(record: &StatusRecord) -> Result<Option<Change>> {
     use FileStatus::*;
     let change = |status| Ok(Some(Change { path: record.path.clone(), status, old_path: None }));
     let rename = || Ok(Some(Change { path: record.path.clone(), status: Modified, old_path: record.orig_path.clone() }));
-    let unexpected = || Err(Error(format!("unexpected git status {}{}", record.x, record.y)));
-    match (record.x, record.y) {
+    let unexpected = || Err(Error(format!("unexpected git status {}{}", record.index, record.work_tree)));
+    match (record.index, record.work_tree) {
         (' ', 'M' | 'T') => change(Modified),
         (' ', 'D') => change(Deleted),
         (' ', 'A' | 'C') => change(Added),
@@ -411,7 +504,7 @@ mod tests {
         let records = parse_status(output).unwrap();
         assert_eq!(records.len(), 5);
         assert_eq!(records[3].orig_path.as_deref(), Some(Path::new("old.rs")));
-        let changes: Vec<FileStatus> = records.iter().filter(|r| r.x != '?').filter_map(|r| change_of(r).unwrap()).map(|c| c.status).collect();
+        let changes: Vec<FileStatus> = records.iter().filter(|r| r.index != '?').filter_map(|r| change_of(r).unwrap()).map(|c| c.status).collect();
         assert_eq!(changes, [FileStatus::Modified, FileStatus::Deleted, FileStatus::Added, FileStatus::Modified]);
     }
 
@@ -445,6 +538,53 @@ mod tests {
         changes.sort();
         assert_eq!(changes, [("a.txt".into(), FileStatus::Modified), ("b.txt".into(), FileStatus::Deleted)]);
         assert_eq!(status.unversioned, [PathBuf::from("c.txt")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stages_unstages_and_commits_the_index() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-stage-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+
+        // Staged, then changed again: in both the index and the work tree.
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        git(&["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "unstaged\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+
+        let repository = Repository::discover(&dir).unwrap();
+        let records = repository.status_records().unwrap();
+        let a = records.iter().find(|record| record.path == Path::new("a.txt")).unwrap();
+        assert_eq!((a.staged_status(), a.unstaged_status()), (Some(FileStatus::Modified), Some(FileStatus::Modified)));
+        let new = records.iter().find(|record| record.path == Path::new("new.txt")).unwrap();
+        assert!(new.is_untracked());
+        assert_eq!((new.staged_status(), new.unstaged_status()), (None, None));
+
+        repository.add(&[PathBuf::from("new.txt")]).unwrap();
+        repository.reset(&[PathBuf::from("a.txt")]).unwrap();
+        let records = repository.status_records().unwrap();
+        let a = records.iter().find(|record| record.path == Path::new("a.txt")).unwrap();
+        assert_eq!((a.staged_status(), a.unstaged_status()), (None, Some(FileStatus::Modified)));
+        let new = records.iter().find(|record| record.path == Path::new("new.txt")).unwrap();
+        assert_eq!(new.staged_status(), Some(FileStatus::Added));
+
+        // Only the index is committed: a.txt stays changed.
+        repository.commit_staged("second", false).unwrap();
+        let records = repository.status_records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].path, Path::new("a.txt"));
+        assert_eq!(repository.last_commit_message().unwrap(), "second");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

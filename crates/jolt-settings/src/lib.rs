@@ -18,6 +18,7 @@ use gpui::{
 };
 
 pub use dialog::SettingsDialog;
+pub use pages::GitOptions;
 pub use storage::saved_theme;
 
 /// The open Settings window, if any: `ShowSettings` brings it forward rather than opening another.

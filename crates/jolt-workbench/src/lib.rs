@@ -7,6 +7,7 @@ mod log_graph;
 mod log_view;
 mod main_toolbar;
 mod project_view;
+mod stage_tree;
 mod status_bar;
 mod tool_window;
 mod workbench;
@@ -17,6 +18,7 @@ use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, Wi
 use jolt_ui::ActiveTheme;
 use jolt_ui::current_theme::main_toolbar as toolbar_theme;
 
+pub use commit_view::VcsSettings;
 pub use workbench::Workbench;
 
 /// Registers key bindings. Call once at startup.

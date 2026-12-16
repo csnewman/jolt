@@ -50,6 +50,11 @@ pub struct Workbench {
     left_width: Pixels,
     right_width: Pixels,
     bottom_height: Pixels,
+    /// The docked areas' sizes as parts of the frame (`WindowInfo.weight`): a tool window shown
+    /// takes this part of the frame's current size, and dragging a divider sets it.
+    left_weight: f32,
+    right_weight: f32,
+    bottom_weight: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,6 +102,9 @@ impl Workbench {
             left_width: window.viewport_size().width * 0.25,
             right_width: window.viewport_size().width * 0.25,
             bottom_height: window.viewport_size().height * 0.33,
+            left_weight: 0.25,
+            right_weight: 0.25,
+            bottom_weight: 0.33,
             _subscriptions: vec![subscription, editors_changed, commit_open],
         }
     }
@@ -141,6 +149,15 @@ impl Workbench {
         }
         if id == "Version Control" && !target.visible {
             self.log_view.update(cx, |view, cx| view.refresh(cx));
+        }
+        if !target.visible {
+            // `ToolWindowPane.setWeight`: the area takes its weight of the frame's size.
+            let viewport = window.viewport_size();
+            match target.anchor {
+                Anchor::Left => self.left_width = (viewport.width * self.left_weight).floor(),
+                Anchor::Right => self.right_width = (viewport.width * self.right_weight).floor(),
+                Anchor::Bottom => self.bottom_height = (viewport.height * self.bottom_weight).floor(),
+            }
         }
         for tw in &mut self.tool_windows {
             if tw.id == id {
@@ -420,6 +437,9 @@ impl Workbench {
                 self.bottom_height = (bottom - position.y).min(max).max(min);
             }
         }
+        self.left_weight = self.left_width / viewport.width;
+        self.right_weight = self.right_width / viewport.width;
+        self.bottom_weight = self.bottom_height / viewport.height;
         cx.notify();
     }
 

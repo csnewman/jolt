@@ -38,6 +38,7 @@ icons! {
         CHEVRON_DOWN = "expui/general/chevronDown.svg",
         CHEVRON_RIGHT = "expui/general/chevronRight.svg",
         ADD = "expui/general/add.svg",
+        REMOVE = "expui/general/remove.svg",
         DROPDOWN = "expui/general/dropdown.svg",
         MORE_VERTICAL = "expui/general/moreVertical.svg",
         HIDE = "expui/general/hide.svg",

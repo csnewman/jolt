@@ -31,6 +31,8 @@ fn main() {
         jolt_workbench::init(cx);
         jolt_settings::init(cx);
         menus::init(cx);
+        sync_vcs_settings(cx);
+        cx.observe_global::<jolt_settings::GitOptions>(sync_vcs_settings).detach();
 
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -54,4 +56,11 @@ fn main() {
         debug_port::start(cx);
         cx.activate(true);
     });
+}
+
+/// The workbench follows the Git settings: the Commit tool window shows the staging area when it
+/// is enabled.
+fn sync_vcs_settings(cx: &mut App) {
+    let options = cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default();
+    cx.set_global(jolt_workbench::VcsSettings { staging_area: options.staging_area });
 }

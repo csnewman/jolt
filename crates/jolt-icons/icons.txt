@@ -125,3 +125,7 @@ platform/icons/src/expui/general/search.svg
 platform/icons/src/expui/vcs/fetch.svg
 platform/icons/src/expui/vcs/update.svg
 platform/icons/src/expui/nodes/star.svg
+
+# Staging area (GitStagePanel)
+platform/icons/src/expui/general/remove.svg
+platform/vcs-impl/resources/icons/new/stash.svg
