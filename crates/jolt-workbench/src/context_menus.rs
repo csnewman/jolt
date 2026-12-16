@@ -106,7 +106,9 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "Directory".into();
             item.enabled = true;
         }
-        "$Cut" | "$Copy" | "FindUsages" | "ReformatCode" | "OptimizeImports" | "SynchronizeCurrentFile" => {}
+        "$Cut" | "$Copy" | "FindUsages" | "ReformatCode" | "OptimizeImports" => {}
+        // `SynchronizeCurrentFileAction`: the selected files read again from disk.
+        "SynchronizeCurrentFile" => item.enabled = true,
         // `RenameElementAction` on a file or folder: the Rename dialog.
         "RenameElement" => item.enabled = true,
         // `CopyReferencePopup` performs itself: it lists the paths in a popup of its own.
@@ -163,6 +165,110 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
     // A group shows its actions even while they do not run.
     if item.submenu.is_some() {
         item.enabled = true;
+    }
+    true
+}
+
+/// An editor tab a popup menu acts on (`EditorWindow.DATA_KEY` and the tab's file) and the tabs
+/// around it.
+pub(crate) struct TabContext {
+    pub file: FileContext,
+    /// The tab's index and the tabs' files, in order.
+    pub index: usize,
+    pub tabs: Vec<PathBuf>,
+    /// The tabs' files with changes in version control (`FileEditorManager.isChanged`: neither
+    /// unchanged nor unversioned).
+    pub changed: Vec<PathBuf>,
+    /// Whether a closed tab can open again.
+    pub has_closed: bool,
+}
+
+impl TabContext {
+    /// The context of tab `index` among `tabs`, its file read as `FileContext::read` reads it.
+    pub fn read(index: usize, tabs: Vec<PathBuf>, has_closed: bool, annotated: bool, staging: bool) -> Self {
+        let path = tabs[index].clone();
+        let file = FileContext::read(&path, annotated, staging);
+        let changed = match &file.vcs {
+            Some(vcs) => vcs
+                .repository
+                .status()
+                .map(|status| status.changes.into_iter().map(|change| vcs.repository.root().join(change.path)).collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        Self { file, index, tabs, changed, has_closed }
+    }
+
+    fn is_read_only(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
+    }
+}
+
+/// An editor tab's popup menu (`IdeActions.GROUP_EDITOR_TAB_POPUP`).
+pub(crate) fn editor_tab_menu(context: &TabContext, cx: &App) -> Vec<MenuEntry> {
+    let git_group = ActionGroups::entries("Git.ContextMenu", cx);
+    present(ActionGroups::entries("EditorTabPopupMenu", cx), &|item| present_editor_tab(item, context, &git_group))
+}
+
+fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[MenuEntry]) -> bool {
+    let count = context.tabs.len();
+    // `CloseEditorsActionBase.update`: from a popup menu, shown only while it has tabs to close.
+    let closes = |close: &dyn Fn(usize, &Path) -> bool| context.tabs.iter().enumerate().any(|(index, path)| close(index, path));
+    match item.id.as_ref() {
+        // A tool window's tab moved into the editor.
+        "MoveToolWindowTabFromEditorToToolWindowAction" => return false,
+        "CloseContent" => item.enabled = true,
+        // `CloseAllEditorsButActiveAction`: shown, enabled with other tabs.
+        "CloseAllEditorsButActive" => item.enabled = count > 1,
+        "CloseAllEditors" => item.enabled = true,
+        "CloseAllUnmodifiedEditors" => {
+            item.enabled = context.file.vcs.is_some() && closes(&|_, path| !context.changed.iter().any(|changed| changed == path));
+            return item.enabled;
+        }
+        // Pinned tabs are not ported, so none is pinned.
+        "CloseAllUnpinnedEditors" => return false,
+        "CloseAllToTheLeft" => {
+            item.enabled = context.index > 0;
+            return item.enabled;
+        }
+        "CloseAllToTheRight" => {
+            item.enabled = context.index + 1 < count;
+            return item.enabled;
+        }
+        "CloseAllReadonly" => {
+            item.enabled = closes(&|_, path| TabContext::is_read_only(path));
+            return item.enabled;
+        }
+        // The welcome screen's, a diff editor's and template languages' actions.
+        "WelcomeSaveFileAction" | "WelcomeFileChangeLanguage" | "CopyPaths" | "CopyReference" | "ChangeTemplateDataLanguage" => {
+            return false;
+        }
+        id if id.starts_with("Vcs.Diff.") || id.starts_with("Vcs.CombinedDiff.") => return false,
+        // Splitting is not ported; moving a tab into a split needs other tabs, and the rest a split.
+        "SplitVertically" | "SplitHorizontally" => {}
+        "MoveTabRight" | "MoveTabDown" => return count > 1,
+        "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => {
+            return false;
+        }
+        // `PinActiveTabAction` (pinning is not ported) and a preview tab's Keep Tab Open.
+        "PinActiveEditorTab" => item.text = "Pin Tab".into(),
+        "KeepTabOpen" => return false,
+        "EditSourceInNewWindow" | "ConfigureEditorTabs" => {}
+        "ReopenClosedTab" => {
+            item.enabled = context.has_closed;
+            return item.enabled;
+        }
+        // Scratch files and files of unknown types have their own.
+        "Scratch.ChangeLanguage" | "AssociateWithFileType" | "ReverteOverrideFileTypeAction" | "OpenInRightSplit" => return false,
+        // `RenameFileAction`: the Rename dialog for the file.
+        "RenameFile" => item.enabled = true,
+        // The bookmarks group has no bookmark to act on from a tab.
+        "popup@ExpandableBookmarkContextMenu" => {
+            item.enabled = false;
+            return true;
+        }
+        // The file's own actions, as the Project view presents them.
+        _ => return present_project_view(item, &context.file, &[], git_group),
     }
     true
 }

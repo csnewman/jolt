@@ -109,6 +109,9 @@ impl Workbench {
         let stage_menu = cx.subscribe_in(&commit_view, window, |this, _, event: &ShowStageMenu, window, cx| {
             this.show_stage_menu(event.position, window, cx);
         });
+        let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
+            crate::editor_area::EditorAreaEvent::TabContextMenu { index, position } => this.show_tab_menu(*index, *position, window, cx),
+        });
         editors.focus_handle(cx).focus(window, cx);
 
         Self {
@@ -132,7 +135,7 @@ impl Workbench {
             right_weight: 0.25,
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
-            _subscriptions: vec![subscription, project_menu, editors_changed, commit_open, changes_menu, stage_menu],
+            _subscriptions: vec![subscription, project_menu, editors_changed, commit_open, changes_menu, stage_menu, tab_menu],
         }
     }
 
@@ -152,6 +155,64 @@ impl Workbench {
             window,
             cx,
         );
+    }
+
+    /// An editor tab's popup menu (`EditorTabPopupMenu`) for tab `index`.
+    fn show_tab_menu(&mut self, index: usize, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let (tabs, has_closed) = {
+            let editors = self.editors.read(cx);
+            (editors.tab_paths(), editors.has_closed())
+        };
+        let Some(path) = tabs.get(index).cloned() else { return };
+        let annotated = self.editors.read(cx).is_annotated(&path, cx);
+        let staging = crate::VcsSettings::get(cx).staging_area;
+        let context = context_menus::TabContext::read(index, tabs, has_closed, annotated, staging);
+        let entries = context_menus::editor_tab_menu(&context, cx);
+        jolt_ui::popup_menu::ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |this, id, window, cx| this.perform_on_tab(&id, &context, position, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// The editor tab menu's actions: the close actions (`CloseEditorsActionBase` and the others),
+    /// then the file's own.
+    fn perform_on_tab(
+        &mut self,
+        id: &str,
+        context: &context_menus::TabContext,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = context.index;
+        let changed = context.changed.clone();
+        self.editors.update(cx, |editors, cx| match id {
+            "CloseContent" => editors.close_tab(index, window, cx),
+            // `CloseAllEditorsButActiveAction`: all but the tab's file.
+            "CloseAllEditorsButActive" => editors.close_where(|other, _| other != index, window, cx),
+            "CloseAllEditors" => editors.close_where(|_, _| true, window, cx),
+            "CloseAllUnmodifiedEditors" => editors.close_where(|_, path| !changed.iter().any(|changed| changed == path), window, cx),
+            "CloseAllToTheLeft" => editors.close_where(|other, _| other < index, window, cx),
+            "CloseAllToTheRight" => editors.close_where(|other, _| other > index, window, cx),
+            "CloseAllReadonly" => editors.close_where(
+                |_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()),
+                window,
+                cx,
+            ),
+            "ReopenClosedTab" => editors.reopen_closed(window, cx),
+            _ => {}
+        });
+        match id {
+            "RenameFile" => self.show_rename(context.file.path.clone(), window, cx),
+            "CopyReferencePopupGroup" => self.show_copy_reference(&context.file, position, window, cx),
+            id if id.starts_with("Close") || id == "ReopenClosedTab" => {}
+            _ => self.perform_on_file(id, &context.file, window, cx),
+        }
     }
 
     /// The changes tree's popup menu (`ChangesViewPopupMenu`) for its selection.
@@ -313,6 +374,17 @@ impl Workbench {
             // `DeleteHandler`: the safe delete dialog, then the file to the trash.
             "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
             "RenameElement" => self.show_rename(context.path.clone(), window, cx),
+            // `SynchronizeCurrentFileAction.synchronizeFiles`: the folders listed again, the
+            // editors of changed files read again, and the files' VCS state refreshed.
+            "SynchronizeCurrentFile" => {
+                let paths = vec![context.path.clone()];
+                self.project_view.update(cx, |view, cx| view.refresh(cx));
+                self.editors.update(cx, |editors, cx| {
+                    editors.close_missing(cx);
+                    editors.reload(&paths, window, cx);
+                });
+                self.commit_view.update(cx, |view, cx| view.refresh(cx));
+            }
             "RevealIn" => context_menus::reveal(&context.path),
             // `CopyReferencePopup`: a list of what to copy, under the Project view's selection.
             "CopyReferencePopupGroup" => {

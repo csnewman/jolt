@@ -36,6 +36,8 @@ struct EditorTab {
     path: PathBuf,
     name: SharedString,
     content: TabContent,
+    /// The file's modification time and size as it was read.
+    stamp: Option<(std::time::SystemTime, u64)>,
 }
 
 pub struct EditorArea {
@@ -45,7 +47,17 @@ pub struct EditorArea {
     focus_handle: FocusHandle,
     /// The gutter's popup menu while it shows.
     context_menu: ContextMenu,
+    /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
+    closed: Vec<PathBuf>,
 }
+
+/// What the editor area asks of the window it is in.
+pub enum EditorAreaEvent {
+    /// A tab was right-clicked (`EditorTabbedContainer`'s popup, `EditorTabPopupMenu`).
+    TabContextMenu { index: usize, position: gpui::Point<Pixels> },
+}
+
+impl gpui::EventEmitter<EditorAreaEvent> for EditorArea {}
 
 impl Focusable for EditorArea {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -55,7 +67,14 @@ impl Focusable for EditorArea {
 
 impl EditorArea {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self { root, tabs: Vec::new(), active: None, focus_handle: cx.focus_handle(), context_menu: ContextMenu::default() }
+        Self {
+            root,
+            tabs: Vec::new(),
+            active: None,
+            focus_handle: cx.focus_handle(),
+            context_menu: ContextMenu::default(),
+            closed: Vec::new(),
+        }
     }
 
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -63,29 +82,57 @@ impl EditorArea {
             Some(index) => index,
             None => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let content = match jolt_editor::document::open(&path) {
-                    Opened::Text(document) => {
-                        let editor = cx.new(|cx| Editor::new(document, window, cx));
-                        // The status bar shows the caret position.
-                        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-                        cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
-                            EditorEvent::GutterPopup { position, .. } => this.show_gutter_popup(editor.clone(), *position, window, cx),
-                        })
-                        .detach();
-                        TabContent::Editor(editor)
-                    }
-                    Opened::TooLarge { size } => TabContent::Notice(
-                        format!("The file is too large to open in the editor ({:.1} MB)", size as f64 / (1024. * 1024.)).into(),
-                    ),
-                    Opened::Binary => TabContent::Notice("The file is not text".into()),
-                    Opened::Error(error) => TabContent::Notice(format!("Cannot open the file: {error}").into()),
-                };
+                let stamp = stamp(&path);
+                let content = self.load(&path, window, cx);
                 let insert_at = self.active.map_or(self.tabs.len(), |active| active + 1);
-                self.tabs.insert(insert_at, EditorTab { path, name: name.into(), content });
+                self.tabs.insert(insert_at, EditorTab { path, name: name.into(), content, stamp });
                 insert_at
             }
         };
         self.activate(index, window, cx);
+    }
+
+    /// A file's content for a tab: an editor, or why the file cannot have one.
+    fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
+        match jolt_editor::document::open(path) {
+            Opened::Text(document) => {
+                let editor = cx.new(|cx| Editor::new(document, window, cx));
+                // The status bar shows the caret position.
+                cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+                cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
+                    EditorEvent::GutterPopup { position, .. } => this.show_gutter_popup(editor.clone(), *position, window, cx),
+                })
+                .detach();
+                TabContent::Editor(editor)
+            }
+            Opened::TooLarge { size } => TabContent::Notice(
+                format!("The file is too large to open in the editor ({:.1} MB)", size as f64 / (1024. * 1024.)).into(),
+            ),
+            Opened::Binary => TabContent::Notice("The file is not text".into()),
+            Opened::Error(error) => TabContent::Notice(format!("Cannot open the file: {error}").into()),
+        }
+    }
+
+    /// Reads again the open files at or under `paths` that changed on disk since they were read
+    /// (`FileDocumentManager` reloading a document as the file system refresh finds its file changed).
+    pub(crate) fn reload(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for index in 0..self.tabs.len() {
+            let path = self.tabs[index].path.clone();
+            if !paths.iter().any(|changed| path.starts_with(changed)) {
+                continue;
+            }
+            let current = stamp(&path);
+            if current.is_none() || current == self.tabs[index].stamp {
+                continue;
+            }
+            let content = self.load(&path, window, cx);
+            let tab = &mut self.tabs[index];
+            tab.content = content;
+            tab.stamp = current;
+        }
+        if let Some(active) = self.active {
+            self.activate(active, window, cx);
+        }
     }
 
     /// Selects tab `index` and focuses its editor.
@@ -102,7 +149,9 @@ impl EditorArea {
         if index >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(index);
+        let tab = self.tabs.remove(index);
+        self.closed.retain(|path| *path != tab.path);
+        self.closed.push(tab.path);
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active > index => Some(active - 1),
@@ -110,6 +159,51 @@ impl EditorArea {
             None => None,
         };
         cx.notify();
+    }
+
+    /// The open files, in their tabs' order.
+    pub(crate) fn tab_paths(&self) -> Vec<PathBuf> {
+        self.tabs.iter().map(|tab| tab.path.clone()).collect()
+    }
+
+    /// Whether a closed tab can open again (`ReopenClosedTabAction`).
+    pub(crate) fn has_closed(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    /// `CloseEditorAction` on tab `index`.
+    pub(crate) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(index, cx);
+        self.focus_active(window, cx);
+    }
+
+    /// Closes the tabs `close` picks by index, keeping the others' order (`CloseAllEditorsAction.closeTabs`).
+    pub(crate) fn close_where(&mut self, close: impl Fn(usize, &Path) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let doomed: Vec<PathBuf> =
+            self.tabs.iter().enumerate().filter(|(index, tab)| close(*index, &tab.path)).map(|(_, tab)| tab.path.clone()).collect();
+        for path in doomed {
+            if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
+                self.close(index, cx);
+            }
+        }
+        self.focus_active(window, cx);
+    }
+
+    /// `ReopenClosedTabAction`: the last closed file opens again.
+    pub(crate) fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(path) = self.closed.pop() {
+            if path.exists() {
+                self.open(path, window, cx);
+                return;
+            }
+        }
+    }
+
+    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active {
+            Some(active) => self.activate(active, window, cx),
+            None => window.focus(&self.focus_handle, cx),
+        }
     }
 
     /// Closes the editors of files that are gone (`FileEditorManagerImpl` on a file's deletion).
@@ -300,6 +394,13 @@ impl EditorArea {
             )
             .child(close)
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close(index, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(EditorAreaEvent::TabContextMenu { index, position: event.position });
+                }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(index, window, cx)))
     }
 
@@ -558,4 +659,10 @@ fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
     let (a, b) = (from.to_rgb(), to.to_rgb());
     let mix = |x: f32, y: f32| x + (y - x) * ratio;
     gpui::Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
+}
+
+/// A file's modification time and size, which change as it is written.
+fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
 }
