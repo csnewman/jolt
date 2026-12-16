@@ -353,7 +353,7 @@ impl Render for AppearancePage {
         let theme_row = Row::labeled(
             message(IDE, "combobox.look.and.feel", cx),
             vec![
-                Cell::field(self.theme.clone(), theme_width),
+                Cell::combo(self.theme.clone(), theme_width),
                 Cell::checkbox(CheckBox::new("sync", sync, false), sync_width).gap(SMALL_GAP),
                 Cell::icon(jolt_ui::icon("expui/general/settings.svg")),
             ],
@@ -465,7 +465,7 @@ impl Render for AppearancePage {
             Row::comment(message(IDE, "different.toolwindow.background.comment", cx), true).indent(1),
             Row::new(vec![
                 Cell::checkbox(custom, custom_width).gap(SMALL_GAP),
-                Cell::field(self.font_family.clone(), 272.),
+                Cell::combo(self.font_family.clone(), 272.),
                 Cell::label(message(IDE, "label.font.size", cx), window, cx),
                 Cell::field(self.font_size.clone(), 92.),
             ])
@@ -478,12 +478,12 @@ impl Render for AppearancePage {
             Row::group(message(IDE, "group.window.options", cx)),
             columns.next().expect("tool windows"),
             Row::group(message(IDE, "group.presentation.mode", cx)),
-            Row::labeled(message(IDE, "presentation.mode.ide.scale", cx), vec![Cell::field(self.zoom.clone(), zoom_width)]).indent(1),
+            Row::labeled(message(IDE, "presentation.mode.ide.scale", cx), vec![Cell::combo(self.zoom.clone(), zoom_width)]).indent(1),
             Row::group(message(IDE, "group.antialiasing.mode", cx)),
             Row::labeled(message(IDE, "label.text.antialiasing.scope.ide", cx), vec![
-                Cell::field(self.antialiasing_ide.clone(), aa_width).gap(COLUMNS_GAP),
+                Cell::combo(self.antialiasing_ide.clone(), aa_width).gap(COLUMNS_GAP),
                 Cell::label(message(IDE, "label.text.antialiasing.scope.editor", cx), window, cx),
-                Cell::field(self.antialiasing_editor.clone(), aa_width),
+                Cell::combo(self.antialiasing_editor.clone(), aa_width),
             ])
             .indent(1),
         ];

@@ -1,6 +1,7 @@
 //! The settings pages Jolt has ported, by their configurable ids.
 
 mod appearance;
+mod editor_appearance;
 mod font;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity};
@@ -8,12 +9,14 @@ use gpui::{AnyView, App, AppContext as _, Context, Entity};
 use crate::SettingsDialog;
 
 pub use appearance::{AppearanceOptions, AppearancePage};
+pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage};
 pub use font::FontPage;
 
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
 /// closes, so its edits survive switching pages.
 pub enum Page {
     Appearance(Entity<AppearancePage>),
+    EditorAppearance(Entity<EditorAppearancePage>),
     Font(Entity<FontPage>),
 }
 
@@ -29,6 +32,7 @@ impl Page {
     pub fn create(id: &str, cx: &mut App) -> Option<Self> {
         match id {
             "preferences.lookFeel" => Some(Self::Appearance(cx.new(AppearancePage::new))),
+            "editor.preferences.appearance" => Some(Self::EditorAppearance(cx.new(EditorAppearancePage::new))),
             "editor.preferences.fonts.default" => Some(Self::Font(cx.new(FontPage::new))),
             _ => None,
         }
@@ -38,6 +42,7 @@ impl Page {
     pub fn observe(&self, cx: &mut Context<SettingsDialog>) {
         match self {
             Self::Appearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
         }
     }
@@ -45,20 +50,23 @@ impl Page {
     pub fn view(&self) -> AnyView {
         match self {
             Self::Appearance(page) => page.clone().into(),
+            Self::EditorAppearance(page) => page.clone().into(),
             Self::Font(page) => page.clone().into(),
         }
     }
 
     /// Tells the page how wide it is shown.
     pub fn set_width(&self, width: f32, cx: &mut App) {
-        if let Self::Appearance(page) = self {
-            page.update(cx, |page, _| page.set_width(width));
+        match self {
+            Self::Appearance(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::Font(_) => {}
         }
     }
 
     pub fn margin(&self) -> Margin {
         match self {
-            Self::Appearance(_) => Margin::Dsl,
+            Self::Appearance(_) | Self::EditorAppearance(_) => Margin::Dsl,
             // `Configurable.NoMargin` and `NoScroll`.
             Self::Font(_) => Margin::None,
         }
@@ -67,6 +75,7 @@ impl Page {
     pub fn is_modified(&self, cx: &App) -> bool {
         match self {
             Self::Appearance(page) => page.read(cx).is_modified(cx),
+            Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
             Self::Font(page) => page.read(cx).is_modified(cx),
         }
     }
@@ -74,6 +83,7 @@ impl Page {
     pub fn apply(&self, cx: &mut App) {
         match self {
             Self::Appearance(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
         }
     }
@@ -81,6 +91,7 @@ impl Page {
     pub fn reset(&self, cx: &mut App) {
         match self {
             Self::Appearance(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),
         }
     }

@@ -77,6 +77,11 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The page the dialog showed last, which it opens on next time.
+struct LastPage(&'static str);
+
+impl gpui::Global for LastPage {}
+
 /// A visible row of the tree.
 pub(crate) struct Row {
     pub id: &'static str,
@@ -134,7 +139,9 @@ impl SettingsDialog {
             pages: HashMap::new(),
             _subscriptions: subscriptions,
         };
-        let first = if dialog.node(FIRST_PAGE).is_some() { FIRST_PAGE } else { dialog.tree.first().map_or("", |n| n.id) };
+        // The page shown last (`settings.editor.selected.configurable`), else Appearance.
+        let last = cx.try_global::<LastPage>().map(|page| page.0).filter(|id| dialog.node(id).is_some());
+        let first = last.unwrap_or(if dialog.node(FIRST_PAGE).is_some() { FIRST_PAGE } else { dialog.tree.first().map_or("", |n| n.id) });
         dialog.select(first, cx);
         dialog
     }
@@ -222,6 +229,7 @@ impl SettingsDialog {
             self.expanded.insert(ancestor);
         }
         self.selected = id;
+        cx.set_global(LastPage(id));
         self.ensure_page(id, cx);
         self.history.truncate(self.history_index + 1);
         self.history.push(id);

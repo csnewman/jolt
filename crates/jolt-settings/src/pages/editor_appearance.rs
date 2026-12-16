@@ -1,0 +1,239 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/lang-impl/src/com/intellij/application/options/editor/EditorAppearanceConfigurable.kt.
+
+//! Editor | General | Appearance (`EditorAppearanceConfigurable`): the caret, code structure and
+//! presentation options. Caret blinking, line numbers, the right margin and rounded highlighting
+//! reach the editor; the other options are kept for when Jolt has them.
+
+use gpui::{App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px};
+use jolt_editor::EditorSettings;
+use jolt_editor::settings::BLINK_PERIOD_RANGE;
+use jolt_ui::checkbox::CheckBox;
+use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
+use jolt_ui::form::{BorderedField, field_width};
+use jolt_ui::text_field::{TextField, TextFieldEvent};
+use serde_json::{Map, Value};
+
+use crate::form::{Cell, Row, SMALL_GAP, layout};
+use crate::text::message;
+
+const APPLICATION: &str = "messages.ApplicationBundle";
+const IDE: &str = "messages.IdeBundle";
+
+/// The options Jolt's editor does not have yet, with IntelliJ's defaults.
+#[derive(Clone, PartialEq)]
+pub struct EditorAppearanceOptions {
+    pub smooth_blink: bool,
+    pub block_caret: bool,
+    pub full_line_height_caret: bool,
+    pub smooth_caret_movement: bool,
+    pub caret_easing: usize,
+    pub line_numeration: usize,
+    pub method_separators: bool,
+    pub indent_guides: bool,
+    pub highlight_occurrences: bool,
+    pub hugging: bool,
+    pub whitespaces: bool,
+    pub leading_whitespaces: bool,
+    pub inner_whitespaces: bool,
+    pub trailing_whitespaces: bool,
+    pub selection_whitespaces: bool,
+}
+
+impl Default for EditorAppearanceOptions {
+    fn default() -> Self {
+        Self {
+            smooth_blink: true,
+            block_caret: false,
+            full_line_height_caret: false,
+            smooth_caret_movement: true,
+            caret_easing: 0,
+            line_numeration: 0,
+            method_separators: false,
+            indent_guides: true,
+            highlight_occurrences: true,
+            hugging: true,
+            whitespaces: false,
+            leading_whitespaces: true,
+            inner_whitespaces: true,
+            trailing_whitespaces: true,
+            selection_whitespaces: true,
+        }
+    }
+}
+
+impl Global for EditorAppearanceOptions {}
+
+macro_rules! json_fields {
+    ($($field:ident),*) => {
+        impl EditorAppearanceOptions {
+            pub fn to_json(&self) -> Map<String, Value> {
+                let mut map = Map::new();
+                $(map.insert(stringify!($field).into(), Value::Bool(self.$field));)*
+                map.insert("caret_easing".into(), Value::from(self.caret_easing));
+                map.insert("line_numeration".into(), Value::from(self.line_numeration));
+                map
+            }
+
+            pub fn from_json(map: &Map<String, Value>) -> Self {
+                let mut options = Self::default();
+                $(if let Some(value) = map.get(stringify!($field)).and_then(Value::as_bool) {
+                    options.$field = value;
+                })*
+                if let Some(value) = map.get("caret_easing").and_then(Value::as_u64) {
+                    options.caret_easing = value as usize;
+                }
+                if let Some(value) = map.get("line_numeration").and_then(Value::as_u64) {
+                    options.line_numeration = value as usize;
+                }
+                options
+            }
+        }
+    };
+}
+
+json_fields!(
+    smooth_blink, block_caret, full_line_height_caret, smooth_caret_movement, method_separators, indent_guides,
+    highlight_occurrences, hugging, whitespaces, leading_whitespaces, inner_whitespaces, trailing_whitespaces,
+    selection_whitespaces
+);
+
+pub struct EditorAppearancePage {
+    settings: EditorSettings,
+    options: EditorAppearanceOptions,
+    period: Entity<TextField>,
+    easing: Entity<ComboBox>,
+    numeration: Entity<ComboBox>,
+    /// The page's width, which the group titles' lines reach.
+    width: f32,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EditorAppearancePage {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let settings = EditorSettings::get(cx);
+        let options = cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default();
+        let period = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            field.set_text(&settings.blink_period_ms.to_string(), cx);
+            field
+        });
+        let easing_items = vec![
+            message(APPLICATION, "settings.editor.animated.caret.snappy", cx),
+            message(APPLICATION, "settings.editor.animated.caret.gliding", cx),
+        ];
+        let easing = cx.new(|cx| ComboBox::new(easing_items, options.caret_easing, cx));
+        let numeration_items = vec![
+            message(APPLICATION, "line.numeration.type.absolute", cx),
+            message(APPLICATION, "line.numeration.type.relative", cx),
+            message(APPLICATION, "line.numeration.type.hybrid", cx),
+        ];
+        let numeration = cx.new(|cx| ComboBox::new(numeration_items, options.line_numeration, cx));
+        let subscriptions = vec![
+            cx.subscribe(&period, |_, _, _: &TextFieldEvent, cx| cx.notify()),
+            cx.subscribe(&easing, |this, combo, _: &ComboBoxEvent, cx| {
+                this.options.caret_easing = combo.read(cx).selected();
+                cx.notify();
+            }),
+            cx.subscribe(&numeration, |this, combo, _: &ComboBoxEvent, cx| {
+                this.options.line_numeration = combo.read(cx).selected();
+                cx.notify();
+            }),
+        ];
+        Self { settings, options, period, easing, numeration, width: 0., _subscriptions: subscriptions }
+    }
+
+    /// The page's editor settings, the blinking period from its field when it parses and is in
+    /// range (`BLINKING_RANGE`).
+    fn editor_settings(&self, cx: &App) -> EditorSettings {
+        let current = EditorSettings::get(cx);
+        let period = self.period.read(cx).text().trim().parse::<u64>().ok();
+        let (min, max) = BLINK_PERIOD_RANGE;
+        EditorSettings {
+            blink_period_ms: period.filter(|period| (min..=max).contains(period)).unwrap_or(current.blink_period_ms),
+            ..self.settings.clone()
+        }
+    }
+
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width;
+    }
+
+    pub fn is_modified(&self, cx: &App) -> bool {
+        self.editor_settings(cx) != EditorSettings::get(cx)
+            || self.options != cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default()
+    }
+
+    pub fn apply(&mut self, cx: &mut Context<Self>) {
+        let settings = self.editor_settings(cx);
+        cx.set_global(settings);
+        cx.set_global(self.options.clone());
+        cx.refresh_windows();
+    }
+
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        *self = Self::new(cx);
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn checkbox(&self, id: &'static str, key: &str, checked: bool, enabled: bool, set: fn(&mut Self, bool), window: &Window, cx: &mut Context<Self>) -> Cell {
+        let text = message(APPLICATION, key, cx);
+        let width = CheckBox::width(&text, window, cx);
+        let page = cx.weak_entity();
+        let check = CheckBox::new(id, text, checked).enabled(enabled).on_toggle(move |checked, _, cx| {
+            page.update(cx, |page, cx| {
+                set(page, checked);
+                cx.notify();
+            })
+            .ok();
+        });
+        Cell::checkbox(check, width)
+    }
+}
+
+impl Render for EditorAppearancePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.settings.clone();
+        let o = self.options.clone();
+        let period_width = field_width(5, window, cx);
+        let easing_width = self.easing.read(cx).preferred_width(window, cx);
+        let numeration_width = self.numeration.read(cx).preferred_width(window, cx);
+        let rows = vec![
+            Row::group(message(IDE, "title.caret", cx)),
+            Row::new(vec![
+                self.checkbox("blink", "checkbox.caret.blinking.ms", s.blink_caret, true, |p, v| p.settings.blink_caret = v, window, cx).gap(SMALL_GAP),
+                Cell::field(BorderedField::new(self.period.clone(), period_width), period_width),
+            ])
+            .indent(1),
+            Row::new(vec![self.checkbox("smooth-blink", "checkbox.smooth.caret.blinking", o.smooth_blink, s.blink_caret, |p, v| p.options.smooth_blink = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox("block-caret", "checkbox.use.block.caret", o.block_caret, true, |p, v| p.options.block_caret = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox("full-height-caret", "checkbox.use.full.line.height.caret", o.full_line_height_caret, true, |p, v| p.options.full_line_height_caret = v, window, cx)]).indent(1),
+            Row::new(vec![
+                self.checkbox("smooth-caret", "checkbox.use.animated.caret", o.smooth_caret_movement, true, |p, v| p.options.smooth_caret_movement = v, window, cx),
+                Cell::combo(self.easing.clone(), easing_width),
+            ])
+            .indent(1),
+            Row::group(message(IDE, "title.code.structure", cx)),
+            Row::new(vec![self.checkbox("right-margin", "checkbox.right.margin", s.right_margin, true, |p, v| p.settings.right_margin = v, window, cx)]).indent(1),
+            Row::new(vec![
+                self.checkbox("line-numbers", "checkbox.show.line.numbers", s.line_numbers, true, |p, v| p.settings.line_numbers = v, window, cx),
+                Cell::combo(self.numeration.clone(), numeration_width),
+            ])
+            .indent(1),
+            Row::new(vec![self.checkbox("method-separators", "checkbox.show.method.separators", o.method_separators, true, |p, v| p.options.method_separators = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox("indent-guides", "checkbox.show.indent.guides", o.indent_guides, true, |p, v| p.options.indent_guides = v, window, cx)]).indent(1),
+            Row::group(message(IDE, "title.presentation", cx)),
+            Row::new(vec![self.checkbox("occurrences", "checkbox.highlight.selection.occurrences", o.highlight_occurrences, true, |p, v| p.options.highlight_occurrences = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox("rounded", "checkbox.use.rounded.corners", s.rounded_highlighting, true, |p, v| p.settings.rounded_highlighting = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox("hugging", "checkbox.end.highlighting.at.text.end", o.hugging, true, |p, v| p.options.hugging = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox("whitespaces", "checkbox.show.whitespaces", o.whitespaces, true, |p, v| p.options.whitespaces = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox("leading", "checkbox.show.leading.whitespaces", o.leading_whitespaces, o.whitespaces, |p, v| p.options.leading_whitespaces = v, window, cx)]).indent(2),
+            Row::new(vec![self.checkbox("inner", "checkbox.show.inner.whitespaces", o.inner_whitespaces, o.whitespaces, |p, v| p.options.inner_whitespaces = v, window, cx)]).indent(2),
+            Row::new(vec![self.checkbox("trailing", "checkbox.show.trailing.whitespaces", o.trailing_whitespaces, o.whitespaces, |p, v| p.options.trailing_whitespaces = v, window, cx)]).indent(2),
+            Row::new(vec![self.checkbox("selection-ws", "checkbox.show.selection.whitespaces", o.selection_whitespaces, o.whitespaces, |p, v| p.options.selection_whitespaces = v, window, cx)]).indent(2),
+        ];
+        let (form, width, height) = layout(rows, Some(self.width), window, cx);
+        div().w(px(width)).h(px(height)).child(form)
+    }
+}

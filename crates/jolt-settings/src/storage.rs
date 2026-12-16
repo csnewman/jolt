@@ -8,7 +8,9 @@ use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
-use crate::pages::AppearanceOptions;
+use jolt_editor::EditorSettings;
+
+use crate::pages::{AppearanceOptions, EditorAppearanceOptions};
 
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
 /// Linux, `%APPDATA%\Jolt` on Windows.
@@ -79,6 +81,26 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Object(appearance)) = options.get("appearance") {
         cx.set_global(AppearanceOptions::from_json(appearance));
     }
+    if let Some(Value::Object(editor)) = options.get("editor") {
+        let mut settings = EditorSettings::default();
+        if let Some(value) = editor.get("blinkCaret").and_then(Value::as_bool) {
+            settings.blink_caret = value;
+        }
+        if let Some(value) = editor.get("blinkPeriod").and_then(Value::as_u64) {
+            settings.blink_period_ms = value;
+        }
+        if let Some(value) = editor.get("lineNumbers").and_then(Value::as_bool) {
+            settings.line_numbers = value;
+        }
+        if let Some(value) = editor.get("rightMargin").and_then(Value::as_bool) {
+            settings.right_margin = value;
+        }
+        if let Some(value) = editor.get("roundedHighlighting").and_then(Value::as_bool) {
+            settings.rounded_highlighting = value;
+        }
+        cx.set_global(settings);
+        cx.set_global(EditorAppearanceOptions::from_json(editor));
+    }
 }
 
 /// Writes the applied settings.
@@ -105,6 +127,14 @@ pub fn save(cx: &App) {
     }
     let appearance = cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default();
     options.insert("appearance".into(), Value::Object(appearance.to_json()));
+    let settings = EditorSettings::get(cx);
+    let mut editor = cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default().to_json();
+    editor.insert("blinkCaret".into(), json!(settings.blink_caret));
+    editor.insert("blinkPeriod".into(), json!(settings.blink_period_ms));
+    editor.insert("lineNumbers".into(), json!(settings.line_numbers));
+    editor.insert("rightMargin".into(), json!(settings.right_margin));
+    editor.insert("roundedHighlighting".into(), json!(settings.rounded_highlighting));
+    options.insert("editor".into(), Value::Object(editor));
 
     let Some(path) = options_path() else { return };
     let text = serde_json::to_string_pretty(&Value::Object(options)).unwrap_or_default();

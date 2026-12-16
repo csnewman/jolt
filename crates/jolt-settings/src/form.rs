@@ -110,6 +110,13 @@ impl Cell {
         Self::new(element, width, 34., Padding::all(3.), Some(21))
     }
 
+    /// A combo box with a plain text renderer: its baseline is a pixel lower than a text field's,
+    /// as `BasicComboBoxUI` places the renderer's text (IntelliJ's theme and caret combos sit at
+    /// 22).
+    pub fn combo(element: impl IntoElement, width: f32) -> Self {
+        Self::new(element, width, 34., Padding::all(3.), Some(22))
+    }
+
     /// An icon such as the context help, centered in its row.
     pub fn icon(element: impl IntoElement) -> Self {
         Self::new(element, 16., 16., Padding::default(), None)

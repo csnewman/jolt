@@ -58,6 +58,20 @@ impl GutterLayout {
     }
 }
 
+impl GutterLayout {
+    /// The layout without line numbers (`isLineNumbersShown` off): the gap before them, their
+    /// area and the gap after them are left out.
+    pub fn without_line_numbers() -> Self {
+        let width = EMPTY_ANNOTATION_AREA_WIDTH
+            + ICONS_AREA_WIDTH
+            + GAP_AFTER_ICONS
+            + FOLDING_AREA_WIDTH
+            + EXTRA_RIGHT_FREE_PAINTERS
+            + LAST_GAP;
+        Self { line_numbers_x: EMPTY_ANNOTATION_AREA_WIDTH, line_numbers_width: 0., width, separator_x: width - SEPARATOR_INSET }
+    }
+}
+
 /// Java's `FontMetrics.stringWidth` rounds the advance sum.
 pub fn string_width(advance_sum: f32) -> f32 {
     (advance_sum + 0.5).floor()

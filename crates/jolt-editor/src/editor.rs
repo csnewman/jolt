@@ -26,6 +26,7 @@ use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
 use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
+use crate::settings::EditorSettings;
 use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
 use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
@@ -36,8 +37,6 @@ const TAB_SIZE: usize = 4;
 const RIGHT_MARGIN: usize = 120;
 /// The `editor.caret.width` registry value.
 const CARET_WIDTH: f32 = 2.;
-/// `EditorSettingsExternalizable.BLINKING_RANGE`'s initial value.
-const BLINK_PERIOD: Duration = Duration::from_millis(500);
 /// `editor.gutter.linenumber.font.size.delta`'s default.
 const LINE_NUMBER_FONT_SIZE_DELTA: f32 = -1.;
 /// `editor.virtual.lines`: empty lines the editor can scroll past the end (`getAdditionalLinesCount`).
@@ -253,6 +252,8 @@ struct Frame {
     matches: Vec<(Position, Position)>,
     match_fills: Vec<(Position, Position)>,
     current_match: Option<(Position, Position)>,
+    /// Rounded selection and highlighting (`EditorSettings.rounded_highlighting`).
+    rounded: bool,
 }
 
 impl Editor {
@@ -330,9 +331,15 @@ impl Editor {
         self.caret_shown = true;
         self.blink_epoch += 1;
         let epoch = self.blink_epoch;
+        let settings = EditorSettings::get(cx);
+        if !settings.blink_caret {
+            cx.notify();
+            return;
+        }
+        let period = Duration::from_millis(settings.blink_period_ms);
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(BLINK_PERIOD).await;
+                cx.background_executor().timer(period).await;
                 let blinking = this.update(cx, |this, cx| {
                     if this.blink_epoch != epoch {
                         return false;
@@ -1104,6 +1111,7 @@ impl Editor {
             matches,
             match_fills,
             current_match,
+            rounded: EditorSettings::get(cx).rounded_highlighting,
         }
     }
 
@@ -1248,7 +1256,12 @@ impl Frame {
         window.handle_input(&self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
         let line_height = self.metrics.line_height_px();
         let line_count = self.document.line_count();
-        let gutter = GutterLayout::new(string_width(self.number_advance(&line_count.to_string(), window)));
+        let line_numbers = EditorSettings::get(cx).line_numbers;
+        let gutter = if line_numbers {
+            GutterLayout::new(string_width(self.number_advance(&line_count.to_string(), window)))
+        } else {
+            GutterLayout::without_line_numbers()
+        };
         let first = (self.scroll.y / line_height).floor().max(0.) as usize;
         let last = (((self.scroll.y + bounds.size.height) / line_height).ceil() as usize).min(line_count);
         let line_top = |line: usize| bounds.origin.y + line_height * line as f32 - self.scroll.y;
@@ -1289,7 +1302,7 @@ impl Frame {
         }
 
         // The right margin (`paintRightMargin`): `(int)(left inset + margin * space width)`.
-        if let Some(color) = self.colors.right_margin {
+        if let Some(color) = self.colors.right_margin.filter(|_| EditorSettings::get(cx).right_margin) {
             let x = text_x + px((RIGHT_MARGIN as f32 * self.metrics.space_width).floor());
             if x >= text_area.origin.x {
                 window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)), color));
@@ -1298,7 +1311,7 @@ impl Frame {
 
         // Line numbers, right-aligned in their area, on the text baseline (`doPaintLineNumbers`).
         let number_right = bounds.origin.x + px(gutter.line_numbers_x + gutter.line_numbers_width);
-        for line in first..last {
+        for line in (first..last).filter(|_| line_numbers) {
             let text: SharedString = (line + 1).to_string().into();
             let color = match self.colors.line_number_on_caret_row {
                 Some(color) if line == self.caret.line => color,
@@ -1421,7 +1434,7 @@ impl Frame {
 
     /// Fills rows as rounded shapes (`BackgroundOutline`), clipped to the text area.
     fn fill_rows(&self, rows: &[Row], color: Hsla, text_area: Bounds<Pixels>, window: &mut Window) {
-        let radius = corner_radius(self.metrics.line_height as f32);
+        let radius = if self.rounded { corner_radius(self.metrics.line_height as f32) } else { 0. };
         window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
             for shape in shapes(rows) {
                 let mut path = gpui::PathBuilder::fill();
@@ -1554,7 +1567,7 @@ fn gutter_layout(document: &Document, cx: &App) -> GutterLayout {
         .chars()
         .map(|ch| text_system.advance(id, size, ch).map(|a| f32::from(a.width)).unwrap_or(0.))
         .sum();
-    GutterLayout::new(string_width(advance))
+    if EditorSettings::get(cx).line_numbers { GutterLayout::new(string_width(advance)) } else { GutterLayout::without_line_numbers() }
 }
 
 /// A line as displayed: tabs expanded to the next tab stop. Long lines keep only the visible
