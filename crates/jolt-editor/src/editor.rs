@@ -15,11 +15,12 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Bounds, ContentMask, Context, Entity, FocusHandle, Focusable, Font, FontFeatures, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
     SharedString, ShapedLine, Styled, TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
 };
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
-use jolt_ui::{ActiveTheme, FontMetrics, Theme, hsla};
+use gpui::{ElementInputHandler, EntityInputHandler, UTF16Selection};
+use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
@@ -47,7 +48,49 @@ const STATUS_PANEL_HEIGHT: Pixels = px(18.);
 /// one column; a minified file's single line can be megabytes long.
 const LONG_LINE: usize = 4096;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The IntelliJ editor actions the editor implements; the keymap binds their shortcuts in the
+/// "Editor" key context.
+pub const ACTIONS: &[&str] = &[
+    "EditorLeft",
+    "EditorRight",
+    "EditorUp",
+    "EditorDown",
+    "EditorLeftWithSelection",
+    "EditorRightWithSelection",
+    "EditorUpWithSelection",
+    "EditorDownWithSelection",
+    "EditorLineStart",
+    "EditorLineEnd",
+    "EditorLineStartWithSelection",
+    "EditorLineEndWithSelection",
+    "EditorTextStart",
+    "EditorTextEnd",
+    "EditorTextStartWithSelection",
+    "EditorTextEndWithSelection",
+    "EditorPageUp",
+    "EditorPageDown",
+    "EditorPageUpWithSelection",
+    "EditorPageDownWithSelection",
+    "EditorPreviousWord",
+    "EditorNextWord",
+    "EditorPreviousWordWithSelection",
+    "EditorNextWordWithSelection",
+    "$SelectAll",
+    "$Copy",
+    "$Cut",
+    "$Paste",
+    "$Undo",
+    "$Redo",
+    "EditorEscape",
+    "EditorBackSpace",
+    "EditorDelete",
+    "EditorEnter",
+    "EditorTab",
+    "EditorDeleteToWordStart",
+    "EditorDeleteToWordEnd",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     pub line: usize,
     /// A character index into the line.
@@ -65,6 +108,37 @@ pub struct Editor {
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     stripe: Entity<ErrorStripe>,
     horizontal: Entity<Scrollbar>,
+    /// Where the selection started; the caret is its other end. None without a selection.
+    anchor: Option<Position>,
+    /// The column up and down moves keep through shorter lines.
+    preferred_column: Option<usize>,
+    /// A mouse selection in progress, and what it extends by.
+    drag: Option<Granularity>,
+    /// Text being composed by an input method, as character indexes.
+    marked: Option<(usize, usize)>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+}
+
+/// One undoable change: `removed` at `start` was replaced by `inserted`.
+#[derive(Clone, Debug)]
+struct Edit {
+    start: usize,
+    removed: String,
+    inserted: String,
+    caret_before: Position,
+    anchor_before: Option<Position>,
+    /// Typing merges into the previous edit (`CommandProcessor` groups consecutive typing).
+    typing: bool,
+}
+
+/// What a mouse selection extends by: characters, or the words or lines a double or triple click
+/// started with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Granularity {
+    Character,
+    Word(Position, Position),
+    Line(usize),
 }
 
 impl Focusable for Editor {
@@ -115,6 +189,8 @@ struct Frame {
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     vertical_range: Rc<Cell<ScrollRange>>,
     horizontal_range: Rc<Cell<ScrollRange>>,
+    entity: Entity<Editor>,
+    focus_handle: FocusHandle,
 }
 
 impl Editor {
@@ -167,6 +243,12 @@ impl Editor {
             painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
             stripe,
             horizontal,
+            anchor: None,
+            preferred_column: None,
+            drag: None,
+            marked: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
         }
     }
 
@@ -248,50 +330,399 @@ impl Editor {
         cx.notify();
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle, cx);
+    /// The selected range, start before end, if anything is selected.
+    pub fn selection(&self) -> Option<(Position, Position)> {
+        let anchor = self.anchor?;
+        (anchor != self.caret).then(|| (anchor.min(self.caret), anchor.max(self.caret)))
+    }
+
+    /// Moves the caret, extending the selection from where it was or dropping it.
+    fn set_caret(&mut self, target: Position, extend: bool, cx: &mut Context<Self>) {
+        if extend {
+            self.anchor.get_or_insert(self.caret);
+        } else {
+            self.anchor = None;
+        }
+        self.move_caret(target, cx);
+    }
+
+    /// The text position under a window point.
+    fn position_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Position {
         let metrics = Self::metrics(cx);
         let (bounds, _) = self.painted.get();
         let gutter = gutter_layout(&self.document, cx);
-        let y = event.position.y - bounds.origin.y + self.scroll.y;
+        let y = point.y - bounds.origin.y + self.scroll.y;
         let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(self.document.line_count() - 1);
-        let x = event.position.x - bounds.origin.x - px(gutter.width) + self.scroll.x;
-        let column = column_for_x(&self.document, line, x, &metrics, window, cx);
-        self.move_caret(Position { line, column }, cx);
+        let x = point.x - bounds.origin.x - px(gutter.width) + self.scroll.x;
+        Position { line, column: column_for_x(&self.document, line, x, &metrics, window, cx) }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.shift {
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let position = self.position_at(event.position, window, cx);
+        self.preferred_column = None;
+        match event.click_count {
+            // A double click selects the word (`SelectWordUtil`), a triple click the line with its
+            // break (`selectLineAtCaret`); dragging then extends by words or lines.
+            2 => {
+                let (start, end) = self.word_at(position);
+                self.anchor = Some(start);
+                self.move_caret(end, cx);
+                self.drag = Some(Granularity::Word(start, end));
+            }
+            3 => {
+                let (start, end) = self.line_range(position.line);
+                self.anchor = Some(start);
+                self.move_caret(end, cx);
+                self.drag = Some(Granularity::Line(position.line));
+            }
+            _ => {
+                self.set_caret(position, event.modifiers.shift, cx);
+                self.drag = Some(Granularity::Character);
+            }
+        }
+    }
+
+    fn on_mouse_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(granularity) = self.drag else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
             return;
         }
+        let position = self.position_at(event.position, window, cx);
+        match granularity {
+            Granularity::Character => {
+                self.anchor.get_or_insert(self.caret);
+                self.move_caret(position, cx);
+            }
+            Granularity::Word(start, end) => {
+                let (word_start, word_end) = self.word_at(position);
+                if position < start {
+                    self.anchor = Some(end);
+                    self.move_caret(word_start, cx);
+                } else {
+                    self.anchor = Some(start);
+                    self.move_caret(word_end.max(end), cx);
+                }
+            }
+            Granularity::Line(line) => {
+                let (first, last) = (line.min(position.line), line.max(position.line));
+                let (start, _) = self.line_range(first);
+                let (_, end) = self.line_range(last);
+                if position.line < line {
+                    self.anchor = Some(self.line_range(line).1);
+                    self.move_caret(start, cx);
+                } else {
+                    self.anchor = Some(start);
+                    self.move_caret(end, cx);
+                }
+            }
+        }
+    }
+
+    /// The run of characters of one kind around `position`: identifier characters, white space,
+    /// or a single other character (`SelectWordUtil` without language rules).
+    fn word_at(&self, position: Position) -> (Position, Position) {
+        let line = position.line;
+        let len = self.document.line_len(line);
+        let at = |column: usize| self.document.char_at(line, column).map(char_class);
+        let Some(class) = at(position.column).or_else(|| position.column.checked_sub(1).and_then(at)) else {
+            return (position, position);
+        };
+        let column = if at(position.column) == Some(class) { position.column } else { position.column - 1 };
+        if class == CharClass::Other {
+            return (Position { line, column }, Position { line, column: column + 1 });
+        }
+        let mut start = column;
+        while start > 0 && at(start - 1) == Some(class) {
+            start -= 1;
+        }
+        let mut end = column + 1;
+        while end < len && at(end) == Some(class) {
+            end += 1;
+        }
+        (Position { line, column: start }, Position { line, column: end })
+    }
+
+    /// A line with its line break: from its start to the next line's start (or the end).
+    fn line_range(&self, line: usize) -> (Position, Position) {
+        let last = self.document.line_count() - 1;
+        let end = if line < last { Position { line: line + 1, column: 0 } } else { Position { line, column: self.document.line_len(line) } };
+        (Position { line, column: 0 }, end)
+    }
+
+    /// `EditorActionUtil.moveCaretToNextWord`: past white space, then to the end of the run.
+    fn next_word(&self, from: Position) -> Position {
+        let Position { mut line, mut column } = from;
+        let last = self.document.line_count() - 1;
+        loop {
+            let len = self.document.line_len(line);
+            while column < len && self.document.char_at(line, column).map(char_class) == Some(CharClass::Space) {
+                column += 1;
+            }
+            if column < len {
+                let class = self.document.char_at(line, column).map(char_class);
+                if class == Some(CharClass::Other) {
+                    return Position { line, column: column + 1 };
+                }
+                while column < len && self.document.char_at(line, column).map(char_class) == class {
+                    column += 1;
+                }
+                return Position { line, column };
+            }
+            if line == last || (Position { line, column }) != from {
+                return Position { line, column };
+            }
+            line += 1;
+            column = 0;
+            if self.document.line_len(line) == 0 {
+                return Position { line, column };
+            }
+        }
+    }
+
+    /// `EditorActionUtil.moveCaretToPreviousWord`: back past white space, then to the run's start.
+    fn previous_word(&self, from: Position) -> Position {
+        let Position { line, mut column } = from;
+        if column == 0 {
+            return if line == 0 { from } else { Position { line: line - 1, column: self.document.line_len(line - 1) } };
+        }
+        while column > 0 && self.document.char_at(line, column - 1).map(char_class) == Some(CharClass::Space) {
+            column -= 1;
+        }
+        if column == 0 {
+            return Position { line, column };
+        }
+        let class = self.document.char_at(line, column - 1).map(char_class);
+        if class == Some(CharClass::Other) {
+            return Position { line, column: column - 1 };
+        }
+        while column > 0 && self.document.char_at(line, column - 1).map(char_class) == class {
+            column -= 1;
+        }
+        Position { line, column }
+    }
+
+    fn char_index(&self, position: Position) -> usize {
+        self.document.char_index(position.line, position.column)
+    }
+
+    fn position_of(&self, char_index: usize) -> Position {
+        let (line, column) = self.document.position_of(char_index);
+        Position { line, column }
+    }
+
+    /// The selection as character indexes, or the caret.
+    fn selected_chars(&self) -> (usize, usize) {
+        match self.selection() {
+            Some((start, end)) => (self.char_index(start), self.char_index(end)),
+            None => {
+                let caret = self.char_index(self.caret);
+                (caret, caret)
+            }
+        }
+    }
+
+    /// Replaces characters `start..end` with `text`, leaving the caret after it.
+    fn edit(&mut self, start: usize, end: usize, text: &str, typing: bool, cx: &mut Context<Self>) {
+        let removed = self.document.text(start, end);
+        let edit = Edit {
+            start,
+            removed,
+            inserted: text.to_owned(),
+            caret_before: self.caret,
+            anchor_before: self.anchor,
+            typing,
+        };
+        self.apply(start, end, text, cx);
+        match self.undo.last_mut() {
+            // Consecutive typing is one undo step.
+            Some(last)
+                if typing
+                    && last.typing
+                    && edit.removed.is_empty()
+                    && last.start + last.inserted.chars().count() == start
+                    && !text.contains('\n') =>
+            {
+                last.inserted.push_str(text);
+            }
+            _ => self.undo.push(edit),
+        }
+        self.redo.clear();
+    }
+
+    fn apply(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
+        std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
+        self.anchor = None;
+        self.preferred_column = None;
+        let caret = self.position_of(start + text.chars().count());
+        self.move_caret(caret, cx);
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.undo.pop() else { return };
+        let end = edit.start + edit.inserted.chars().count();
+        self.apply(edit.start, end, &edit.removed, cx);
+        self.anchor = edit.anchor_before;
+        self.move_caret(edit.caret_before, cx);
+        self.redo.push(edit);
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.redo.pop() else { return };
+        let end = edit.start + edit.removed.chars().count();
+        self.apply(edit.start, end, &edit.inserted, cx);
+        self.undo.push(edit);
+    }
+
+    /// Runs an editor action (`PerformAction` with one of [`ACTIONS`]).
+    fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let id = action.id.as_ref();
+        let (base, extend) = match id.strip_suffix("WithSelection") {
+            Some(base) => (base, true),
+            None => (id, false),
+        };
         let page = {
             let (bounds, _) = self.painted.get();
             ((bounds.size.height / Self::metrics(cx).line_height_px()).floor() as usize).max(1)
         };
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
-        let target = match (keystroke.key.as_str(), modifiers.platform) {
-            ("left", false) if column > 0 => Position { line, column: column - 1 },
-            ("left", false) if line > 0 => Position { line: line - 1, column: self.document.line_len(line - 1) },
-            ("right", false) if column < self.document.line_len(line) => Position { line, column: column + 1 },
-            ("right", false) if line < last_line => Position { line: line + 1, column: 0 },
-            ("up", false) => Position { line: line.saturating_sub(1), column },
-            ("down", false) => Position { line: (line + 1).min(last_line), column },
-            ("home", false) | ("left", true) => Position { line, column: 0 },
-            ("end", false) | ("right", true) => Position { line, column: self.document.line_len(line) },
-            ("pageup", false) => Position { line: line.saturating_sub(page), column },
-            ("pagedown", false) => Position { line: (line + page).min(last_line), column },
-            ("up", true) => Position::default(),
-            ("down", true) => Position { line: last_line, column: self.document.line_len(last_line) },
-            _ => return,
+        let selection = self.selection();
+        let vertical = |this: &mut Self, line: usize| {
+            let preferred = *this.preferred_column.get_or_insert(column);
+            Position { line, column: preferred.min(this.document.line_len(line)) }
         };
-        cx.stop_propagation();
-        self.move_caret(target, cx);
+        let target = match base {
+            // Without shift, a selection collapses to its start or end.
+            "EditorLeft" => match selection {
+                Some((start, _)) if !extend => start,
+                _ if column > 0 => Position { line, column: column - 1 },
+                _ if line > 0 => Position { line: line - 1, column: self.document.line_len(line - 1) },
+                _ => self.caret,
+            },
+            "EditorRight" => match selection {
+                Some((_, end)) if !extend => end,
+                _ if column < self.document.line_len(line) => Position { line, column: column + 1 },
+                _ if line < last_line => Position { line: line + 1, column: 0 },
+                _ => self.caret,
+            },
+            "EditorUp" => {
+                let target = vertical(self, line.saturating_sub(1));
+                return self.set_caret_keeping_column(target, extend, cx);
+            }
+            "EditorDown" => {
+                let target = vertical(self, (line + 1).min(last_line));
+                return self.set_caret_keeping_column(target, extend, cx);
+            }
+            "EditorPageUp" => {
+                let target = vertical(self, line.saturating_sub(page));
+                return self.set_caret_keeping_column(target, extend, cx);
+            }
+            "EditorPageDown" => {
+                let target = vertical(self, (line + page).min(last_line));
+                return self.set_caret_keeping_column(target, extend, cx);
+            }
+            "EditorLineStart" => Position { line, column: 0 },
+            "EditorLineEnd" => Position { line, column: self.document.line_len(line) },
+            "EditorTextStart" => Position::default(),
+            "EditorTextEnd" => Position { line: last_line, column: self.document.line_len(last_line) },
+            "EditorNextWord" => self.next_word(self.caret),
+            "EditorPreviousWord" => self.previous_word(self.caret),
+            "$SelectAll" => {
+                self.anchor = Some(Position::default());
+                let end = Position { line: last_line, column: self.document.line_len(last_line) };
+                self.move_caret(end, cx);
+                return;
+            }
+            "$Copy" => {
+                // Without a selection IntelliJ copies the caret's line with its break.
+                let (start, end) = selection.unwrap_or_else(|| self.line_range(line));
+                let text = self.document.text(
+                    self.document.char_index(start.line, start.column),
+                    self.document.char_index(end.line, end.column),
+                );
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                return;
+            }
+            "$Cut" => {
+                let (start, end) = match selection {
+                    Some((start, end)) => (start, end),
+                    None => self.line_range(line),
+                };
+                let (start, end) = (self.char_index(start), self.char_index(end));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.document.text(start, end)));
+                self.edit(start, end, "", false, cx);
+                return;
+            }
+            "$Paste" => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let (start, end) = self.selected_chars();
+                    self.edit(start, end, &text, false, cx);
+                }
+                return;
+            }
+            "$Undo" => {
+                self.undo(cx);
+                return;
+            }
+            "$Redo" => {
+                self.redo(cx);
+                return;
+            }
+            "EditorBackSpace" | "EditorDelete" | "EditorDeleteToWordStart" | "EditorDeleteToWordEnd" => {
+                let (start, end) = self.selected_chars();
+                let (start, end) = if start != end {
+                    (start, end)
+                } else {
+                    match base {
+                        "EditorBackSpace" => (start.saturating_sub(1), start),
+                        "EditorDelete" => (start, (start + 1).min(self.document.len_chars())),
+                        "EditorDeleteToWordStart" => (self.char_index(self.previous_word(self.caret)), start),
+                        _ => (start, self.char_index(self.next_word(self.caret))),
+                    }
+                };
+                if start != end {
+                    self.edit(start, end, "", false, cx);
+                }
+                return;
+            }
+            "EditorEnter" => {
+                // The new line keeps the indentation of the caret's line.
+                let indent: String = self.document.line(line).chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                let (start, end) = self.selected_chars();
+                self.edit(start, end, &format!("\n{indent}"), false, cx);
+                return;
+            }
+            "EditorTab" => {
+                // Code style: 4 spaces, to the next tab stop.
+                let spaces = TAB_SIZE - column % TAB_SIZE;
+                let (start, end) = self.selected_chars();
+                self.edit(start, end, &" ".repeat(spaces), true, cx);
+                return;
+            }
+            "EditorEscape" if selection.is_some() => {
+                self.anchor = None;
+                cx.notify();
+                return;
+            }
+            _ => {
+                cx.propagate();
+                return;
+            }
+        };
+        let _ = window;
+        self.preferred_column = None;
+        self.set_caret(target, extend, cx);
     }
 
-    fn frame(&self, window: &Window, cx: &App) -> Frame {
+    fn set_caret_keeping_column(&mut self, target: Position, extend: bool, cx: &mut Context<Self>) {
+        let preferred = self.preferred_column;
+        self.set_caret(target, extend, cx);
+        self.preferred_column = preferred;
+    }
+
+    fn frame(&self, window: &Window, cx: &Context<Self>) -> Frame {
         let theme = cx.theme();
         let metrics = Self::metrics(cx);
         let number_font_size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
@@ -309,6 +740,8 @@ impl Editor {
             painted: self.painted.clone(),
             vertical_range: self.stripe.read(cx).range(),
             horizontal_range: self.horizontal.read(cx).range(),
+            entity: cx.entity(),
+            focus_handle: self.focus_handle.clone(),
         }
     }
 }
@@ -327,12 +760,15 @@ impl Render for Editor {
             .size_full()
             .overflow_hidden()
             .on_scroll(cx.listener(Self::on_scroll))
+            .key_context("Editor")
+            .on_action(cx.listener(Self::perform))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_drag))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
             .on_mouse_move(move |_, _, cx| {
                 stripe.update(cx, |stripe, cx| stripe.pane_mouse_moved(cx));
                 horizontal.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             })
-            .on_key_down(cx.listener(Self::on_key_down))
             // In the legacy style the horizontal bar is opaque and takes its height from the view.
             .child(
                 div()
@@ -366,6 +802,8 @@ impl Render for Editor {
 
 impl Frame {
     fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        // Typed text and input methods reach the editor through its input handler.
+        window.handle_input(&self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
         let line_height = self.metrics.line_height_px();
         let line_count = self.document.line_count();
         let gutter = GutterLayout::new(string_width(self.number_advance(&line_count.to_string(), window)));
@@ -509,6 +947,23 @@ fn scroll_ranges(
     (vertical, horizontal)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CharClass {
+    Identifier,
+    Space,
+    Other,
+}
+
+fn char_class(ch: char) -> CharClass {
+    if ch.is_alphanumeric() || ch == '_' {
+        CharClass::Identifier
+    } else if ch.is_whitespace() {
+        CharClass::Space
+    } else {
+        CharClass::Other
+    }
+}
+
 /// The editor font with ligatures off: `AppEditorFontOptions.USE_LIGATURES` defaults to false.
 fn editor_font(family: &SharedString) -> Font {
     Font {
@@ -614,4 +1069,103 @@ fn column_for_x(document: &Document, line: usize, x: Pixels, metrics: &EditorMet
     };
     let shaped = window.text_system().shape_line(display.text.clone().into(), theme.editor_font_size, &[run], None);
     display.column_for_x(x.max(px(0.)), &shaped).min(document.line_len(line))
+}
+
+impl EntityInputHandler for Editor {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        adjusted: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let start = self.document.utf16_to_char(range.start);
+        let end = self.document.utf16_to_char(range.end);
+        *adjusted = Some(self.document.char_to_utf16(start)..self.document.char_to_utf16(end));
+        Some(self.document.text(start, end))
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let anchor = self.char_index(self.anchor.unwrap_or(self.caret));
+        let caret = self.char_index(self.caret);
+        let (start, end) = (anchor.min(caret), anchor.max(caret));
+        Some(UTF16Selection {
+            range: self.document.char_to_utf16(start)..self.document.char_to_utf16(end),
+            reversed: caret < anchor,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        self.marked.map(|(start, end)| self.document.char_to_utf16(start)..self.document.char_to_utf16(end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.marked = None;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (start, end) = match range {
+            Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),
+            None => self.marked.unwrap_or_else(|| self.selected_chars()),
+        };
+        self.marked = None;
+        self.edit(start, end, text, true, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (start, end) = match range {
+            Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),
+            None => self.marked.unwrap_or_else(|| self.selected_chars()),
+        };
+        self.edit(start, end, new_text, true, cx);
+        let length = new_text.chars().count();
+        self.marked = (length > 0).then_some((start, start + length));
+        if let Some(selected) = new_selected_range {
+            // The selected range is in UTF-16 units of the new text.
+            let to_chars = |utf16: usize| {
+                let mut units = 0;
+                new_text.chars().take_while(|ch| {
+                    units += ch.len_utf16();
+                    units <= utf16
+                }).count()
+            };
+            let caret = self.position_of(start + to_chars(selected.end));
+            self.anchor = (selected.start != selected.end).then(|| self.position_of(start + to_chars(selected.start)));
+            self.move_caret(caret, cx);
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // Where an input method puts its candidate window: the start of the range, by columns.
+        let position = self.position_of(self.document.utf16_to_char(range_utf16.start));
+        let metrics = Self::metrics(cx);
+        let gutter = gutter_layout(&self.document, cx);
+        let x = element_bounds.origin.x + px(gutter.width) + px(position.column as f32 * metrics.space_width) - self.scroll.x;
+        let y = element_bounds.origin.y + metrics.line_height_px() * position.line as f32 - self.scroll.y;
+        Some(Bounds::new(point(x, y), size(px(metrics.space_width), metrics.line_height_px())))
+    }
+
+    fn character_index_for_point(&mut self, point: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        let position = self.position_at(point, window, cx);
+        Some(self.document.char_to_utf16(self.char_index(position)))
+    }
 }

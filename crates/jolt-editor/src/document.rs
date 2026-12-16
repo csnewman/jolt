@@ -52,6 +52,57 @@ impl Document {
         self.rope.line(index).slice(start..end).chars().collect()
     }
 
+    /// The character index of `column` in `line`.
+    pub fn char_index(&self, line: usize, column: usize) -> usize {
+        self.rope.line_to_char(line) + column.min(self.line_len(line))
+    }
+
+    /// The text between two character indexes.
+    pub fn text(&self, start: usize, end: usize) -> String {
+        let end = end.min(self.rope.len_chars());
+        self.rope.slice(start.min(end)..end).chars().collect()
+    }
+
+    /// The character at `column` of `line`, if it is not past the end.
+    pub fn char_at(&self, line: usize, column: usize) -> Option<char> {
+        (column < self.line_len(line)).then(|| self.rope.line(line).char(column))
+    }
+
+    /// The number of characters.
+    pub fn len_chars(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    /// The (line, column) of a character index.
+    pub fn position_of(&self, char_index: usize) -> (usize, usize) {
+        let char_index = char_index.min(self.rope.len_chars());
+        let line = self.rope.char_to_line(char_index);
+        (line, char_index - self.rope.line_to_char(line))
+    }
+
+    /// The UTF-16 offset of a character index, for text input.
+    pub fn char_to_utf16(&self, char_index: usize) -> usize {
+        self.rope.char_to_utf16_cu(char_index.min(self.rope.len_chars()))
+    }
+
+    /// The character index of a UTF-16 offset.
+    pub fn utf16_to_char(&self, utf16: usize) -> usize {
+        self.rope.utf16_cu_to_char(utf16.min(self.rope.len_utf16_cu()))
+    }
+
+    /// Replaces the characters `start..end` with `text`.
+    pub fn replace(&mut self, start: usize, end: usize, text: &str) {
+        let len = self.rope.len_chars();
+        let (start, end) = (start.min(len), end.min(len));
+        let (start, end) = (start.min(end), start.max(end));
+        if start < end {
+            self.rope.remove(start..end);
+        }
+        if !text.is_empty() {
+            self.rope.insert(start, text);
+        }
+    }
+
     /// The text of line `index` without its line break.
     pub fn line(&self, index: usize) -> String {
         self.line_slice(index, 0, usize::MAX)
@@ -98,6 +149,20 @@ mod tests {
         assert_eq!(document.line(1), "bb");
         assert_eq!(document.line(2), "");
         assert_eq!(document.line(3), "c");
+    }
+
+    #[test]
+    fn replace_and_positions() {
+        let mut document = Document::from_text("ab\ncd");
+        document.replace(1, 4, "X");
+        assert_eq!(document.line(0), "aXd");
+        assert_eq!(document.position_of(2), (0, 2));
+        let mut document = Document::from_text("é\n😀x");
+        assert_eq!(document.char_to_utf16(3), 4);
+        assert_eq!(document.char_to_utf16(4), 5);
+        assert_eq!(document.utf16_to_char(5), 4);
+        document.replace(2, 2, "\n");
+        assert_eq!(document.line_count(), 3);
     }
 
     #[test]

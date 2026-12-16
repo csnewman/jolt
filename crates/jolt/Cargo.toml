@@ -12,6 +12,7 @@ env_logger.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 jolt-actions.workspace = true
+jolt-editor.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 jolt-workbench.workspace = true

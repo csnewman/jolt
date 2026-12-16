@@ -2,9 +2,10 @@
 //! setting `JOLT_DEBUG_SOCKET` to a socket path. Each connection sends lines and gets one reply
 //! line per command (`ok`, a value, or `error: ...`). Coordinates are window points.
 //!
-//! - `move X Y`, `down X Y`, `up X Y`, `click X Y`: mouse input; `move` while the button is down drags.
+//! - `move X Y`, `down X Y [N]`, `up X Y [N]`, `click X Y [N]`: mouse input, N the click count;
+//!   `move` while the button is down drags.
 //! - `scroll X Y DX DY`: a precise (pixel) scroll at a point.
-//! - `key KEYSTROKE`: a key press such as `cmd-o` or `down`.
+//! - `key KEYSTROKE`: a key press such as `cmd-o` or `down`; `type TEXT`: types the text.
 //! - `capture PATH`: renders the current frame offscreen and saves it as a PNG, which works when
 //!   the screen is locked or the window is hidden. Every command draws a frame first, since none
 //!   are drawn while the screen is locked.
@@ -16,7 +17,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui::{
-    App, AsyncApp, Keystroke, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    App, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window, point, px,
 };
 
@@ -95,7 +96,7 @@ impl State {
                             button: MouseButton::Left,
                             position,
                             modifiers: Modifiers::default(),
-                            click_count: 1,
+                            click_count: number(2).map_or(1, |count| count as usize),
                             first_mouse: false,
                         };
                         window.dispatch_event(PlatformInput::MouseDown(event), cx);
@@ -103,7 +104,12 @@ impl State {
                     if command != "down" {
                         self.pressed = None;
                         let event =
-                            MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
+                            MouseUpEvent {
+                            button: MouseButton::Left,
+                            position,
+                            modifiers: Modifiers::default(),
+                            click_count: number(2).map_or(1, |count| count as usize),
+                        };
                         window.dispatch_event(PlatformInput::MouseUp(event), cx);
                     }
                 }
@@ -122,9 +128,17 @@ impl State {
                 "key" => {
                     let source: &'static str = Box::leak(args.join(" ").into_boxed_str());
                     let keystroke = Keystroke::parse(source).map_err(|error| error.to_string())?;
-                    let down = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
-                    window.dispatch_event(PlatformInput::KeyDown(down), cx);
-                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                    // As the platform delivers it: bindings first, then text input.
+                    window.dispatch_keystroke(keystroke, cx);
+                }
+                "type" => {
+                    let text = line.splitn(2, ' ').nth(1).unwrap_or_default().to_owned();
+                    for ch in text.chars() {
+                        let key = ch.to_string();
+                        let keystroke = Keystroke { modifiers: Modifiers::default(), key: key.clone(), key_char: Some(key) };
+                        window.dispatch_keystroke(keystroke, cx);
+                        window.draw(cx).clear(cx);
+                    }
                 }
                 "capture" => {
                     let path = args.first().ok_or("expected PATH")?;

@@ -3,19 +3,14 @@
 
 use std::collections::HashSet;
 
-use gpui::{App, Global, KeyBinding, Menu, MenuItem, SharedString, SystemMenuType, actions};
+use gpui::{App, Global, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
 use jolt_actions::{ActionSystem, MAC_KEYMAP, MAIN_MENU, MenuEntry};
 use jolt_theme::{ISLANDS_DARK_ID, ISLANDS_LIGHT_ID};
 use jolt_ui::{ActiveTheme, Theme};
 
 actions!(jolt, [Quit, Hide, HideOthers, ShowAll, UseIslandsDark, UseIslandsLight]);
 
-/// Runs the IntelliJ action with this id.
-#[derive(Clone, PartialEq, Debug, gpui::Action)]
-#[action(namespace = jolt, no_json)]
-pub struct PerformAction {
-    pub id: SharedString,
-}
+pub use jolt_ui::PerformAction;
 
 /// Actions the macOS application menu provides instead of the main menu.
 const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
@@ -57,6 +52,20 @@ pub fn init(cx: &mut App) {
                     Ok(binding) => bindings.push(binding),
                     Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
                 }
+            }
+        }
+    }
+    // Editor actions, bound where an editor has focus so that plain keys such as arrows stay free
+    // elsewhere.
+    let editor_context = Some(std::rc::Rc::new(
+        gpui::KeyBindingContextPredicate::parse("Editor").expect("a valid context predicate"),
+    ));
+    for id in jolt_editor::ACTIONS {
+        for shortcut in system.keymap.shortcuts(id) {
+            let action = Box::new(PerformAction { id: (*id).into() });
+            match KeyBinding::load(&shortcut.to_string(), action, editor_context.clone(), false, None, cx) {
+                Ok(binding) => bindings.push(binding),
+                Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
             }
         }
     }

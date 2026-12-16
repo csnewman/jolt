@@ -8,4 +8,4 @@ pub mod gutter;
 pub mod metrics;
 
 pub use document::{Document, Opened};
-pub use editor::{Editor, Position};
+pub use editor::{ACTIONS, Editor, Position};

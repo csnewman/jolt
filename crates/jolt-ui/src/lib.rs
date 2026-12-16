@@ -12,6 +12,14 @@ pub mod text_metrics;
 mod theme;
 
 pub use action_button::ActionButton;
+
+/// Runs the IntelliJ action with this id (from a menu or the keymap). The focused component gets
+/// it first and handles the ids it implements.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = jolt, no_json)]
+pub struct PerformAction {
+    pub id: gpui::SharedString,
+}
 pub use icon::{Icon, icon};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
