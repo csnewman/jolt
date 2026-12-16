@@ -254,7 +254,7 @@ pub fn render(details: &Details, refs: &RefsState, width: f32, window: &Window, 
             if !colors.is_empty() {
                 let icon_size = label_height;
                 panel = panel.child(
-                    canvas(|_, _, _| {}, move |bounds, _, window, _| paint_label_icon(bounds.origin, icon_size, &colors, background, window))
+                    canvas(|_, _, _| {}, move |bounds, _, window, cx| paint_label_icon(bounds.origin, icon_size, &colors, background, window, cx))
                         .absolute()
                         .left(px(x))
                         .top(px(y))

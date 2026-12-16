@@ -1,0 +1,237 @@
+//! Shapes painted as Java2D paints them with antialiasing: each pixel takes the share of its area
+//! the shape covers (Marlin), and unless the stroke control is pure a stroke's points are first
+//! normalized to the center of the device pixel they fall in (Marlin's `NormMode.ON_WITH_AA`);
+//! `AAShapePipe` never normalizes a fill.
+//! Strokes default to `BasicStroke`'s square caps and mitered joins.
+//!
+//! The shape is rasterized through the icons' SVG renderer, supersampled and averaged down to
+//! device pixels (see `icon`), and painted as an image. Rendered shapes are cached.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use gpui::{App, Bounds, DevicePixels, Global, Hsla, Pixels, RenderImage, SvgSize, Window, px};
+
+/// A path's segments, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Segment {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// A cubic curve: its two control points and its end.
+    Cubic([f32; 6]),
+    Close,
+}
+
+/// `BasicStroke`'s end caps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cap {
+    Butt,
+    Round,
+    Square,
+}
+
+/// `BasicStroke`'s joins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// A `BasicStroke` in a color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stroke {
+    pub color: Hsla,
+    pub width: f32,
+    pub cap: Cap,
+    pub join: Join,
+}
+
+impl Stroke {
+    /// `new BasicStroke(width)`: square caps, mitered joins.
+    pub fn new(color: Hsla, width: f32) -> Self {
+        Self { color, width, cap: Cap::Square, join: Join::Miter }
+    }
+
+    /// With `CAP_ROUND` and `JOIN_ROUND`.
+    pub fn round(self) -> Self {
+        Self { cap: Cap::Round, join: Join::Round, ..self }
+    }
+}
+
+/// How a shape is drawn: filled, stroked, or both (fill first, as `fill` then `draw`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint {
+    pub fill: Option<Hsla>,
+    pub stroke: Option<Stroke>,
+    /// `RenderingHints.KEY_STROKE_CONTROL` is not `VALUE_STROKE_PURE`: the stroke's points snap to
+    /// the centers of their pixels.
+    pub normalize: bool,
+}
+
+/// `Ellipse2D`'s path: from its right middle, four cubic quarters going down first, closed.
+pub fn ellipse(x: f32, y: f32, width: f32, height: f32) -> Vec<Segment> {
+    // The control points' share of the radius that best approximates a quarter circle.
+    const CONTROL: f32 = 0.552_284_8;
+    let (p, n) = (0.5 + CONTROL * 0.5, 0.5 - CONTROL * 0.5);
+    let at = |u: f32, v: f32| (x + u * width, y + v * height);
+    let cubic = |c1: (f32, f32), c2: (f32, f32), end: (f32, f32)| {
+        let (a, b, c) = (at(c1.0, c1.1), at(c2.0, c2.1), at(end.0, end.1));
+        Segment::Cubic([a.0, a.1, b.0, b.1, c.0, c.1])
+    };
+    let start = at(1., 0.5);
+    vec![
+        Segment::Move(start.0, start.1),
+        cubic((1., p), (p, 1.), (0.5, 1.)),
+        cubic((n, 1.), (0., p), (0., 0.5)),
+        cubic((0., n), (n, 0.), (0.5, 0.)),
+        cubic((p, 0.), (1., n), (1., 0.5)),
+        Segment::Close,
+    ]
+}
+
+/// An antialiased path's coordinate under normalization: the center of the device pixel it falls
+/// in.
+pub fn normalize(v: f32) -> f32 {
+    v.floor() + 0.5
+}
+
+/// Paints `segments` with `paint`, clipped to `clip` (in window coordinates).
+pub fn paint_path(segments: &[Segment], paint: Paint, clip: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let scale = window.scale_factor();
+    let left = (f32::from(clip.origin.x) * scale).round();
+    let top = (f32::from(clip.origin.y) * scale).round();
+    let width = (f32::from(clip.size.width) * scale).round() as i32;
+    let height = (f32::from(clip.size.height) * scale).round() as i32;
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let fill = path_data(segments, scale, (left, top), false);
+    let stroke = path_data(segments, scale, (left, top), paint.normalize);
+    let svg = svg_document(&fill, &stroke, width, height, paint, scale);
+    let Some(image) = rasterize(svg, width, height, cx) else { return };
+    let bounds = Bounds::new(
+        gpui::point(px(left / scale), px(top / scale)),
+        gpui::size(px(width as f32 / scale), px(height as f32 / scale)),
+    );
+    window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
+}
+
+/// The SVG path data of `segments` in device pixels relative to `origin`, normalized: each end
+/// point snaps, and a curve's control points move with the end they leave from or lead to.
+fn path_data(segments: &[Segment], scale: f32, origin: (f32, f32), normalize_points: bool) -> String {
+    let device = |x: f32, y: f32| (x * scale - origin.0, y * scale - origin.1);
+    let snap = |x: f32, y: f32| {
+        if normalize_points {
+            // Normalized in the device space the window is in, not relative to the clip.
+            ((normalize(x + origin.0) - origin.0) - x, (normalize(y + origin.1) - origin.1) - y)
+        } else {
+            (0., 0.)
+        }
+    };
+    let mut d = String::new();
+    let mut adjust = (0., 0.);
+    for segment in segments {
+        match *segment {
+            Segment::Move(x, y) | Segment::Line(x, y) => {
+                let (x, y) = device(x, y);
+                adjust = snap(x, y);
+                let command = if matches!(segment, Segment::Move(..)) { 'M' } else { 'L' };
+                write!(d, "{command}{} {} ", x + adjust.0, y + adjust.1).ok();
+            }
+            Segment::Cubic([x1, y1, x2, y2, x3, y3]) => {
+                let (c1x, c1y) = device(x1, y1);
+                let (c2x, c2y) = device(x2, y2);
+                let (ex, ey) = device(x3, y3);
+                let first = (c1x + adjust.0, c1y + adjust.1);
+                adjust = snap(ex, ey);
+                write!(d, "C{} {} {} {} {} {} ", first.0, first.1, c2x + adjust.0, c2y + adjust.1, ex + adjust.0, ey + adjust.1).ok();
+            }
+            Segment::Close => d.push_str("Z "),
+        }
+    }
+    d
+}
+
+fn svg_document(fill_d: &str, stroke_d: &str, width: i32, height: i32, paint: Paint, scale: f32) -> String {
+    let color = |color: Hsla| {
+        let rgba = color.to_rgb();
+        let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+        (format!("#{:02X}{:02X}{:02X}", channel(rgba.r), channel(rgba.g), channel(rgba.b)), rgba.a.clamp(0., 1.))
+    };
+    let mut svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"#);
+    if let Some(fill) = paint.fill {
+        let (fill, opacity) = color(fill);
+        write!(svg, r#"<path d="{fill_d}" fill="{fill}" fill-opacity="{opacity}"/>"#).ok();
+    }
+    if let Some(stroke) = paint.stroke {
+        let (color, opacity) = color(stroke.color);
+        let cap = match stroke.cap {
+            Cap::Butt => "butt",
+            Cap::Round => "round",
+            Cap::Square => "square",
+        };
+        let join = match stroke.join {
+            Join::Miter => "miter",
+            Join::Round => "round",
+            Join::Bevel => "bevel",
+        };
+        write!(
+            svg,
+            r#"<path d="{stroke_d}" fill="none" stroke="{color}" stroke-opacity="{opacity}" stroke-width="{}" stroke-linecap="{cap}" stroke-linejoin="{join}" stroke-miterlimit="10"/>"#,
+            stroke.width * scale
+        )
+        .ok();
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+/// Rendered shapes by their SVG document.
+#[derive(Default)]
+struct ShapeCache(HashMap<String, Option<Arc<RenderImage>>>);
+
+impl Global for ShapeCache {}
+
+/// The most shapes kept; the cache starts over past it.
+const CACHE_LIMIT: usize = 512;
+
+fn rasterize(svg: String, width: i32, height: i32, cx: &mut App) -> Option<Arc<RenderImage>> {
+    if let Some(image) = cx.default_global::<ShapeCache>().0.get(&svg) {
+        return image.clone();
+    }
+    let factor = crate::icon::supersampling(width.max(height));
+    let renderer = cx.svg_renderer();
+    let size = SvgSize::ExactSize(gpui::size(DevicePixels(width * factor), DevicePixels(height * factor)));
+    let image = renderer
+        .parse_svg(svg.as_bytes())
+        .and_then(|parsed| renderer.render_parsed(&parsed, size))
+        .map_err(|error| log::warn!("cannot render a shape: {error}"))
+        .ok()
+        .and_then(|image| if factor > 1 { crate::icon::average_down(&image, factor) } else { Some(image) });
+    let cache = cx.default_global::<ShapeCache>();
+    if cache.0.len() >= CACHE_LIMIT {
+        cache.0.clear();
+    }
+    cache.0.insert(svg, image.clone());
+    image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_snap_to_their_pixels_centers() {
+        assert_eq!(normalize(420.), 420.5);
+        assert_eq!(normalize(45.5), 45.5);
+        assert_eq!(normalize(45.8), 45.5);
+    }
+
+    #[test]
+    fn curve_control_points_move_with_their_ends() {
+        let d = path_data(&[Segment::Move(1., 1.), Segment::Cubic([2., 1., 3., 2., 3., 3.])], 1., (0., 0.), true);
+        assert_eq!(d, "M1.5 1.5 C2.5 1.5 3.5 2.5 3.5 3.5 ");
+    }
+}

@@ -36,13 +36,25 @@ const POPUP_SHIFT: f32 = 4.;
 const POPUP_TEXT_X: f32 = 16.;
 /// An item's icon and the gap after it (`listCellRenderer`).
 const ICON_SIZE: f32 = 16.;
+/// `ComboBox.padding`'s top and bottom.
+const PADDING_Y: f32 = 1.;
 /// An editable combo box's editor: from the value's left to `ComboBox.padding`'s right before the
-/// arrow area, 8 pixels down and a line tall (`EditorComboBoxEditor`).
-const EDITOR_TOP: f32 = 8.;
+/// arrow area.
 const EDITOR_RIGHT_PADDING: f32 = 6.;
-/// Where the editor's text sits below its top: the editor's ascent, measured on the reference
-/// build until the editor text field is ported.
-const EDITOR_BASELINE: i32 = 14;
+/// An `EditorComboBoxEditor` (an `EditorTextField`, as `NameSuggestionsField` has): 8 pixels down
+/// and a line tall, its text at 14, measured on the reference build until `EditorTextField` is
+/// ported.
+const EDITOR_TEXT_FIELD_TOP: f32 = 8.;
+const EDITOR_TEXT_FIELD_BASELINE: i32 = 14;
+
+/// The component an editable combo box edits its value in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorKind {
+    /// `BasicComboBoxEditor`'s borderless text field, a `ComboBox`'s own.
+    TextField,
+    /// `EditorComboBoxEditor`'s `EditorTextField`.
+    EditorTextField,
+}
 
 actions!(combo_box, [SelectNext, SelectPrevious, SelectFirst, SelectLast, Confirm, Cancel, TogglePopup]);
 
@@ -85,6 +97,7 @@ pub struct ComboBox {
     /// An editable combo box's editor (`ComboBox.setEditable`): its text is the value, and choosing
     /// an item puts the item in it.
     editor: Option<gpui::Entity<TextField>>,
+    editor_kind: EditorKind,
 }
 
 impl EventEmitter<ComboBoxEvent> for ComboBox {}
@@ -111,19 +124,32 @@ impl ComboBox {
             focus_handle: cx.focus_handle(),
             icons: Vec::new(),
             editor: None,
+            editor_kind: EditorKind::TextField,
         }
     }
 
-    /// An editable combo box showing `text`, with `items` to choose from.
+    /// An editable combo box showing `text`, with `items` to choose from, edited in a text field
+    /// (`ComboBox.setEditable`).
     pub fn editable(items: Vec<SharedString>, text: &str, cx: &mut Context<Self>) -> Self {
+        Self::with_editor(items, text, EditorKind::TextField, cx)
+    }
+
+    /// An editable combo box edited in an `EditorTextField` (`EditorComboBoxEditor`).
+    pub fn editable_in_editor(items: Vec<SharedString>, text: &str, cx: &mut Context<Self>) -> Self {
+        Self::with_editor(items, text, EditorKind::EditorTextField, cx)
+    }
+
+    fn with_editor(items: Vec<SharedString>, text: &str, editor_kind: EditorKind, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| {
             let mut field = TextField::new(cx);
             field.set_text(text, cx);
-            field.set_baseline(Some(EDITOR_BASELINE));
+            if editor_kind == EditorKind::EditorTextField {
+                field.set_baseline(Some(EDITOR_TEXT_FIELD_BASELINE));
+            }
             field
         });
         let selected = items.iter().position(|item| item.as_ref() == text).unwrap_or(0);
-        Self { editor: Some(editor), ..Self::new(items, selected, cx) }
+        Self { editor: Some(editor), editor_kind, ..Self::new(items, selected, cx) }
     }
 
     /// The editor of an editable combo box.
@@ -426,15 +452,36 @@ impl Render for ComboBox {
                     .h(px(HEIGHT))
                     .overflow_hidden()
                     .map(|area| match &self.editor {
-                        Some(editor) => area.child(
-                            div()
-                                .absolute()
-                                .left(px(VALUE_X))
-                                .top(px(EDITOR_TOP))
-                                .w(px(width - ARROW_WIDTH - VALUE_X - EDITOR_RIGHT_PADDING))
-                                .h(metrics.line_height().max(px(metrics.height as f32)))
-                                .child(editor.clone()),
-                        ),
+                        Some(editor) => {
+                            // `DarculaComboBoxUI.layoutEditor`: `rectangleForCurrentValue` (inside the
+                            // insets and `ComboBox.padding`), as tall as the editor prefers, which
+                            // for a borderless text field is the font's height, and centered in it.
+                            let (top, height) = match self.editor_kind {
+                                EditorKind::TextField => {
+                                    let rect_height = (HEIGHT - 2. * INSETS - 2. * PADDING_Y) as i32;
+                                    let height = metrics.height.min(rect_height);
+                                    // A text field as tall as its font draws its text at the
+                                    // ascent (`FieldView.adjustAllocation`).
+                                    let ascent = metrics.ascent;
+                                    if editor.read(cx).baseline() != Some(ascent) {
+                                        editor.update(cx, |field, _| field.set_baseline(Some(ascent)));
+                                    }
+                                    (INSETS + PADDING_Y + ((rect_height - height) / 2) as f32, px(height as f32))
+                                }
+                                EditorKind::EditorTextField => {
+                                    (EDITOR_TEXT_FIELD_TOP, metrics.line_height().max(px(metrics.height as f32)))
+                                }
+                            };
+                            area.child(
+                                div()
+                                    .absolute()
+                                    .left(px(VALUE_X))
+                                    .top(px(top))
+                                    .w(px(width - ARROW_WIDTH - VALUE_X - EDITOR_RIGHT_PADDING))
+                                    .h(height)
+                                    .child(editor.clone()),
+                            )
+                        }
                         None => {
                             let icon = self.icons.get(self.selected).cloned().flatten();
                             let value_x = if icon.is_some() { VALUE_X + ICON_SIZE + LCR_GAP } else { VALUE_X };

@@ -133,6 +133,10 @@ impl TextField {
 
     /// Puts the text's baseline `baseline` pixels below the field's top, as a component that lays
     /// its text out itself does (an editor's ascent); by default it is centered as Swing centers.
+    pub fn baseline(&self) -> Option<i32> {
+        self.baseline
+    }
+
     pub fn set_baseline(&mut self, baseline: Option<i32>) {
         self.baseline = baseline;
     }

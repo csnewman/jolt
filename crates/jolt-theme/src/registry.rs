@@ -1,16 +1,28 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/UiThemeProviderListManager.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/ThemeListProviderImpl.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/LegacyThemes.kt
 // - platform/platform-impl/resources/intellij.platform.ide.impl.xml (the theme providers)
 
 use crate::bean::{ThemeBean, import_from_parent_theme, read_theme};
 use crate::{Os, ThemeError, UiTheme};
+
+/// The UI a theme is for (`themeProvider`'s `targetUi`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetUi {
+    Classic,
+    New,
+    Islands,
+    Unspecified,
+}
 
 /// A theme shipped inside the binary.
 #[derive(Clone, Copy, Debug)]
 pub struct BundledTheme {
     pub id: &'static str,
     pub json: &'static str,
+    pub target_ui: TargetUi,
 }
 
 pub const DARCULA_ID: &str = "Darcula";
@@ -20,6 +32,9 @@ pub const EXPERIMENTAL_LIGHT_ID: &str = "ExperimentalLight";
 pub const EXPERIMENTAL_LIGHT_WITH_LIGHT_HEADER_ID: &str = "ExperimentalLightWithLightHeader";
 pub const ISLANDS_DARK_ID: &str = "Islands Dark";
 pub const ISLANDS_LIGHT_ID: &str = "Islands Light";
+/// `UITheme.ISLANDS_DARCULA_ID`.
+pub const ISLANDS_DARCULA_ID: &str = "Islands Darcula";
+pub const HIGH_CONTRAST_ID: &str = "JetBrainsHighContrastTheme";
 
 /// The parent of a dark theme that names none.
 pub const DEFAULT_DARK_PARENT_THEME: &str = DARCULA_ID;
@@ -32,17 +47,67 @@ pub fn default_theme_id(dark: bool) -> &'static str {
 }
 
 pub const BUNDLED_THEMES: &[BundledTheme] = &[
-    BundledTheme { id: DARCULA_ID, json: include_str!("../themes/darcula.theme.json") },
-    BundledTheme { id: INTELLIJ_ID, json: include_str!("../themes/intellijlaf.theme.json") },
-    BundledTheme { id: EXPERIMENTAL_LIGHT_ID, json: include_str!("../themes/expUI_light.theme.json") },
+    BundledTheme { id: DARCULA_ID, json: include_str!("../themes/darcula.theme.json"), target_ui: TargetUi::Classic },
+    BundledTheme { id: INTELLIJ_ID, json: include_str!("../themes/intellijlaf.theme.json"), target_ui: TargetUi::Classic },
+    BundledTheme { id: EXPERIMENTAL_LIGHT_ID, json: include_str!("../themes/expUI_light.theme.json"), target_ui: TargetUi::New },
     BundledTheme {
         id: EXPERIMENTAL_LIGHT_WITH_LIGHT_HEADER_ID,
         json: include_str!("../themes/expUI_light_with_light_header.theme.json"),
+        target_ui: TargetUi::New,
     },
-    BundledTheme { id: EXPERIMENTAL_DARK_ID, json: include_str!("../themes/expUI_dark.theme.json") },
-    BundledTheme { id: ISLANDS_DARK_ID, json: include_str!("../themes/ManyIslandsDark.theme.json") },
-    BundledTheme { id: ISLANDS_LIGHT_ID, json: include_str!("../themes/ManyIslandsLight.theme.json") },
+    BundledTheme { id: EXPERIMENTAL_DARK_ID, json: include_str!("../themes/expUI_dark.theme.json"), target_ui: TargetUi::New },
+    BundledTheme { id: HIGH_CONTRAST_ID, json: include_str!("../themes/HighContrast.theme.json"), target_ui: TargetUi::Unspecified },
+    BundledTheme { id: ISLANDS_DARK_ID, json: include_str!("../themes/ManyIslandsDark.theme.json"), target_ui: TargetUi::Islands },
+    BundledTheme { id: ISLANDS_LIGHT_ID, json: include_str!("../themes/ManyIslandsLight.theme.json"), target_ui: TargetUi::Islands },
+    BundledTheme {
+        id: ISLANDS_DARCULA_ID,
+        json: include_str!("../themes/ManyIslandsDarcula.theme.json"),
+        target_ui: TargetUi::Islands,
+    },
 ];
+
+/// A theme the theme lists show: its id and name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownTheme {
+    pub id: &'static str,
+    pub name: String,
+}
+
+/// The themes the theme lists show, in groups (`ThemeListProviderImpl.getShownThemes` in the New
+/// UI, with no themes from plugins): the Islands themes with High Contrast, then the New UI's with
+/// Darcula. `ide.show.legacy.themes` is on by default, so the legacy themes show.
+pub fn shown_themes(os: Os) -> Vec<Vec<ShownTheme>> {
+    let shown = |theme: &BundledTheme| {
+        let name = read_theme(theme.json, os).ok().and_then(|bean| bean.name).unwrap_or_else(|| theme.id.to_owned());
+        ShownTheme { id: theme.id, name }
+    };
+    let of = |target: TargetUi| BUNDLED_THEMES.iter().filter(move |theme| theme.target_ui == target);
+    let mut new_ui: Vec<ShownTheme> = of(TargetUi::New).map(shown).collect();
+    // IntelliJ Light is for the Classic UI only, and High Contrast joins the Islands themes.
+    let mut classic: Vec<ShownTheme> = of(TargetUi::Classic)
+        .chain(of(TargetUi::Unspecified))
+        .filter(|theme| ![HIGH_CONTRAST_ID, INTELLIJ_ID, "JetBrainsLightTheme"].contains(&theme.id))
+        .map(shown)
+        .collect();
+    let mut islands: Vec<ShownTheme> = of(TargetUi::Islands).map(shown).collect();
+    for list in [&mut new_ui, &mut classic, &mut islands] {
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    if let Some(high_contrast) = find_bundled_theme(HIGH_CONTRAST_ID) {
+        islands.push(shown(high_contrast));
+    }
+    if !islands.is_empty() {
+        if let Some(index) = islands.iter().position(|theme| theme.id == ISLANDS_DARCULA_ID) {
+            let darcula = islands.remove(index);
+            islands.insert(2.min(islands.len()), darcula);
+        }
+        if let Some(theme) = find_bundled_theme(DARCULA_ID) {
+            new_ui.push(shown(theme));
+            classic.retain(|theme| theme.id != DARCULA_ID);
+        }
+    }
+    [islands, new_ui, classic].into_iter().filter(|group| !group.is_empty()).collect()
+}
 
 pub fn find_bundled_theme(id: &str) -> Option<&'static BundledTheme> {
     BUNDLED_THEMES.iter().find(|theme| theme.id == id)
@@ -107,6 +172,19 @@ mod tests {
         // Keys inherited from the New UI Dark parent are present.
         assert!(defaults.color("Tree.background").is_some());
         assert!(!theme.icon_color_palette().is_empty());
+    }
+
+    #[test]
+    fn theme_list_groups_as_intellij_does() {
+        let groups = shown_themes(Os::Mac);
+        let names: Vec<Vec<&str>> = groups.iter().map(|group| group.iter().map(|theme| theme.name.as_str()).collect()).collect();
+        assert_eq!(
+            names,
+            [
+                vec!["Islands Dark", "Islands Light", "Islands Darcula", "High Contrast"],
+                vec!["Dark", "Light", "Light with Light Header", "Darcula"],
+            ]
+        );
     }
 
     #[test]

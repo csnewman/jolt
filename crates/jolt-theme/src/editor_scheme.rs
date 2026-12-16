@@ -253,6 +253,7 @@ const BUNDLED: &[&str] = &[
     include_str!("../schemes/expUI_darkScheme.xml"),
     include_str!("../schemes/expUI_lightScheme.xml"),
     include_str!("../schemes/IslandSchemeDark.xml"),
+    include_str!("../schemes/highContrastScheme.xml"),
 ];
 
 /// Loads the bundled scheme called `name` with its parents.

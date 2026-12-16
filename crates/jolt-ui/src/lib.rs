@@ -15,6 +15,7 @@ pub mod form;
 pub mod input_popup;
 pub mod integer_metrics;
 pub mod islands_tab;
+pub mod java2d;
 pub mod list_popup;
 pub mod popup_menu;
 pub mod current_theme;

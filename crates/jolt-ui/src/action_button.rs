@@ -155,8 +155,20 @@ impl RenderOnce for ActionButton {
             .justify_center()
             .w(width)
             .h(height);
+        // The drop-down mark shows whether or not the button is enabled, dimmed with it
+        // (`ActionButton.paintButtonLook`, `getEnableOrDisable`).
+        let dropdown = self.dropdown;
+        let icon_size = self.icon_size;
+        let disabled = self.disabled;
+        let with_mark = move |icon: crate::Icon| -> gpui::AnyElement {
+            if !dropdown {
+                return icon.into_any_element();
+            }
+            let mark = crate::icon(crate::icons::general::DROPDOWN).size(icon_size).disabled(disabled);
+            div().relative().size(icon_size).child(icon).child(div().absolute().left(px(1.)).top(px(1.)).child(mark)).into_any_element()
+        };
         if self.disabled {
-            return button.child(icon.disabled(true));
+            return button.child(with_mark(icon.disabled(true)));
         }
         match (self.selected, self.pushed) {
             (Some((background, foreground)), _) => {
@@ -175,16 +187,6 @@ impl RenderOnce for ActionButton {
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
-        if self.dropdown {
-            let icon_size = self.icon_size;
-            return button.child(
-                div()
-                    .relative()
-                    .size(icon_size)
-                    .child(icon)
-                    .child(div().absolute().left(px(1.)).top(px(1.)).child(crate::icon(crate::icons::general::DROPDOWN).size(icon_size))),
-            );
-        }
-        button.child(icon)
+        button.child(with_mark(icon))
     }
 }

@@ -54,7 +54,7 @@ impl RenameDialog {
         let label = format!("Rename {kind} '{old_name}' and its usages to:");
         // `NameSuggestionsField`: the name is the one suggestion; all of it is selected, then a
         // file's name without its extension (`selectNameWithoutExtension`).
-        let name = cx.new(|cx| ComboBox::editable(vec![old_name.clone().into()], &old_name, cx));
+        let name = cx.new(|cx| ComboBox::editable_in_editor(vec![old_name.clone().into()], &old_name, cx));
         if let Some(editor) = name.read(cx).editor().cloned() {
             let end = match old_name.rfind('.') {
                 Some(dot) if dot > 0 && !is_directory => old_name[..dot].chars().count(),

@@ -28,17 +28,10 @@ use crate::text::message;
 const IDE: &str = "messages.IdeBundle";
 /// `EditableSchemesCombo.COMBO_WIDTH`.
 const SCHEMES_COMBO_WIDTH: f32 = 200.;
-/// The themes Jolt bundles, by their ids (`LafManager.lafComboBoxModel`).
-const THEMES: &[&str] = &[jolt_theme_ids::DARK, jolt_theme_ids::LIGHT];
 /// `UISettings` font sizes (`UIUtil.getStandardFontSizes`).
 const FONT_SIZES: &[&str] = &["8", "9", "10", "11", "12", "13", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"];
 /// The two-column rows' gap (`RightGap.COLUMNS`).
 const COLUMNS_GAP: f32 = 60.;
-
-mod jolt_theme_ids {
-    pub const DARK: &str = "Islands Dark";
-    pub const LIGHT: &str = "Islands Light";
-}
 
 /// The UI options (`UISettingsState`), with IntelliJ's defaults.
 #[derive(Clone, PartialEq)]
@@ -212,14 +205,27 @@ pub struct AppearancePage {
     width: f32,
     /// The width the rows need (the panel's preferred width), from the last layout.
     preferred_width: f32,
+    /// The theme combo's themes, by id, in its order; "Get More Themes…" follows them.
+    theme_ids: Vec<&'static str>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The theme combo's items (`LafComboBoxModelWrapper`): the shown themes' names in their groups,
+/// then "Get More Themes…".
+fn theme_items(cx: &mut App) -> (Vec<&'static str>, Vec<SharedString>) {
+    let themes: Vec<_> = jolt_theme::shown_themes(jolt_theme::Os::current()).into_iter().flatten().collect();
+    let ids = themes.iter().map(|theme| theme.id).collect();
+    let mut names: Vec<SharedString> = themes.into_iter().map(|theme| theme.name.into()).collect();
+    names.push(message(IDE, "link.get.more.themes", cx));
+    (ids, names)
 }
 
 impl AppearancePage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let theme_id = cx.theme().id().to_owned();
-        let selected = THEMES.iter().position(|id| *id == theme_id).unwrap_or(0);
-        let theme = cx.new(|cx| ComboBox::new(THEMES.iter().map(|id| SharedString::from(*id)).collect(), selected, cx));
+        let (theme_ids, theme_names) = theme_items(cx);
+        let selected = theme_ids.iter().position(|id| *id == theme_id).unwrap_or(0);
+        let theme = cx.new(|cx| ComboBox::new(theme_names, selected, cx));
         // The editor color scheme the theme brings (`EditorSchemesPanel`), its combo
         // `EditableSchemesCombo.COMBO_WIDTH` wide; the theme's own scheme has the grey "Theme
         // default" after its name (`SchemesComboRenderer`).
@@ -276,12 +282,17 @@ impl AppearancePage {
             antialiasing_editor,
             width: 0.,
             preferred_width: 0.,
+            theme_ids,
             _subscriptions: subscriptions,
         }
     }
 
-    fn theme_id(&self, cx: &App) -> &'static str {
-        THEMES.get(self.theme.read(cx).selected()).copied().unwrap_or(THEMES[0])
+    /// The chosen theme; "Get More Themes…" is no theme, and keeps the one in use.
+    fn theme_id<'a>(&self, cx: &'a App) -> &'a str {
+        match self.theme_ids.get(self.theme.read(cx).selected()) {
+            Some(id) => id,
+            None => cx.theme().id(),
+        }
     }
 
     fn custom(&self, cx: &App) -> CustomFont {
@@ -321,16 +332,16 @@ impl AppearancePage {
         if self.sync {
             crate::theme_sync::sync(cx);
         } else {
-            let theme_id = self.theme_id(cx);
+            let theme_id = self.theme_id(cx).to_owned();
             if theme_id != cx.theme().id()
-                && let Err(error) = Theme::set(theme_id, cx)
+                && let Err(error) = Theme::set(&theme_id, cx)
             {
                 log::error!("cannot load theme {theme_id:?}: {error}");
             }
         }
         // The theme combo shows the theme in use.
         let current = cx.theme().id().to_owned();
-        if let Some(index) = THEMES.iter().position(|id| *id == current) {
+        if let Some(index) = self.theme_ids.iter().position(|id| *id == current) {
             self.theme.update(cx, |combo, cx| combo.set_selected(index, cx));
         }
         let (family, size) = if custom.enabled {
@@ -398,7 +409,13 @@ impl Render for AppearancePage {
             vec![
                 Cell::combo(self.theme.clone(), theme_width).searchable_items(items(&self.theme, cx)),
                 Cell::checkbox(sync_check, sync_width).gap(SMALL_GAP).searchable(sync),
-                Cell::icon(jolt_ui::icon("expui/general/settings.svg")),
+                // `LafManager.createSettingsToolbar`: `PreferredLafAndSchemeAction`, a popup group
+                // enabled while the theme follows the system (`LafManager.autodetect`).
+                Cell::toolbar(
+                    jolt_ui::ActionButton::new("preferred-theme", "expui/general/settings.svg")
+                        .dropdown(true)
+                        .disabled(!crate::theme_sync::ThemeSync::get(cx).enabled),
+                ),
             ],
         );
         let (theme_panel, theme_panel_width, theme_panel_height) = layout(vec![theme_row], None, window, cx);
@@ -617,7 +634,7 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
         hits.push(message("messages.KeyMapBundle", key, cx));
     }
     hits.push("Tree Views".into());
-    hits.extend(THEMES.iter().map(|theme| SharedString::from(*theme)));
+    hits.extend(theme_items(cx).1);
     hits.extend(["Subpixel", "Greyscale", "No antialiasing"].map(SharedString::from));
     hits
 }

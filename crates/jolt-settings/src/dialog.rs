@@ -822,23 +822,22 @@ impl SettingsDialog {
                     })),
             );
         }
-        // The separator: a polyline from (tip - 9, 0) to (tip, h / 2) to (tip - 9, h), clipped to
-        // its last two pixels, which leaves a small chevron.
+        // The separator (`Breadcrumbs.CrumbView.paint`): the polyline of `createPath` from
+        // (tip - 9, 0) to (tip, h / 2) to (tip - 9, h), drawn with the default stroke, clipped from
+        // 30% of the right gap plus the left gap before the crumb, which leaves its last two
+        // pixels and the miter past the tip.
         banner = banner.child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| {
+                move |bounds, _, window, cx| {
+                    use jolt_ui::java2d::{Paint, Segment, Stroke};
                     let top = f32::from(bounds.origin.y) + 5.;
                     for tip in &separators {
                         let tip = f32::from(bounds.origin.x) + tip;
-                        let clip = gpui::Bounds::from_corners(point(px(tip - 2.), px(top)), point(px(tip + 1.), px(top + 23.)));
-                        let mut path = gpui::PathBuilder::stroke(px(1.));
-                        path.move_to(point(px(tip - 9.), px(top)));
-                        path.line_to(point(px(tip), px(top + 11.5)));
-                        path.line_to(point(px(tip - 9.), px(top + 23.)));
-                        if let Ok(path) = path.build() {
-                            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| window.paint_path(path, color));
-                        }
+                        let clip = gpui::Bounds::from_corners(point(px(tip - 2.), px(top)), point(px(tip + 2.), px(top + 23.)));
+                        let path = [Segment::Move(tip - 9., top), Segment::Line(tip, top + 11.5), Segment::Line(tip - 9., top + 23.)];
+                        let paint = Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: true };
+                        jolt_ui::java2d::paint_path(&path, paint, clip, window, cx);
                     }
                 },
             )

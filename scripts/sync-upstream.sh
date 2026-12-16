@@ -38,7 +38,9 @@ for path in \
   platform/platform-resources/src/themes/expUI/expUI_light.theme.json \
   platform/platform-resources/src/themes/expUI/expUI_light_with_light_header.theme.json \
   platform/platform-resources/src/themes/islands/ManyIslandsDark.theme.json \
-  platform/platform-resources/src/themes/islands/ManyIslandsLight.theme.json
+  platform/platform-resources/src/themes/islands/ManyIslandsLight.theme.json \
+  platform/platform-resources/src/themes/islands/ManyIslandsDarcula.theme.json \
+  platform/platform-resources/src/themes/islands/HighContrast.theme.json
 do
   copy "$path" "$themes_dst/$(basename "$path")"
 done
@@ -50,7 +52,8 @@ for path in \
   platform/platform-resources/src/DefaultColorSchemesManager.xml \
   platform/platform-resources/src/themes/expUI/expUI_darkScheme.xml \
   platform/platform-resources/src/themes/expUI/expUI_lightScheme.xml \
-  platform/platform-resources/src/themes/islands/IslandSchemeDark.xml
+  platform/platform-resources/src/themes/islands/IslandSchemeDark.xml \
+  platform/platform-resources/src/themes/islands/highContrastScheme.xml
 do
   copy "$path" "$schemes_dst/$(basename "$path")"
 done

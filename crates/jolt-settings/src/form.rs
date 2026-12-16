@@ -155,6 +155,15 @@ impl Cell {
         Self::new(element, 16., 16., Padding::default(), None)
     }
 
+    /// A one-button toolbar (`ActionToolbarImpl`): the button inside the toolbar's border
+    /// (`ToolBar.horizontalToolbarInsets`), which the grid takes as the cell's visual padding.
+    pub fn toolbar(button: jolt_ui::ActionButton) -> Self {
+        use jolt_ui::action_toolbar::{BUTTON_HEIGHT, BUTTON_WIDTH, INSET_X, INSET_Y};
+        let (width, height) = (INSET_X + BUTTON_WIDTH + INSET_X, INSET_Y + BUTTON_HEIGHT + INSET_Y);
+        let element = div().w(px(width)).h(px(height)).pl(px(INSET_X)).pt(px(INSET_Y)).child(button);
+        Self::new(element, width, height, Padding { top: INSET_Y, left: INSET_X, bottom: INSET_Y, right: INSET_X }, None)
+    }
+
     pub fn gap(mut self, gap: f32) -> Self {
         self.right_gap = Some(gap);
         self

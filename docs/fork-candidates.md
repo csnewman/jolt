@@ -59,6 +59,18 @@ be rediscovered.
 - **Jolt:** `FontMetrics::label_baseline`, used by `Button` and the dialogs.
 - **Fork:** centre text exactly.
 
+### Strokes snap to pixels, fills don't
+
+- **IntelliJ:** with antialiasing and the default stroke control, Java2D moves a stroke's points to
+  the centres of their pixels (Marlin's `NearestPixelCenter`), but `AAShapePipe` never does this
+  for fills. A filled and outlined shape can have its fill half a pixel off its outline, and the
+  log's tag dot sits off the grid its outline snaps to.
+- **Jolt:** `jolt_ui::java2d::paint_path` normalises strokes only. Shapes and icons are
+  supersampled and averaged down to match Marlin's area coverage, because tiny-skia draws strokes
+  1px wide or thinner as hairlines.
+- **Fork:** paint shapes with one rasteriser and no normalisation emulation, and snap fills and
+  strokes the same way where crispness matters.
+
 ## Git log
 
 ### Column widths measured before the highlighters run
@@ -107,6 +119,15 @@ be rediscovered.
 - **Jolt:** `compressed_texts` in `main_toolbar.rs`.
 - **Fork:** trim to the room the preferred width gives the text.
 
+### Trees scroll for an empty row
+
+- **IntelliJ:** every `Tree` adds `ide.tree.additional.rows.count` (1) empty rows of `Tree.rowHeight`
+  below its last row (`Tree.getPreferredSize`). The Settings tree's rows are 25 tall but the
+  extra row is 24, so with the default tree the content ends 1px past a 573px viewport. A scroll
+  bar appears that scrolls by one pixel, and its width also widens the left panel by 14px.
+- **Jolt:** `TreeLayout::additional_height` and the Settings tree's minimum width.
+- **Fork:** add the empty row only when the rows already overflow, or let it shrink to fit.
+
 ### Every toolbar item reserves the expand icon's room
 
 - **IntelliJ:** `AutoLayoutStrategy` lets each item except the last show only if the expand icon
@@ -132,3 +153,11 @@ be rediscovered.
   hover background is not square. Not yet traced to its source.
 - **Jolt:** uses 26×26. The icons sit in the same place, so only the hover shape differs.
 - **Fork:** decide one size.
+
+### Theme settings gear follows the applied setting
+
+- **IntelliJ:** the gear beside "Sync with OS" (`PreferredLafAndSchemeAction`) is enabled from
+  `LafManager.autodetect`, the applied setting, not the check box. Ticking the box leaves the gear
+  disabled until Apply.
+- **Jolt:** the toolbar cell in `pages/appearance.rs` reads `ThemeSync`.
+- **Fork:** enable the gear from the check box.

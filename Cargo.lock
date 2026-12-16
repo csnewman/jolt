@@ -2814,6 +2814,7 @@ dependencies = [
  "jolt-actions",
  "jolt-editor",
  "jolt-git",
+ "jolt-theme",
  "jolt-ui",
  "log",
  "rust-embed",
@@ -2836,6 +2837,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "image",
  "jolt-icons",
  "jolt-theme",
  "log",

@@ -950,9 +950,9 @@ fn render_label(label: RefLabel, background: Hsla, window: &Window, cx: &App) ->
         .h_full()
         .bg(background)
         .child(
-            canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            canvas(|_, _, _| {}, move |bounds, _, window, cx| {
                 let origin = point(bounds.origin.x + px(LEFT_PADDING), bounds.origin.y + px(icon_y));
-                paint_label_icon(origin, icon_size, &colors, background, window);
+                paint_label_icon(origin, icon_size, &colors, background, window, cx);
             })
             .absolute()
             .top_0()
@@ -984,84 +984,71 @@ pub(crate) fn label_icon_width(size: f32, count: usize) -> f32 {
 
 /// `LabelIcon.paintTagsForNewUi`: the tags from the last color to the first, each one further
 /// right, a background colored tag cutting the outline between two, the front one with a dot.
-pub(crate) fn paint_label_icon(origin: gpui::Point<Pixels>, size: f32, colors: &[Hsla], background: Hsla, window: &mut Window) {
+pub(crate) fn paint_label_icon(origin: gpui::Point<Pixels>, size: f32, colors: &[Hsla], background: Hsla, window: &mut Window, cx: &mut App) {
     let scale = size / 6.25;
     let count = colors.len();
+    let width = label_icon_width(size, count);
+    // Room for the strokes' caps past the icon's edges.
+    let clip = Bounds::new(point(origin.x - px(2.), origin.y - px(2.)), gpui::size(px(width + 4.), px(size + 4.)));
     for i in 0..count {
         let color = colors[count - 1 - i];
-        paint_tag(origin, scale * 2. * i as f32, i == count - 1, background, color, size, window);
+        paint_tag(origin, scale * 2. * i as f32, i == count - 1, background, color, size, clip, window, cx);
         if i != count - 1 {
             let x0 = scale * 2. * i as f32 + 2. * scale - 2f32.sqrt();
-            paint_tag(origin, x0, false, background, background, size, window);
+            paint_tag(origin, x0, false, background, background, size, clip, window, cx);
         }
     }
 }
 
 /// `TagPainter.paintTag`: the tag outline of `expui/vcs/currentBranch.svg` scaled to `size`,
-/// filled with the background and drawn in the tag's color, with an optional dot. `LabelIcon`
-/// paints with `STROKE_NORMALIZE` (`GraphicsUtil.setupAAPainting`), under which Java2D moves an
-/// antialiased path's points to a quarter past the pixel they round to, and a curve's control
-/// points with the ends they lead from and to.
-fn paint_tag(origin: gpui::Point<Pixels>, offset: f32, dot: bool, background: Hsla, color: Hsla, size: f32, window: &mut Window) {
+/// filled with the background and drawn in the tag's color with round caps and joins, and an
+/// optional dot. `LabelIcon` paints with `STROKE_NORMALIZE` (`GraphicsUtil.setupAAPainting`).
+#[allow(clippy::too_many_arguments)]
+fn paint_tag(
+    origin: gpui::Point<Pixels>,
+    offset: f32,
+    dot: bool,
+    background: Hsla,
+    color: Hsla,
+    size: f32,
+    clip: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use jolt_ui::java2d::{Paint, Segment, Stroke, ellipse, paint_path};
     let s = size / 16.;
-    let normalize = |v: f32| (v + 0.25).floor() + 0.25;
     let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
-    let point_at = |x: f32, y: f32| (ox + x * s + offset, oy + y * s);
-    // The outline: a start, then lines and curves (two control points and an end).
-    enum Segment {
-        Line(f32, f32),
-        Curve([f32; 6]),
-    }
-    let start = (13.4495, 7.5001);
-    let segments = [
-        Segment::Line(7.01028, 13.9394),
-        Segment::Curve([6.81502, 14.1347, 6.49843, 14.1347, 6.30317, 13.9394]),
-        Segment::Line(2.06053, 9.69679),
-        Segment::Curve([1.86527, 9.50152, 1.86527, 9.18494, 2.06053, 8.98968]),
-        Segment::Line(8.49978, 2.55035),
-        Segment::Curve([8.61106, 2.43907, 8.76824, 2.38667, 8.92404, 2.40893]),
-        Segment::Line(12.6363, 2.93926),
-        Segment::Curve([12.8563, 2.97069, 13.0292, 3.14354, 13.0606, 3.36352]),
-        Segment::Line(13.5909, 7.07584),
-        Segment::Curve([13.6132, 7.23163, 13.5608, 7.38882, 13.4495, 7.5001]),
-    ];
-    let outline = |mut path: gpui::PathBuilder| {
-        let to = |(x, y): (f32, f32)| point(px(x), px(y));
-        let (sx, sy) = point_at(start.0, start.1);
-        let (mut adjust_x, mut adjust_y) = (normalize(sx) - sx, normalize(sy) - sy);
-        path.move_to(to((sx + adjust_x, sy + adjust_y)));
-        for segment in &segments {
-            match segment {
-                Segment::Line(x, y) => {
-                    let (x, y) = point_at(*x, *y);
-                    (adjust_x, adjust_y) = (normalize(x) - x, normalize(y) - y);
-                    path.line_to(to((x + adjust_x, y + adjust_y)));
-                }
-                Segment::Curve([x1, y1, x2, y2, x3, y3]) => {
-                    let (c1x, c1y) = point_at(*x1, *y1);
-                    let (c2x, c2y) = point_at(*x2, *y2);
-                    let (ex, ey) = point_at(*x3, *y3);
-                    let first = (c1x + adjust_x, c1y + adjust_y);
-                    (adjust_x, adjust_y) = (normalize(ex) - ex, normalize(ey) - ey);
-                    path.cubic_bezier_to(to((ex + adjust_x, ey + adjust_y)), to(first), to((c2x + adjust_x, c2y + adjust_y)));
-                }
-            }
-        }
-        path.close();
-        path.build()
+    let at = |x: f32, y: f32| (ox + x * s + offset, oy + y * s);
+    let line = |x: f32, y: f32| {
+        let (x, y) = at(x, y);
+        Segment::Line(x, y)
     };
-    if let Ok(path) = outline(gpui::PathBuilder::fill()) {
-        window.paint_path(path, background);
-    }
-    if let Ok(path) = outline(gpui::PathBuilder::stroke(px(s))) {
-        window.paint_path(path, color);
-    }
+    let curve = |[x1, y1, x2, y2, x3, y3]: [f32; 6]| {
+        let ((a, b), (c, d), (e, f)) = (at(x1, y1), at(x2, y2), at(x3, y3));
+        Segment::Cubic([a, b, c, d, e, f])
+    };
+    let start = at(13.4495, 7.5001);
+    let outline = [
+        Segment::Move(start.0, start.1),
+        line(7.01028, 13.9394),
+        curve([6.81502, 14.1347, 6.49843, 14.1347, 6.30317, 13.9394]),
+        line(2.06053, 9.69679),
+        curve([1.86527, 9.50152, 1.86527, 9.18494, 2.06053, 8.98968]),
+        line(8.49978, 2.55035),
+        curve([8.61106, 2.43907, 8.76824, 2.38667, 8.92404, 2.40893]),
+        line(12.6363, 2.93926),
+        curve([12.8563, 2.97069, 13.0292, 3.14354, 13.0606, 3.36352]),
+        line(13.5909, 7.07584),
+        curve([13.6132, 7.23163, 13.5608, 7.38882, 13.4495, 7.5001]),
+        Segment::Close,
+    ];
+    let paint = Paint { fill: Some(background), stroke: Some(Stroke::new(color, s).round()), normalize: true };
+    paint_path(&outline, paint, clip, window, cx);
     if dot {
-        let (cx, cy, r) = (10.5 * s + offset, 5.5 * s, s);
-        window.paint_quad(
-            gpui::fill(Bounds::new(point(origin.x + px(cx - r), origin.y + px(cy - r)), gpui::size(px(2. * r), px(2. * r))), color)
-                .corner_radii(px(r)),
-        );
+        // `oval(offset, scale, 1, 10.5, 5.5)`.
+        let (x, y) = at(10.5 - 1., 5.5 - 1.);
+        let paint = Paint { fill: Some(color), stroke: None, normalize: true };
+        paint_path(&ellipse(x, y, 2. * s, 2. * s), paint, clip, window, cx);
     }
 }
 
