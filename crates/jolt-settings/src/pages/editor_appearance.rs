@@ -5,7 +5,10 @@
 //! presentation options. Caret blinking, line numbers, the right margin and rounded highlighting
 //! reach the editor; the other options are kept for when Jolt has them.
 
-use gpui::{App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px};
+use gpui::{
+    App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    px,
+};
 use jolt_editor::EditorSettings;
 use jolt_editor::settings::BLINK_PERIOD_RANGE;
 use jolt_ui::checkbox::CheckBox;
@@ -181,14 +184,14 @@ impl EditorAppearancePage {
         let text = message(APPLICATION, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
-        let check = CheckBox::new(id, text, checked).enabled(enabled).on_toggle(move |checked, _, cx| {
+        let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);
                 cx.notify();
             })
             .ok();
         });
-        Cell::checkbox(check, width)
+        Cell::checkbox(check, width).searchable(text)
     }
 }
 
@@ -211,14 +214,14 @@ impl Render for EditorAppearancePage {
             Row::new(vec![self.checkbox("full-height-caret", "checkbox.use.full.line.height.caret", o.full_line_height_caret, true, |p, v| p.options.full_line_height_caret = v, window, cx)]).indent(1),
             Row::new(vec![
                 self.checkbox("smooth-caret", "checkbox.use.animated.caret", o.smooth_caret_movement, true, |p, v| p.options.smooth_caret_movement = v, window, cx),
-                Cell::combo(self.easing.clone(), easing_width),
+                Cell::combo(self.easing.clone(), easing_width).searchable_items(super::appearance::items(&self.easing, cx)),
             ])
             .indent(1),
             Row::group(message(IDE, "title.code.structure", cx)),
             Row::new(vec![self.checkbox("right-margin", "checkbox.right.margin", s.right_margin, true, |p, v| p.settings.right_margin = v, window, cx)]).indent(1),
             Row::new(vec![
                 self.checkbox("line-numbers", "checkbox.show.line.numbers", s.line_numbers, true, |p, v| p.settings.line_numbers = v, window, cx),
-                Cell::combo(self.numeration.clone(), numeration_width),
+                Cell::combo(self.numeration.clone(), numeration_width).searchable_items(super::appearance::items(&self.numeration, cx)),
             ])
             .indent(1),
             Row::new(vec![self.checkbox("method-separators", "checkbox.show.method.separators", o.method_separators, true, |p, v| p.options.method_separators = v, window, cx)]).indent(1),
@@ -236,4 +239,37 @@ impl Render for EditorAppearancePage {
         let (form, width, height) = layout(rows, Some(self.width), window, cx);
         div().w(px(width)).h(px(height)).child(form)
     }
+}
+
+/// The texts the page shows, for the settings search (see `appearance::search_hits`).
+pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
+    const KEYS: &[&str] = &[
+        "checkbox.caret.blinking.ms",
+        "checkbox.smooth.caret.blinking",
+        "checkbox.use.block.caret",
+        "checkbox.use.full.line.height.caret",
+        "checkbox.use.animated.caret",
+        "checkbox.right.margin",
+        "checkbox.show.line.numbers",
+        "checkbox.show.method.separators",
+        "checkbox.show.indent.guides",
+        "checkbox.highlight.selection.occurrences",
+        "checkbox.use.rounded.corners",
+        "checkbox.end.highlighting.at.text.end",
+        "checkbox.show.whitespaces",
+        "checkbox.show.leading.whitespaces",
+        "checkbox.show.inner.whitespaces",
+        "checkbox.show.trailing.whitespaces",
+        "checkbox.show.selection.whitespaces",
+        "settings.editor.animated.caret.snappy",
+        "settings.editor.animated.caret.gliding",
+        "line.numeration.type.absolute",
+        "line.numeration.type.relative",
+        "line.numeration.type.hybrid",
+    ];
+    let mut hits: Vec<SharedString> = KEYS.iter().map(|key| message(APPLICATION, key, cx)).collect();
+    for key in ["title.caret", "title.code.structure", "title.presentation"] {
+        hits.push(message(IDE, key, cx));
+    }
+    hits
 }

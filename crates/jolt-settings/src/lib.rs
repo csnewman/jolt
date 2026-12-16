@@ -7,6 +7,8 @@ mod dialog;
 mod form;
 mod pages;
 pub mod registry;
+mod search;
+mod spotlight;
 mod storage;
 mod text;
 mod theme_sync;

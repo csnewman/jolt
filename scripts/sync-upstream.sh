@@ -94,6 +94,8 @@ grep -v -e '^#' -e '^\s*$' "$root/crates/jolt-settings/bundles.txt" | while read
   path="$(grep -E "/messages/$bundle\.properties$" <<< "$all_files" | grep -v -E '/(test|testData)/' | head -1)"
   if [[ -n "$path" ]]; then copy "$path" "$settings_dst/$path"; else echo "warning: no bundle $bundle" >&2; fi
 done
+# The settings search's stop words (`SearchableOptionsRegistrarImpl.loadStopWords`).
+copy "platform/platform-resources-en/src/search/ignore.txt" "$settings_dst/platform/platform-resources-en/src/search/ignore.txt"
 
 # JetBrains Mono (SIL Open Font License 1.1), every weight, as the editor's font settings offer
 # them. OFL.txt and README.md next to the fonts are kept: OFL.txt comes from each font's own

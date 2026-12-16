@@ -708,6 +708,8 @@ pub fn vertical_pane(content: impl IntoElement, handle: &ScrollHandle, scrollbar
                 },
             )
             .absolute()
+            .top_0()
+            .left_0()
             .size_full(),
         )
         .child(overlay(scrollbar, Axis::Vertical, false))

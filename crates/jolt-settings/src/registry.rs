@@ -21,7 +21,7 @@ use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
 #[folder = "upstream/"]
-struct Upstream;
+pub(crate) struct Upstream;
 
 /// A group (`groupConfigurable`): its name and description come from `OptionsBundle`
 /// (`configurable.group.<id>.settings.display.name` and `.description`).

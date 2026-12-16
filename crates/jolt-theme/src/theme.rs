@@ -205,6 +205,11 @@ impl UiDefaults {
             .and_then(|(_, value)| value.as_color())
     }
 
+    /// `UIManager.getColor`: the color set for `key`, without the `*.suffix` rules.
+    pub fn exact_color(&self, key: &str) -> Option<Color> {
+        self.values.get(key).and_then(Value::as_color)
+    }
+
     /// `JBUI.getInt`: the value if it is an integer.
     pub fn int(&self, key: &str) -> Option<i32> {
         match self.values.get(key)? {

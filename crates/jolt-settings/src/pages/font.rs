@@ -116,6 +116,17 @@ fn sorted(mut features: Vec<String>) -> Vec<String> {
 const PREFERRED_MAIN_WEIGHT: i32 = 400;
 const PREFERRED_BOLD_WEIGHT_DIFF: i32 = 300;
 
+/// An element placed absolutely at `bounds`.
+fn placed(element: AnyElement, bounds: gpui::Bounds<f32>) -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(bounds.origin.x))
+        .top(px(bounds.origin.y))
+        .w(px(bounds.size.width))
+        .h(px(bounds.size.height))
+        .child(element)
+}
+
 /// A family's base subfamilies (`FontFamilyService.getSubFamilies`): the bundled family's
 /// weights, or else Regular and Bold, as for a runtime without the fonts' weights.
 fn subfamilies(family: &str) -> Vec<(&'static str, u16)> {
@@ -390,7 +401,7 @@ impl FontPage {
             .ok();
         });
         let rows = vec![
-            Row::labeled("Font:", vec![Cell::field(self.family.clone(), FAMILY_WIDTH)]),
+            Row::labeled("Font:", vec![Cell::field(self.family.clone(), FAMILY_WIDTH).searchable_items(self.families.clone())]),
             Row::labeled(
                 "Size:",
                 vec![
@@ -407,7 +418,7 @@ impl FontPage {
                 ],
             )
             .bottom_gap(SMALL_ROW_GAP),
-            Row::new(vec![Cell::checkbox(ligatures, checkbox_width).gap(SMALL_GAP), Cell::icon(context_help())])
+            Row::new(vec![Cell::checkbox(ligatures, checkbox_width).gap(SMALL_GAP).searchable(ligatures_label), Cell::icon(context_help())])
                 .bottom_gap(SMALL_ROW_GAP),
         ];
         layout(rows, None, window, cx)
@@ -447,16 +458,18 @@ impl FontPage {
         let fallback = message(APPLICATION, "secondary.font", cx);
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let weights: Vec<SharedString> = self.subfamilies.iter().map(|(name, _)| SharedString::from(*name)).collect();
         let label_column = [&main, &bold, &fallback]
             .iter()
             .map(|label| f32::from(jolt_ui::text_metrics::java_string_width(label, &font, theme.ui_font_size, window)))
             .fold(0., f32::max)
             + SMALL_GAP;
         let rows = vec![
-            Row::labeled(main, vec![Cell::combo(self.main_weight.clone(), TYPOGRAPHY_WIDTH)]),
-            Row::labeled(bold, vec![Cell::combo(self.bold_weight.clone(), TYPOGRAPHY_WIDTH)]).bottom_gap(SMALL_ROW_GAP),
+            Row::labeled(main, vec![Cell::combo(self.main_weight.clone(), TYPOGRAPHY_WIDTH).searchable_items(weights.clone())]),
+            Row::labeled(bold, vec![Cell::combo(self.bold_weight.clone(), TYPOGRAPHY_WIDTH).searchable_items(weights)])
+                .bottom_gap(SMALL_ROW_GAP),
             Row::comment_at(message(APPLICATION, "settings.editor.font.bold.weight.hint", cx), label_column),
-            Row::labeled(fallback, vec![Cell::field(self.fallback.clone(), TYPOGRAPHY_WIDTH)]),
+            Row::labeled(fallback, vec![Cell::field(self.fallback.clone(), TYPOGRAPHY_WIDTH).searchable_items(self.fallbacks.clone())]),
             Row::comment_at(message(APPLICATION, "label.fallback.fonts.list.description", cx), label_column),
         ];
         let (form, _, mut height) = layout(rows, None, window, cx);
@@ -482,7 +495,15 @@ impl FontPage {
                     })
                     .ok();
                 });
-                group = group.child(div().absolute().left(px(crate::form::INDENT - 4.)).top(px(y)).child(check));
+                let x = crate::form::INDENT - 4.;
+                let width = CheckBox::width(label, window, cx);
+                let bounds = gpui::Bounds::new(gpui::point(x, y), gpui::size(width, jolt_ui::checkbox::HEIGHT));
+                let (top, left, bottom, right) = jolt_ui::checkbox::INSETS;
+                let insets = crate::form::Padding { top, left, bottom, right };
+                if let Some((hole, area)) = crate::spotlight::hole(std::slice::from_ref(label), bounds, insets, cx) {
+                    group = group.child(placed(hole, area));
+                }
+                group = group.child(div().absolute().left(px(x)).top(px(y)).child(check));
                 y += 29.;
             }
             height = y - 2.;
@@ -512,6 +533,7 @@ impl Render for FontPage {
         let label_color = theme.color_or("Label.foreground", 0xD1D3D9);
         let ui_metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let title = message(APPLICATION, "settings.editor.font.typography.settings", cx);
+        let title_text = title.clone();
         let theme = cx.theme();
         let title_width = f32::from(jolt_ui::text_metrics::java_string_width(
             &title,
@@ -553,6 +575,13 @@ impl Render for FontPage {
                         cx.notify();
                     })),
             );
+        // The title's label (`CollapsibleTitledSeparatorImpl.createLabel`): the chevron and the
+        // text inside insets of (7, 3, 5, 6).
+        let title_bounds = gpui::Bounds::new(gpui::point(2., group_top), gpui::size(3. + 16. + 4. + title_width + 6., 29.));
+        let title_insets = crate::form::Padding { top: 7., left: 3., bottom: 5., right: 6. };
+        if let Some((hole, area)) = crate::spotlight::hole(std::slice::from_ref(&title_text), title_bounds, title_insets, cx) {
+            options_content = options_content.child(placed(hole, area));
+        }
         if let Some((group, height)) = typography {
             let top = group_top + 30.;
             options_content = options_content.child(div().absolute().left(px(5. + crate::form::INDENT)).top(px(top)).child(group));
@@ -661,4 +690,24 @@ impl FontPage {
                     .child(text_at("Enter any text to preview", 15., hint_metrics.string_y(HINT_HEIGHT as i32), hint_size, hint_color, cx)),
             )
     }
+}
+
+/// The texts the page shows, for the settings search (see `appearance::search_hits`); the font
+/// families are left out.
+pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
+    let mut hits: Vec<SharedString> =
+        ["Font:", "Size:", "Line height:", "Letter spacing:", "Enable ligatures"].map(SharedString::from).to_vec();
+    for key in [
+        "settings.editor.font.typography.settings",
+        "settings.editor.font.main.weight",
+        "settings.editor.font.bold.weight",
+        "secondary.font",
+        "settings.editor.font.character.variants",
+    ] {
+        hits.push(message(APPLICATION, key, cx));
+    }
+    let family = cx.theme().editor_font_family.clone();
+    hits.extend(subfamilies(&family).into_iter().map(|(name, _)| SharedString::from(name)));
+    hits.extend(features(&family, cx).into_iter().map(|(_, label)| label));
+    hits
 }

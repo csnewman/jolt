@@ -55,6 +55,9 @@ pub struct Cell {
     pub is_panel: bool,
     /// Placed at the top of its row (`align(TOP)`), not centered.
     pub align_top: bool,
+    /// The texts the settings search's spotlight looks for in it: a label's or a check box's
+    /// text, a button's, or a combo box's items.
+    pub search: Vec<SharedString>,
 }
 
 impl Cell {
@@ -70,12 +73,26 @@ impl Cell {
             is_toggle: false,
             is_panel: false,
             align_top: false,
+            search: Vec::new(),
         }
+    }
+
+    /// The text the spotlight looks for in the cell.
+    pub fn searchable(mut self, text: impl Into<SharedString>) -> Self {
+        self.search.push(text.into());
+        self
+    }
+
+    /// A combo box's items, which the spotlight looks for.
+    pub fn searchable_items(mut self, items: impl IntoIterator<Item = SharedString>) -> Self {
+        self.search.extend(items);
+        self
     }
 
     /// `JLabel` text, 17 pixels tall with its baseline at 13.
     pub fn label(text: impl Into<SharedString>, window: &Window, cx: &App) -> Self {
         let text = text.into();
+        let text_for_search = text.clone();
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let width = f32::from(java_string_width(&text, &font, theme.ui_font_size, window));
@@ -88,6 +105,7 @@ impl Cell {
             .child(jolt_ui::form::text_at(text, 0., metrics.ascent, theme.ui_font_size, color, cx));
         let mut cell = Self::new(element, width, metrics.height as f32, Padding::default(), Some(metrics.ascent));
         cell.is_label = true;
+        cell.search.push(text_for_search);
         cell
     }
 
@@ -247,6 +265,8 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
         .fold(0., f32::max);
 
     let mut placed: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
+    // The spotlight's holes around the options that answer the search, in order.
+    let mut holes: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
     let mut y = 0.;
     let mut width: f32 = 0.;
     let mut previous_bottom = 0.;
@@ -279,6 +299,10 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
             let label = Cell::label(title, window, cx);
             let line_x = indent + label.width + SMALL_GAP;
             let height = label.height + 2. * COMPONENT_GAP;
+            let bounds = gpui::Bounds::new(gpui::point(indent, y + COMPONENT_GAP), gpui::size(label.width, label.height));
+            if let Some((hole, area)) = crate::spotlight::hole(&label.search, bounds, Padding::default(), cx) {
+                holes.push((hole, area.origin.x, area.origin.y, area.size.width, area.size.height));
+            }
             placed.push((label.element, indent, y + COMPONENT_GAP, label.width, label.height));
             let line_width = fill.map_or(0., |fill| (fill - line_x).max(0.));
             let line = div().h(px(1.)).w(px(line_width)).bg(theme.color_or("Group.separatorColor", 0x33353B));
@@ -336,6 +360,10 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
             };
             // The panel ends at the cells' visual edges, without their focus room.
             width = width.max(cell_x + cell.width - cell.padding.right);
+            let bounds = gpui::Bounds::new(gpui::point(cell_x, cell_y), gpui::size(cell.width, cell.height));
+            if let Some((hole, area)) = crate::spotlight::hole(&cell.search, bounds, cell.padding, cx) {
+                holes.push((hole, area.origin.x, area.origin.y, area.size.width, area.size.height));
+            }
             placed.push((cell.element, cell_x, cell_y, cell.width, cell.height));
             // The label column: the first cell after a row's label starts at its end.
             x = if has_label && cell_index == 0 { row.indent as f32 * INDENT + label_column } else { x + visible_width + gap };
@@ -344,7 +372,7 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
     }
 
     let mut form = div().relative().w(px(width)).h(px(y));
-    for (element, x, y, w, h) in placed {
+    for (element, x, y, w, h) in placed.into_iter().chain(holes) {
         form = form.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).child(element));
     }
     (form.into_any_element(), fill.unwrap_or(width).max(width), y)

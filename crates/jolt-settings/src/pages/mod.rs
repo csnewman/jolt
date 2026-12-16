@@ -27,6 +27,25 @@ pub enum Margin {
     Dsl,
 }
 
+/// A page's texts for the settings search.
+type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
+
+/// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
+pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
+    let mut index = crate::search::SearchIndex::default();
+    let pages: [(&'static str, SearchHits); 3] = [
+        ("preferences.lookFeel", appearance::search_hits),
+        ("editor.preferences.appearance", editor_appearance::search_hits),
+        ("editor.preferences.fonts.default", font::search_hits),
+    ];
+    for (id, hits) in pages {
+        for hit in hits(cx) {
+            index.add(id, &hit);
+        }
+    }
+    index
+}
+
 impl Page {
     /// The page for a configurable id, if Jolt has ported it.
     pub fn create(id: &str, cx: &mut App) -> Option<Self> {

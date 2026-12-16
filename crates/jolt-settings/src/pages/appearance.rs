@@ -347,14 +347,14 @@ impl AppearancePage {
         let text = message(bundle, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
-        let check = CheckBox::new(id, text, value).on_toggle(move |checked, _, cx| {
+        let check = CheckBox::new(id, text.clone(), value).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(&mut page.options, checked);
                 cx.notify();
             })
             .ok();
         });
-        Cell::checkbox(check, width)
+        Cell::checkbox(check, width).searchable(text)
     }
 }
 
@@ -371,7 +371,7 @@ impl Render for AppearancePage {
         let syncing = self.sync;
         self.theme.update(cx, |combo, cx| combo.set_enabled(!syncing, cx));
         let page = cx.weak_entity();
-        let sync_check = CheckBox::new("sync", sync, self.sync).on_toggle(move |checked, _, cx| {
+        let sync_check = CheckBox::new("sync", sync.clone(), self.sync).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 page.sync = checked;
                 cx.notify();
@@ -381,8 +381,8 @@ impl Render for AppearancePage {
         let theme_row = Row::labeled(
             message(IDE, "combobox.look.and.feel", cx),
             vec![
-                Cell::combo(self.theme.clone(), theme_width),
-                Cell::checkbox(sync_check, sync_width).gap(SMALL_GAP),
+                Cell::combo(self.theme.clone(), theme_width).searchable_items(items(&self.theme, cx)),
+                Cell::checkbox(sync_check, sync_width).gap(SMALL_GAP).searchable(sync),
                 Cell::icon(jolt_ui::icon("expui/general/settings.svg")),
             ],
         );
@@ -408,7 +408,7 @@ impl Render for AppearancePage {
         let custom_text = message(IDE, "checkbox.override.default.laf.fonts", cx);
         let custom_width = CheckBox::width(&custom_text, window, cx);
         let page = cx.weak_entity();
-        let custom = CheckBox::new("custom-font", custom_text, self.custom_font).on_toggle(move |checked, _, cx| {
+        let custom = CheckBox::new("custom-font", custom_text.clone(), self.custom_font).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 page.custom_font = checked;
                 page.font_family.update(cx, |combo, cx| combo.set_enabled(checked, cx));
@@ -492,30 +492,83 @@ impl Render for AppearancePage {
             .top_gap(SMALL_ROW_GAP),
             Row::comment(message(IDE, "different.toolwindow.background.comment", cx), true).indent(1),
             Row::new(vec![
-                Cell::checkbox(custom, custom_width).gap(SMALL_GAP),
-                Cell::combo(self.font_family.clone(), 272.),
+                Cell::checkbox(custom, custom_width).gap(SMALL_GAP).searchable(custom_text),
+                Cell::combo(self.font_family.clone(), 272.).searchable_items(items(&self.font_family, cx)),
                 Cell::label(message(IDE, "label.font.size", cx), window, cx),
-                Cell::field(self.font_size.clone(), 92.),
+                Cell::field(self.font_size.clone(), 92.).searchable_items(items(&self.font_size, cx)),
             ])
             .top_gap(SMALL_ROW_GAP),
             Row::group(message(IDE, "group.ui.options", cx)),
             columns.next().expect("UI options"),
-            Row::new(vec![Cell::field(Button::new("background-image", background), background_width)]).indent(1),
+            Row::new(vec![
+                Cell::field(Button::new("background-image", background.clone()), background_width).searchable(background),
+            ])
+            .indent(1),
             Row::group("Tree Views"),
             columns.next().expect("tree views"),
             Row::group(message(IDE, "group.window.options", cx)),
             columns.next().expect("tool windows"),
             Row::group(message(IDE, "group.presentation.mode", cx)),
-            Row::labeled(message(IDE, "presentation.mode.ide.scale", cx), vec![Cell::combo(self.zoom.clone(), zoom_width)]).indent(1),
+            Row::labeled(message(IDE, "presentation.mode.ide.scale", cx), vec![Cell::combo(self.zoom.clone(), zoom_width).searchable_items(items(&self.zoom, cx))]).indent(1),
             Row::group(message(IDE, "group.antialiasing.mode", cx)),
             Row::labeled(message(IDE, "label.text.antialiasing.scope.ide", cx), vec![
-                Cell::combo(self.antialiasing_ide.clone(), aa_width).gap(COLUMNS_GAP),
+                Cell::combo(self.antialiasing_ide.clone(), aa_width).gap(COLUMNS_GAP).searchable_items(items(&self.antialiasing_ide, cx)),
                 Cell::label(message(IDE, "label.text.antialiasing.scope.editor", cx), window, cx),
-                Cell::combo(self.antialiasing_editor.clone(), aa_width),
+                Cell::combo(self.antialiasing_editor.clone(), aa_width).searchable_items(items(&self.antialiasing_editor, cx)),
             ])
             .indent(1),
         ];
         let (form, width, height) = layout(rows, Some(fill), window, cx);
         div().w(px(width)).h(px(height)).child(form)
     }
+}
+
+/// A combo box's items, for the spotlight.
+pub(crate) fn items(combo: &Entity<ComboBox>, cx: &App) -> Vec<SharedString> {
+    combo.read(cx).items().to_vec()
+}
+
+/// The texts the page shows, for the settings search (`SearchUtil.collectSearchItemsForComponent`
+/// takes labels, check boxes, buttons, titled separators and combo box items; comments are not
+/// among them).
+pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
+    const KEYS: &[&str] = &[
+        "combobox.look.and.feel",
+        "preferred.theme.autodetect.selector",
+        "combobox.editor.color.scheme",
+        "checkbox.different.toolwindow.background",
+        "checkbox.override.default.laf.fonts",
+        "label.font.size",
+        "group.ui.options",
+        "checkbox.compact.mode",
+        "checkbox.full.paths.in.window.header",
+        "checkbox.use.solution.colors.in.main.toolbar",
+        "checkbox.keep.popups.for.toggles",
+        "background.image.button",
+        "checkbox.show.tree.indent.guides",
+        "checkbox.compact.tree.indents",
+        "group.window.options",
+        "checkbox.show.tool.window.bars",
+        "checkbox.show.tool.window.names",
+        "checkbox.left.toolwindow.layout",
+        "checkbox.right.toolwindow.layout",
+        "checkbox.widescreen.tool.window.layout",
+        "checkbox.remember.size.for.each.tool.window",
+        "dnd.with.alt.pressed.only",
+        "checkbox.smooth.scrolling",
+        "checkbox.show.icons.in.menu.items",
+        "group.presentation.mode",
+        "presentation.mode.ide.scale",
+        "group.antialiasing.mode",
+        "label.text.antialiasing.scope.ide",
+        "label.text.antialiasing.scope.editor",
+    ];
+    let mut hits: Vec<SharedString> = KEYS.iter().map(|key| message(IDE, key, cx)).collect();
+    for key in ["enable.mnemonic.in.controls.check.box", "enable.mnemonic.in.menu.check.box"] {
+        hits.push(message("messages.KeyMapBundle", key, cx));
+    }
+    hits.push("Tree Views".into());
+    hits.extend(THEMES.iter().map(|theme| SharedString::from(*theme)));
+    hits.extend(["Subpixel", "Greyscale", "No antialiasing"].map(SharedString::from));
+    hits
 }

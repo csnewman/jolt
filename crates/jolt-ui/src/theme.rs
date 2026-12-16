@@ -173,6 +173,12 @@ impl Theme {
         self.defaults.color(key).map(hsla)
     }
 
+    /// `UIManager.getColor`: the color set for `key`, without the theme's `*.suffix` rules that
+    /// `JBColor.namedColor` falls back to.
+    pub fn exact_color(&self, key: &str) -> Option<Hsla> {
+        self.defaults.exact_color(key).map(hsla)
+    }
+
     /// The color for `key`, or `fallback` (`0xRRGGBB`) when the theme has none, like
     /// `JBColor.namedColor(key, fallback)`.
     pub fn color_or(&self, key: &str, fallback: u32) -> Hsla {

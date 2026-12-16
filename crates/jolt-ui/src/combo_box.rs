@@ -101,6 +101,11 @@ impl ComboBox {
         cx.notify();
     }
 
+    /// The items.
+    pub fn items(&self) -> &[SharedString] {
+        &self.items
+    }
+
     /// Grey text to show after the items, by index.
     pub fn set_secondary(&mut self, secondary: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
         self.secondary = secondary;

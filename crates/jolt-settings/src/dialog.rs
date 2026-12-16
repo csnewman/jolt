@@ -8,21 +8,24 @@
 //! The Settings dialog: the page tree with its search field at the left, the selected page with
 //! its breadcrumb banner at the right, and the dialog buttons below.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled,
     ScrollHandle, Subscription, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
-use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::button::{Button, HelpButton};
+use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, icon};
 
 use crate::pages::Page;
 use crate::registry::{self, SettingsNode};
+use crate::spotlight::Spotlight;
 
 pub const TITLE: &str = "Settings";
 /// `SettingsNonModalDialog`'s initial size: the whole window, the title bar included.
@@ -108,6 +111,17 @@ pub struct SettingsDialog {
     tree_min_width: f32,
     /// The pages shown so far (`ConfigurableEditor` builds them lazily and keeps them).
     pages: HashMap<&'static str, Page>,
+    /// The settings search's index, and the pages the filter finds by their options
+    /// (`ConfigurableHit.contentHits`), with the filter they are for.
+    search_index: crate::search::SearchIndex,
+    /// Whether the spotlight may still scroll the page to its first option, until it has once
+    /// (`SpotlightPainter.DO_NOT_SCROLL`, cleared when another page shows).
+    spotlight_scrolls: Rc<std::cell::Cell<bool>>,
+    /// The filter the spotlight follows: the search's, 200 milliseconds after it last changed
+    /// (`SpotlightPainter.updateLater`), with a count of the changes to tell the last one.
+    spotlight_filter: String,
+    filter_changes: usize,
+    content_hits: (String, HashSet<&'static str>),
     /// The tree's and the page's scroll panes and their bars.
     tree_scroll: ScrollHandle,
     tree_scrollbar: Entity<Scrollbar>,
@@ -135,7 +149,13 @@ impl SettingsDialog {
         let (tree_scroll, page_scroll) = (ScrollHandle::new(), ScrollHandle::new());
         let tree_scrollbar = scrollbar::for_handle(&tree_scroll, cx);
         let page_scrollbar = scrollbar::for_handle(&page_scroll, cx);
+        let search_index = crate::pages::search_index(cx);
         let mut dialog = Self {
+            search_index,
+            spotlight_scrolls: Rc::new(std::cell::Cell::new(true)),
+            spotlight_filter: String::new(),
+            filter_changes: 0,
+            content_hits: (String::new(), HashSet::new()),
             tree_scroll,
             tree_scrollbar,
             page_scroll,
@@ -165,19 +185,22 @@ impl SettingsDialog {
 
     pub(crate) fn rows(&self, cx: &App) -> Vec<Row> {
         let filter = self.filter(cx);
+        let path = find_by_path(&self.tree, &filter);
+        let hits = Hits { filter: &filter, content: &self.content_hits.1, path };
         let mut rows = Vec::new();
         for node in &self.tree {
-            self.push_rows(node, 1, &filter, false, false, &mut rows);
+            self.push_rows(node, 1, &hits, false, false, &mut rows);
         }
         rows
     }
 
-    /// `SettingsFilter`: with a filter, the nodes whose names contain it, everything under such
-    /// a node, and their ancestors, all expanded; otherwise the expanded nodes' children.
-    fn push_rows(&self, node: &SettingsNode, depth: usize, filter: &str, under_hit: bool, project: bool, rows: &mut Vec<Row>) {
-        let filtering = !filter.is_empty();
-        let hit = under_hit || node.name.to_lowercase().contains(filter);
-        if filtering && !hit && !has_hit(node, filter) {
+    /// `SettingsFilter`: with a filter, the nodes whose names contain it (`nameHits`) and
+    /// everything under them, the nodes whose options match it (`contentHits`), and their
+    /// ancestors, all expanded; otherwise the expanded nodes' children.
+    fn push_rows(&self, node: &SettingsNode, depth: usize, hits: &Hits, under_hit: bool, project: bool, rows: &mut Vec<Row>) {
+        let filtering = !hits.filter.is_empty();
+        let name_hit = under_hit || hits.name_hit(node);
+        if filtering && !name_hit && !hits.content.contains(node.id) && !hits.below(node) {
             return;
         }
         let project_level = project || node.project_level;
@@ -192,19 +215,50 @@ impl SettingsDialog {
         });
         if expanded {
             for child in &node.children {
-                self.push_rows(child, depth + 1, filter, filtering && hit, project_level, rows);
+                self.push_rows(child, depth + 1, hits, filtering && name_hit, project_level, rows);
             }
         }
     }
 
     fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        let filter = self.filter(cx);
+        self.filter_changes += 1;
+        let change = self.filter_changes;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            this.update(cx, |this, cx| {
+                if this.filter_changes == change {
+                    this.spotlight_filter = this.filter(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        let inserted = filter.len() > self.content_hits.0.len();
+        let path = find_by_path(&self.tree, &filter);
+        let content = match path {
+            Some(id) => HashSet::from([id]),
+            None if filter.is_empty() => HashSet::new(),
+            None => self.search_index.pages(&filter).unwrap_or_default(),
+        };
+        self.content_hits = (filter.clone(), content);
         let rows = self.rows(cx);
-        // The selection moves to the first hit when the page it was on is filtered out.
-        if !rows.iter().any(|row| row.id == self.selected)
-            && let Some(row) = rows.iter().find(|row| row.name.to_lowercase().contains(&self.filter(cx)))
-        {
-            let id = row.id;
-            self.select(id, cx);
+        let hits = Hits { filter: &filter, content: &self.content_hits.1, path };
+        // `SettingsFilter.update`: the selection moves when its page is no hit, as text is typed
+        // or when the page is filtered out: to the first page found by name, else by its options.
+        let selected = self.node(self.selected);
+        let is_hit = selected.is_some_and(|node| hits.name_hit(node) || hits.content.contains(node.id));
+        let shown = rows.iter().any(|row| row.id == self.selected);
+        if !filter.is_empty() && !is_hit && (inserted || !shown) {
+            let by_name = rows.iter().find(|row| self.node(row.id).is_some_and(|node| hits.name_hit(node)));
+            let by_content = || {
+                rows.iter().find(|row| hits.content.contains(row.id) && self.node(row.id).is_some_and(|node| !node.is_group))
+            };
+            if let Some(row) = by_name.or_else(by_content) {
+                let id = row.id;
+                self.select(id, cx);
+            }
         }
         cx.notify();
     }
@@ -238,6 +292,7 @@ impl SettingsDialog {
         }
         // Each page has its own scroll pane, which starts at the top.
         self.page_scroll.set_offset(point(px(0.), px(0.)));
+        self.spotlight_scrolls.set(true);
         // The ancestors open so the selected row shows.
         let ancestors: Vec<&'static str> = self.path(id).iter().map(|node| node.id).collect();
         for ancestor in &ancestors[..ancestors.len().saturating_sub(1)] {
@@ -341,8 +396,63 @@ impl SettingsDialog {
     }
 }
 
-fn has_hit(node: &SettingsNode, filter: &str) -> bool {
-    node.children.iter().any(|child| child.name.to_lowercase().contains(filter) || has_hit(child, filter))
+/// The page a settings path names (`findGroupsByPath`): its parts, split at " | " and without a
+/// leading "Jolt", "Settings", "Preferences" or "File | Settings", name nodes from the top level
+/// down, ignoring case; the last node matched is the hit.
+fn find_by_path(tree: &[SettingsNode], filter: &str) -> Option<&'static str> {
+    path_hit(tree, filter).map(|(id, _)| id)
+}
+
+/// The page a settings path names, and the rest of the path after it, which the spotlight looks
+/// for (`ConfigurableHit.spotlightFilter`).
+fn path_hit(tree: &[SettingsNode], filter: &str) -> Option<(&'static str, String)> {
+    const SEPARATOR: &str = " | ";
+    if !filter.contains(SEPARATOR) {
+        return None;
+    }
+    let mut parts: Vec<&str> = filter.split(SEPARATOR).map(str::trim).collect();
+    for prefix in ["Jolt", "File | Settings", "Preferences", "Settings"] {
+        let prefix: Vec<&str> = prefix.split(SEPARATOR).map(str::trim).collect();
+        if parts.len() >= prefix.len() && parts.iter().zip(&prefix).all(|(part, word)| part.eq_ignore_ascii_case(word)) {
+            parts.drain(..prefix.len());
+        }
+    }
+    let mut current = tree;
+    let mut matched = None;
+    let mut used = 0;
+    for part in &parts {
+        let Some(node) = current.iter().find(|node| node.name.eq_ignore_ascii_case(part)) else { break };
+        matched = Some(node.id);
+        used += 1;
+        if node.children.is_empty() {
+            break;
+        }
+        current = &node.children;
+    }
+    matched.map(|id| (id, parts[used..].join(" ")))
+}
+
+/// What a filter finds: the pages whose names contain it, and the pages its words find in their
+/// options.
+struct Hits<'a> {
+    filter: &'a str,
+    content: &'a HashSet<&'static str>,
+    /// The page a settings path such as "Editor | Font" names, which is then the only hit.
+    path: Option<&'static str>,
+}
+
+impl Hits<'_> {
+    fn name_hit(&self, node: &SettingsNode) -> bool {
+        match self.path {
+            Some(id) => node.id == id,
+            None => node.name.to_lowercase().contains(self.filter),
+        }
+    }
+
+    /// Whether a node below this one is a hit, so this one shows as its ancestor.
+    fn below(&self, node: &SettingsNode) -> bool {
+        node.children.iter().any(|child| self.name_hit(child) || self.content.contains(child.id) || self.below(child))
+    }
 }
 
 /// Text placed by its baseline, in the UI font.
@@ -371,6 +481,18 @@ impl Render for SettingsDialog {
         let font = jolt_ui::fonts::ui_font(&family);
         let ui_size = theme.ui_font_size;
         let width = f32::from(window.viewport_size().width);
+
+        // The spotlight lights the page's options that answer the filter while the tree or the
+        // search field has the focus (`SettingsEditor.installSpotlightRemover`).
+        let filter = &self.spotlight_filter;
+        let searching = self.tree_focus.is_focused(window) || self.search.read(cx).is_focused(window);
+        let spotlight_filter = if searching && !filter.is_empty() {
+            path_hit(&self.tree, filter).map_or(filter.clone(), |(_, rest)| rest)
+        } else {
+            String::new()
+        };
+        let spotlight = Spotlight { filter: spotlight_filter, holes: Default::default() };
+        cx.set_global(spotlight.clone());
 
         // The left panel: the splitter's proportion, or the tree's minimum when that is wider
         // (`HONOR_THE_FIRST_MIN_SIZE`).
@@ -430,7 +552,10 @@ impl Render for SettingsDialog {
                                     .overflow_y_scroll()
                                     .track_scroll(&self.page_scroll)
                                     .child(self.render_page(width - left_width - 1. - f32::from(bar_room), cx));
-                                scrollbar::vertical_pane(page, &self.page_scroll, &self.page_scrollbar, cx).flex_1().min_h_0()
+                                scrollbar::vertical_pane(page, &self.page_scroll, &self.page_scrollbar, cx)
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
                             }),
                     ),
             )
@@ -472,6 +597,7 @@ impl SettingsDialog {
         let metrics = FontMetrics::new(&family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let bold_metrics = FontMetrics::new(&family, theme.ui_font_size, FontWeight::SEMIBOLD, cx);
         let no_hits = rows.is_empty();
+        let has_filter = !self.search.read(cx).text().is_empty();
         let field_background = if no_hits {
             theme.color_or("SearchField.errorBackground", 0x56272B)
         } else {
@@ -593,7 +719,35 @@ impl SettingsDialog {
                         .h(px(34.))
                         .child(div().absolute().inset(px(3.)).rounded(px(4.)).border_1().border_color(ring).bg(field_background))
                         .child(div().absolute().left(px(9.)).top(px(9.)).child(icon("expui/inline/searchHistory.svg")))
-                        .child(div().absolute().left(px(33.)).right(px(9.)).top(px(3.)).bottom(px(3.)).child(self.search.clone())),
+                        // With text, the clear icon at the right (`TextFieldWithPopupHandlerUI`), 2
+                        // pixels after the text, a pixel further out than the search icon is at
+                        // the left (measured against the reference build).
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(33.))
+                                .right(px(if has_filter { 8. + 16. + 2. } else { 9. }))
+                                .top(px(3.))
+                                .bottom(px(3.))
+                                .child(self.search.clone()),
+                        )
+                        .when(has_filter, |field| {
+                            field.child(
+                                div()
+                                    .id("clear-filter")
+                                    .group("clear-filter")
+                                    .absolute()
+                                    .right(px(8.))
+                                    .top(px(9.))
+                                    .size(px(16.))
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.search.update(cx, |field, cx| field.set_text("", cx));
+                                    }))
+                                    .child(div().absolute().group_hover("clear-filter", |icon| icon.invisible()).child(icon("expui/general/closeSmall.svg")))
+                                    .child(div().absolute().invisible().group_hover("clear-filter", |icon| icon.visible()).child(icon("expui/general/closeSmallHovered.svg"))),
+                            )
+                        }),
                 ),
             )
             .child(
@@ -622,6 +776,38 @@ impl SettingsDialog {
                         .size_full()
                     }),
             )
+    }
+
+    /// The spotlight's overlay over the page (`GlassPanel.paintSpotlight`). The first time it
+    /// lights an option on a page, the page scrolls to center it (`SpotlightPainter.center`).
+    fn render_spotlight(&self, holes: Rc<RefCell<Vec<Bounds<Pixels>>>>, background: gpui::Hsla, cx: &App) -> impl IntoElement {
+        let (overlay, border) = crate::spotlight::colors(background, cx);
+        let scroll = self.page_scroll.clone();
+        let allow_scroll = self.spotlight_scrolls.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let holes = holes.borrow();
+                if let Some(first) = holes.first()
+                    && allow_scroll.get()
+                {
+                    allow_scroll.set(false);
+                    let offset = scroll.offset();
+                    let center = first.center().y - bounds.top() - offset.y;
+                    let target = (center - bounds.size.height / 2.).clamp(px(0.), scroll.max_offset().y.max(px(0.)));
+                    if target != -offset.y {
+                        scroll.set_offset(point(offset.x, -target));
+                        window.refresh();
+                        return;
+                    }
+                }
+                crate::spotlight::paint(bounds, &holes, overlay, border, window);
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     /// `ConfigurableEditorBanner`: bold breadcrumbs of the selected page, and the history and pin
