@@ -112,6 +112,33 @@ impl EditorArea {
         }
     }
 
+    /// `AnnotateToggleAction`: annotates the open file with its Git blame, off the main thread,
+    /// or closes the annotation it shows.
+    fn toggle_annotation(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) else { return };
+        let TabContent::Editor(editor) = &tab.content else { return };
+        let editor = editor.clone();
+        if editor.read(cx).has_annotation() {
+            editor.update(cx, |editor, cx| editor.set_annotation(None, cx));
+            return;
+        }
+        let path = tab.path.clone();
+        let Some(repository) = jolt_git::Repository::discover(&path) else { return };
+        let task = cx.background_spawn(async move { repository.blame(&path).map(|lines| (lines, repository.last_revision(&path))) });
+        cx.spawn(async move |_, cx| {
+            match task.await {
+                Ok((lines, last_revision)) => {
+                    editor.update(cx, |editor, cx| {
+                        let annotation = crate::annotate::annotation(&lines, last_revision.as_deref(), cx.theme(), &chrono::Local::now());
+                        editor.set_annotation(Some(annotation), cx);
+                    });
+                }
+                Err(error) => log::error!("cannot annotate: {error}"),
+            }
+        })
+        .detach();
+    }
+
     /// The open file's path relative to the project root, for the status bar breadcrumbs.
     pub fn active_path(&self) -> Option<&Path> {
         let tab = self.tabs.get(self.active?)?;
@@ -301,6 +328,11 @@ impl Render for EditorArea {
         div()
             .id("editor-area")
             .track_focus(&self.focus_handle)
+            // Editor actions the editor leaves to the IDE: "Annotate with Git Blame".
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| match action.id.as_ref() {
+                "Annotate" => this.toggle_annotation(cx),
+                _ => cx.propagate(),
+            }))
             .size_full()
             .flex()
             .flex_col()

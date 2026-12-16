@@ -1,6 +1,7 @@
 //! The text editor, ported from IntelliJ's editor: documents, line metrics, the gutter and the
 //! painting of text, line numbers and caret. Language features come from language servers.
 
+pub mod annotation;
 pub mod document;
 mod editor;
 mod error_stripe;
@@ -11,6 +12,7 @@ mod search_bar;
 mod selection_outline;
 pub mod settings;
 
+pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
 pub use editor::{ACTIONS, Editor, Position};
 pub use search::SearchOptions;

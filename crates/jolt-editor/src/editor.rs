@@ -22,6 +22,9 @@ use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection, prelude::FluentBuilder as _};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
+use crate::annotation::GutterAnnotation;
+use crate::gutter::Annotations;
+
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
@@ -134,6 +137,8 @@ pub struct Editor {
     /// Embedded in a component (`EditorTextField`), with this placeholder while empty: no
     /// gutter, caret row, right margin, error stripe or inspection widget.
     embedded: Option<SharedString>,
+    /// Text annotations in the gutter, with their columns' widths.
+    annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
 }
 
 /// A search over the editor (`SearchResults`): its matches as character ranges and the current
@@ -261,6 +266,7 @@ struct Frame {
     current_match: Option<(Position, Position)>,
     /// Rounded selection and highlighting (`EditorSettings.rounded_highlighting`).
     rounded: bool,
+    annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
 }
 
 impl Editor {
@@ -269,6 +275,28 @@ impl Editor {
     pub fn set_embedded(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.embedded = Some(placeholder.into());
         cx.notify();
+    }
+
+    /// Shows text annotations in the gutter (`EditorGutter.registerTextAnnotation`), or closes
+    /// them (`closeAllAnnotations`).
+    pub fn set_annotation(&mut self, annotation: Option<GutterAnnotation>, cx: &mut Context<Self>) {
+        self.annotation = annotation.map(|annotation| {
+            let widths = annotation.widths(cx);
+            (Rc::new(annotation), widths)
+        });
+        self.clamp_scroll(cx);
+        cx.notify();
+    }
+
+    /// Whether the gutter shows text annotations (`isAnnotationsShown`).
+    pub fn has_annotation(&self) -> bool {
+        self.annotation.is_some()
+    }
+
+    /// The gutter's layout with the editor's annotations.
+    fn gutter(&self, cx: &App) -> GutterLayout {
+        let annotations = self.annotation.as_ref().map(|(annotation, widths)| annotation.area(widths)).unwrap_or_default();
+        gutter_layout(&self.document, self.embedded.is_some(), annotations, cx)
     }
 
     /// The document's whole text.
@@ -335,6 +363,7 @@ impl Editor {
             search_bar: None,
             _search_bar_events: None,
             embedded: None,
+            annotation: None,
         }
     }
 
@@ -410,7 +439,7 @@ impl Editor {
     fn clamp_scroll(&mut self, cx: &App) {
         let metrics = Self::metrics(cx);
         let (bounds, widest) = self.painted.get();
-        let gutter = gutter_layout(&self.document, self.embedded.is_some(), cx);
+        let gutter = self.gutter(cx);
         let range = scroll_ranges(&self.document, &metrics, bounds, widest, px(gutter.width), self.scroll);
         self.scroll.y = self.scroll.y.clamp(px(0.), range.0.max_offset());
         self.scroll.x = self.scroll.x.clamp(px(0.), range.1.max_offset());
@@ -702,7 +731,7 @@ impl Editor {
     fn position_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Position {
         let metrics = Self::metrics(cx);
         let (bounds, _) = self.painted.get();
-        let gutter = gutter_layout(&self.document, self.embedded.is_some(), cx);
+        let gutter = self.gutter(cx);
         let y = point.y - bounds.origin.y + self.scroll.y;
         let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(self.document.line_count() - 1);
         let x = point.x - bounds.origin.x - px(gutter.width) + self.scroll.x;
@@ -904,7 +933,11 @@ impl Editor {
     }
 
     fn apply(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
+        let (first_line, last_line) = (self.position_of(start).line, self.position_of(end).line);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
+        if let Some((annotation, _)) = self.annotation.as_mut() {
+            Rc::make_mut(annotation).edit(first_line, last_line, text.matches('\n').count());
+        }
         self.anchor = None;
         self.preferred_column = None;
         let caret = self.position_of(start + text.chars().count());
@@ -1133,6 +1166,7 @@ impl Editor {
             match_fills,
             current_match,
             rounded: EditorSettings::get(cx).rounded_highlighting,
+            annotation: self.annotation.clone(),
         }
     }
 
@@ -1182,7 +1216,7 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.frame(window, cx);
-        let gutter = gutter_layout(&self.document, self.embedded.is_some(), cx);
+        let gutter = self.gutter(cx);
         let (stripe, horizontal) = (self.stripe.clone(), self.horizontal.clone());
         let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
@@ -1284,12 +1318,13 @@ impl Frame {
         let line_count = self.document.line_count();
         let embedded = self.embedded.is_some();
         let line_numbers = EditorSettings::get(cx).line_numbers && !embedded;
+        let annotations = self.annotation.as_ref().map(|(annotation, widths)| annotation.area(widths)).unwrap_or_default();
         let gutter = if embedded {
             GutterLayout::none()
         } else if line_numbers {
-            GutterLayout::new(string_width(self.number_advance(&line_count.to_string(), window)))
+            GutterLayout::new(string_width(self.number_advance(&line_count.to_string(), window)), annotations)
         } else {
-            GutterLayout::without_line_numbers()
+            GutterLayout::without_line_numbers(annotations)
         };
         let first = (self.scroll.y / line_height).floor().max(0.) as usize;
         let last = (((self.scroll.y + bounds.size.height) / line_height).ceil() as usize).min(line_count);
@@ -1336,6 +1371,42 @@ impl Frame {
             if x >= text_area.origin.x {
                 window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)), color));
             }
+        }
+
+        // Text annotations (`paintAnnotations`): column after column from the gutter's left edge,
+        // each line's background across the column and its text at the column's start, in the UI
+        // font on the text baseline, clipped to their area.
+        if let Some((annotation, widths)) = self.annotation.as_ref().filter(|_| !embedded) {
+            let theme = cx.theme();
+            let ui_font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+            let ui_size = theme.ui_font_size;
+            let ui_metrics = FontMetrics::new(&theme.ui_font_family, ui_size, gpui::FontWeight::NORMAL, cx);
+            let area = Bounds::new(bounds.origin, size(px(gutter.annotations_width), bounds.size.height));
+            window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                let mut x = bounds.origin.x;
+                for (column, width) in annotation.columns.iter().zip(widths) {
+                    for line in first..last.min(annotation.foreground.len()) {
+                        let top = line_top(line);
+                        if let Some(background) = annotation.background.get(line).copied().flatten() {
+                            window.paint_quad(fill(Bounds::new(point(x, top), size(px(*width), line_height)), background));
+                        }
+                        let Some(text) = column.lines.get(line).filter(|text| !text.is_empty()) else { continue };
+                        let run = TextRun {
+                            len: text.len(),
+                            font: ui_font.clone(),
+                            color: annotation.foreground[line],
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(text.clone(), ui_size, &[run], None);
+                        let baseline = f32::from(top) as i32 + self.metrics.ascent;
+                        let origin = point(x, ui_metrics.top_for_baseline(baseline));
+                        shaped.paint(origin, ui_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                    }
+                    x += px(*width);
+                }
+            });
         }
 
         // Line numbers, right-aligned in their area, on the text baseline (`doPaintLineNumbers`).
@@ -1593,7 +1664,7 @@ fn char_byte(text: &str, char_index: usize) -> usize {
 }
 
 /// The gutter layout for a document, outside a paint.
-fn gutter_layout(document: &Document, embedded: bool, cx: &App) -> GutterLayout {
+fn gutter_layout(document: &Document, embedded: bool, annotations: Annotations, cx: &App) -> GutterLayout {
     if embedded {
         return GutterLayout::none();
     }
@@ -1607,7 +1678,11 @@ fn gutter_layout(document: &Document, embedded: bool, cx: &App) -> GutterLayout 
         .chars()
         .map(|ch| text_system.advance(id, size, ch).map(|a| f32::from(a.width)).unwrap_or(0.))
         .sum();
-    if EditorSettings::get(cx).line_numbers { GutterLayout::new(string_width(advance)) } else { GutterLayout::without_line_numbers() }
+    if EditorSettings::get(cx).line_numbers {
+        GutterLayout::new(string_width(advance), annotations)
+    } else {
+        GutterLayout::without_line_numbers(annotations)
+    }
 }
 
 /// A line as displayed: tabs expanded to the next tab stop. Long lines keep only the visible
@@ -1781,7 +1856,7 @@ impl EntityInputHandler for Editor {
         // Where an input method puts its candidate window: the start of the range, by columns.
         let position = self.position_of(self.document.utf16_to_char(range_utf16.start));
         let metrics = Self::metrics(cx);
-        let gutter = gutter_layout(&self.document, self.embedded.is_some(), cx);
+        let gutter = self.gutter(cx);
         let x = element_bounds.origin.x + px(gutter.width) + px(position.column as f32 * metrics.space_width) - self.scroll.x;
         let y = element_bounds.origin.y + metrics.line_height_px() * position.line as f32 - self.scroll.y;
         Some(Bounds::new(point(x, y), size(px(metrics.space_width), metrics.line_height_px())))

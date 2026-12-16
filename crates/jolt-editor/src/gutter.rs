@@ -4,8 +4,8 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (area widths, separator)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Editor.Gutter)
 
-//! The New UI gutter of a text editor: which areas it has, how wide each is, and where the line
-//! numbers and the separator line go.
+//! The New UI gutter of a text editor: which areas it has, how wide each is, and where the
+//! annotations, the line numbers and the separator line go.
 
 /// `JBUI.CurrentTheme.Editor.Gutter.emptyAnnotationAreaWidth`.
 const EMPTY_ANNOTATION_AREA_WIDTH: f32 = 4.;
@@ -23,14 +23,37 @@ const FOLDING_AREA_WIDTH: f32 = 9. + 2.;
 /// `FREE_PAINTERS_EXTRA_RIGHT_AREA_WIDTH`, then a 1px gap.
 const EXTRA_RIGHT_FREE_PAINTERS: f32 = 8.;
 const LAST_GAP: f32 = 1.;
-/// The width of `AllIcons.Debugger.Db_set_breakpoint`, the least line number area width
-/// (`getInitialLineNumberWidth`, a placeholder for breakpoints).
-const BREAKPOINT_ICON_WIDTH: f32 = 12.;
+/// The width of `AllIcons.Debugger.Db_set_breakpoint` (the New UI's `expui/breakpoints/
+/// breakpoint.svg`, 14 pixels; unscaled while the editor's scale is within 10% of 1), the least
+/// line number area width (`getInitialLineNumberWidth`, a placeholder for breakpoints).
+const BREAKPOINT_ICON_WIDTH: f32 = 14.;
 /// The separator is drawn this far inside the gutter's right edge (`getWhitespaceSeparatorOffset`).
 const SEPARATOR_INSET: f32 = 3.;
+/// `GAP_BETWEEN_AREAS`: the gap the layout keeps with text annotations that use a margin.
+const GAP_BETWEEN_AREAS: f32 = 5.;
+
+/// The text annotations' area (`ANNOTATIONS_AREA`): the columns' total width, and whether the
+/// gap after them shows (`isShowGapAfterAnnotations`: the last column with text uses a margin).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Annotations {
+    pub width: f32,
+    pub gap: bool,
+}
+
+impl Annotations {
+    /// The area's width in the layout (`createNewUILayout`): the empty area's 4 pixels without
+    /// annotations, else the gap and the columns. The gap is listed before the columns, though
+    /// the columns paint from the gutter's left edge (`getAnnotationsAreaOffset` finds the empty
+    /// area's place), so it shows after them.
+    fn area_width(self) -> f32 {
+        if self.width > 0. { (if self.gap { GAP_BETWEEN_AREAS } else { 0. }) + self.width } else { EMPTY_ANNOTATION_AREA_WIDTH }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GutterLayout {
+    /// The text annotations' width, painted from the gutter's left edge.
+    pub annotations_width: f32,
     /// Where the line number area starts.
     pub line_numbers_x: f32,
     pub line_numbers_width: f32,
@@ -43,8 +66,8 @@ impl GutterLayout {
     /// shown (the defaults), no annotations, and the free painter areas hidden until something
     /// paints there. `max_line_number_width` is the width of the largest line number in the line
     /// number font (`calcLineNumbersAreaWidth`).
-    pub fn new(max_line_number_width: f32) -> Self {
-        let line_numbers_x = EMPTY_ANNOTATION_AREA_WIDTH + GAP_BEFORE_LINE_NUMBERS;
+    pub fn new(max_line_number_width: f32, annotations: Annotations) -> Self {
+        let line_numbers_x = annotations.area_width() + GAP_BEFORE_LINE_NUMBERS;
         let line_numbers_width = BREAKPOINT_ICON_WIDTH.max(max_line_number_width);
         let width = line_numbers_x
             + line_numbers_width
@@ -54,7 +77,7 @@ impl GutterLayout {
             + FOLDING_AREA_WIDTH
             + EXTRA_RIGHT_FREE_PAINTERS
             + LAST_GAP;
-        Self { line_numbers_x, line_numbers_width, width, separator_x: width - SEPARATOR_INSET }
+        Self { annotations_width: annotations.width, line_numbers_x, line_numbers_width, width, separator_x: width - SEPARATOR_INSET }
     }
 }
 
@@ -63,17 +86,18 @@ impl GutterLayout {
     /// area and the gap after them are left out.
     /// No gutter, as an editor embedded in a component has (`EditorTextField`).
     pub fn none() -> Self {
-        Self { line_numbers_x: 0., line_numbers_width: 0., width: 0., separator_x: 0. }
+        Self { annotations_width: 0., line_numbers_x: 0., line_numbers_width: 0., width: 0., separator_x: 0. }
     }
 
-    pub fn without_line_numbers() -> Self {
-        let width = EMPTY_ANNOTATION_AREA_WIDTH
+    pub fn without_line_numbers(annotations: Annotations) -> Self {
+        let area = annotations.area_width();
+        let width = area
             + ICONS_AREA_WIDTH
             + GAP_AFTER_ICONS
             + FOLDING_AREA_WIDTH
             + EXTRA_RIGHT_FREE_PAINTERS
             + LAST_GAP;
-        Self { line_numbers_x: EMPTY_ANNOTATION_AREA_WIDTH, line_numbers_width: 0., width, separator_x: width - SEPARATOR_INSET }
+        Self { annotations_width: annotations.width, line_numbers_x: area, line_numbers_width: 0., width, separator_x: width - SEPARATOR_INSET }
     }
 }
 
@@ -90,9 +114,20 @@ mod tests {
     fn two_digit_file_matches_intellij() {
         // "27" in JetBrains Mono 12: 2 x 7.2 = 14.4, rounded to 14. IntelliJ's gutter is 67px with
         // the separator at 64.
-        let layout = GutterLayout::new(string_width(14.4));
+        let layout = GutterLayout::new(string_width(14.4), Annotations::default());
         assert_eq!(layout.width, 67.);
         assert_eq!(layout.separator_x, 64.);
         assert_eq!(layout.line_numbers_x + layout.line_numbers_width, 22.);
+    }
+
+    #[test]
+    fn annotations_move_the_line_numbers_as_in_intellij() {
+        // IntelliJ annotating a four line file: a filler of 8, "10/12/2026" (69) and "Lovelace"
+        // (55) with their 5 pixel margins; its gutter grows from 67 to 210 pixels.
+        let plain = GutterLayout::new(8., Annotations::default());
+        let annotated = GutterLayout::new(8., Annotations { width: 8. + 74. + 60., gap: true });
+        assert_eq!(plain.width, 67.);
+        assert_eq!(annotated.width, 210.);
+        assert_eq!(annotated.annotations_width, 142.);
     }
 }

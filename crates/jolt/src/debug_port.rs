@@ -154,6 +154,11 @@ impl State {
                         window.draw(cx).clear(cx);
                     }
                 }
+                "perform" => {
+                    // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
+                    let id = args.first().ok_or("expected ID")?;
+                    window.dispatch_action(Box::new(jolt_ui::PerformAction { id: (*id).to_owned().into() }), cx);
+                }
                 "capture" => {
                     let path = args.first().ok_or("expected PATH")?;
                     // The display link stops while the screen is locked: draw the frame here.

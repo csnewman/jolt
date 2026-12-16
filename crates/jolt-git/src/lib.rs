@@ -7,6 +7,7 @@
 // - plugins/git4idea/backend/src/checkin/GitCheckinEnvironment.kt
 // - plugins/git4idea/backend/src/index/GitFileStatus.kt
 // - plugins/git4idea/backend/src/util/GitFileUtils.kt
+// - plugins/git4idea/backend/src/annotate/GitAnnotationProvider.java
 
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
 //! the rest from the `git` executable (`git status --porcelain -z`, `git commit -F`).
@@ -58,6 +59,18 @@ pub struct Commit {
     /// Seconds since the epoch.
     pub author_time: i64,
     pub subject: String,
+}
+
+/// Where a line comes from, as `git blame --porcelain` reports it (`GitFileAnnotation.LineInfo`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameLine {
+    pub hash: String,
+    pub author: String,
+    pub author_mail: String,
+    /// Seconds since the epoch.
+    pub author_time: i64,
+    pub committer_time: i64,
+    pub summary: String,
 }
 
 /// The kind of a reference (`GitRefManager`'s types).
@@ -347,6 +360,27 @@ impl Repository {
         Ok(changes)
     }
 
+    /// The origin of each line of a file in the work tree (`GitAnnotationProvider`: `git blame
+    /// --porcelain -l -t`, whitespace changes ignored as `ANNOTATE_IGNORE_SPACES` is by default).
+    /// Lines not committed yet have none.
+    pub fn blame(&self, path: &Path) -> Result<Vec<Option<BlameLine>>> {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let mut command = self.git();
+        command.args(["blame", "--porcelain", "-l", "-t", "--encoding=UTF-8", "-w", "--"]).arg(relative);
+        let output = self.run(&mut command)?;
+        Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// The last commit that changed a file (`GitAnnotationProvider.getLastRevision`).
+    pub fn last_revision(&self, path: &Path) -> Option<String> {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let mut command = self.git();
+        command.args(["log", "-1", "--format=%H", "--"]).arg(relative);
+        let output = self.run(&mut command).ok()?;
+        let hash = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!hash.is_empty()).then_some(hash)
+    }
+
     /// A configuration value as git resolves it for the repository (`GitConfigUtil.getValue`).
     pub fn config(&self, key: &str) -> Option<String> {
         let output = self.run(self.git().args(["config", "--get", key])).ok()?;
@@ -437,6 +471,54 @@ fn file_status(code: char) -> Option<FileStatus> {
     }
 }
 
+/// `GitAnnotationProvider.parseAnnotations`: a header (`<hash> <original line> <final line>
+/// [<lines>]`) for each line, the commit's fields after its first header, and the line's text
+/// after a tab. The all-zero hash marks lines not committed yet.
+fn parse_blame(output: &str) -> Vec<Option<BlameLine>> {
+    use std::collections::HashMap;
+    let mut commits: HashMap<String, BlameLine> = HashMap::new();
+    let mut lines: Vec<Option<BlameLine>> = Vec::new();
+    let mut current: Option<(String, usize)> = None;
+    for line in output.lines() {
+        if line.starts_with('\t') {
+            if let Some((hash, final_line)) = current.take() {
+                let info = commits.get(&hash).cloned().filter(|_| hash.chars().any(|ch| ch != '0'));
+                if lines.len() < final_line {
+                    lines.resize(final_line, None);
+                }
+                lines[final_line - 1] = info;
+            }
+            continue;
+        }
+        let mut fields = line.splitn(2, ' ');
+        let (key, value) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+        if key.len() == 40 && key.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            let final_line = value.split(' ').nth(1).and_then(|number| number.parse().ok()).unwrap_or(0);
+            commits.entry(key.to_owned()).or_insert_with(|| BlameLine {
+                hash: key.to_owned(),
+                author: String::new(),
+                author_mail: String::new(),
+                author_time: 0,
+                committer_time: 0,
+                summary: String::new(),
+            });
+            current = (final_line > 0).then(|| (key.to_owned(), final_line));
+            continue;
+        }
+        let Some((hash, _)) = &current else { continue };
+        let Some(commit) = commits.get_mut(hash) else { continue };
+        match key {
+            "author" => commit.author = value.to_owned(),
+            "author-mail" => commit.author_mail = value.trim_matches(|ch| ch == '<' || ch == '>').to_owned(),
+            "author-time" => commit.author_time = value.parse().unwrap_or(0),
+            "committer-time" => commit.committer_time = value.parse().unwrap_or(0),
+            "summary" => commit.summary = value.to_owned(),
+            _ => {}
+        }
+    }
+    lines
+}
+
 /// `parseGitStatusOutput`: NUL-separated `XY path` records, a rename's record followed by the
 /// original path.
 fn parse_status(output: &str) -> Result<Vec<StatusRecord>> {
@@ -513,6 +595,26 @@ mod tests {
         assert_eq!(records[3].orig_path.as_deref(), Some(Path::new("old.rs")));
         let changes: Vec<FileStatus> = records.iter().filter(|r| r.index != '?').filter_map(|r| change_of(r).unwrap()).map(|c| c.status).collect();
         assert_eq!(changes, [FileStatus::Modified, FileStatus::Deleted, FileStatus::Added, FileStatus::Modified]);
+    }
+
+    #[test]
+    fn parses_blame_porcelain() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let zero = "0".repeat(40);
+        let output = format!(
+            "{a} 1 1 2\nauthor Ada Lovelace\nauthor-mail <ada@example.com>\nauthor-time 100\ncommitter-time 101\nsummary First\nfilename f\n\tone\n\
+             {a} 2 2\n\ttwo\n\
+             {b} 3 3 1\nauthor Grace\nauthor-mail <g@example.com>\nauthor-time 200\ncommitter-time 201\nsummary Second\nfilename f\n\tthree\n\
+             {zero} 4 4 1\nauthor Not Committed Yet\nauthor-time 300\nsummary Version of f from f\nfilename f\n\tfour\n"
+        );
+        let lines = parse_blame(&output);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].as_ref().unwrap().author, "Ada Lovelace");
+        assert_eq!(lines[1].as_ref().unwrap().hash, a);
+        assert_eq!(lines[2].as_ref().unwrap().committer_time, 201);
+        assert_eq!(lines[0].as_ref().unwrap().author_mail, "ada@example.com");
+        assert!(lines[3].is_none());
     }
 
     #[test]

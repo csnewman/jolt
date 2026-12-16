@@ -1,5 +1,6 @@
 //! The IDE frame: the window of an open project.
 
+mod annotate;
 mod commit_view;
 mod editor_area;
 mod island;
