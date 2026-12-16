@@ -68,14 +68,6 @@ pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> 
 
 /// A toolbar separator (`ActionToolbarImpl.MySeparator`) among buttons outside an
 /// [`action_toolbar::ActionToolbar`], such as a tool window header's.
-/// Internal mode (`Application.isInternal`, the `idea.is.internal` property): actions registered
-/// `internal="true"` show only in it. On when `JOLT_INTERNAL` is `1` or `true`, as the
-/// source-built reference runs.
-pub fn is_internal() -> bool {
-    static INTERNAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *INTERNAL.get_or_init(|| std::env::var("JOLT_INTERNAL").is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true")))
-}
-
 pub fn toolbar_separator(theme: &Theme) -> impl IntoElement {
     toolbar_separator_sized(gpui::px(action_toolbar::BUTTON_HEIGHT), theme)
 }

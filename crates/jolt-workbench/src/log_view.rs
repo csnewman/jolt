@@ -31,7 +31,7 @@ use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::icons::{general, nodes};
-use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, action_toolbar, icon};
+use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -934,23 +934,14 @@ impl GitLogView {
                 .then(|| jolt_ui::status_text::status_text("No commits selected".into(), owner, true, window, cx));
             return div().relative().size_full().children(empty).child(measure).into_any_element();
         };
-        // `CommitDetailsPanel`'s toolbar, right of the panel and aligned to its top: a vertical
-        // toolbar without a border holding `Vcs.Log.MaximizeCommitMessage` (internal, shown with
-        // a selection) and the signature statuses; with nothing to show it takes no room.
-        let maximize = jolt_ui::is_internal() && self.selected.is_some();
-        let toolbar_width = if maximize { action_toolbar::BUTTON_HEIGHT } else { 0. };
-        let width = self.details_width.get() - toolbar_width;
+        // `CommitDetailsPanel`'s toolbar holds only internal actions and the signature statuses,
+        // which Jolt doesn't show: with nothing in it, it takes no room.
+        let width = self.details_width.get();
         let (panel, height) = commit_details::render(details, &self.details_refs, width, window, cx);
         let overflows = self.details_scroll.max_offset().y > px(0.);
         let room = if overflows && self.details_scrollbar.read(cx).takes_space(cx) { f32::from(jolt_ui::scrollbar::THICKNESS) } else { 0. };
         let (panel, _) = if room > 0. { commit_details::render(details, &self.details_refs, width - room, window, cx) } else { (panel, height) };
-        let toolbar = maximize.then(|| {
-            div().flex_none().w(px(toolbar_width)).h(px(action_toolbar::BUTTON_WIDTH)).flex().items_center().justify_center().child(
-                ActionButton::new("Vcs.Log.MaximizeCommitMessage", "expui/inline/expand.svg"),
-            )
-        });
-        let row = div().flex().items_start().child(panel).children(toolbar);
-        let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(row);
+        let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel);
         jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx).size_full().child(measure).into_any_element()
     }
 
