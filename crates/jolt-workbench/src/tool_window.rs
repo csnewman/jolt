@@ -25,6 +25,9 @@ pub struct ToolWindowInfo {
     pub visible: bool,
     /// Text shown while the tool window has no content.
     pub empty_text: SharedString,
+    /// Its content starts with a toolbar of its own (`ToolWindow.hasTopToolbar`), which the
+    /// header's bottom line divides from the header.
+    pub top_toolbar: bool,
 }
 
 impl ToolWindowInfo {
@@ -37,7 +40,13 @@ impl ToolWindowInfo {
             split: false,
             visible: false,
             empty_text: "Nothing to show".into(),
+            top_toolbar: false,
         }
+    }
+
+    fn top_toolbar(mut self) -> Self {
+        self.top_toolbar = true;
+        self
     }
 
     fn split(mut self) -> Self {
@@ -64,7 +73,7 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
     use Anchor::*;
     vec![
         ToolWindowInfo::new(PROJECT, "Project", toolwindows::PROJECT, Left).visible(),
-        ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).empty_text("No changes"),
+        ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).empty_text("No changes").top_toolbar(),
         ToolWindowInfo::new("Structure", "Structure", toolwindows::STRUCTURE, Left).split(),
         ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right)
             .empty_text("No notifications"),

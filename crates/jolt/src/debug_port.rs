@@ -208,6 +208,11 @@ impl State {
                     let size = window.viewport_size();
                     return Ok(format!("{}x{}", f32::from(size.width), f32::from(size.height)));
                 }
+                // Brings the application and this window to the front, so that it draws as active.
+                "activate" => {
+                    cx.activate(true);
+                    window.activate_window();
+                }
                 _ => return Err(format!("unknown command {command}")),
             }
             // Draw as the platform would on its next frame, so hit testing for the next event and

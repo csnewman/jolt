@@ -280,6 +280,11 @@ impl<T: TreeId> Tree<T> {
         }
     }
 
+    /// Whether the rows are scrolled away from the top (`SimpleToolWindowPanel.SCROLLED_STATE`).
+    pub fn is_scrolled(&self) -> bool {
+        self.scroll_handle.0.borrow().base_handle.offset().y < gpui::px(0.)
+    }
+
     /// Lets the tree be as wide as its widest row, `width` giving a row's renderer width, and scroll
     /// sideways when the view is narrower.
     pub fn set_cell_width(&mut self, width: impl Fn(&TreeRow<T>, &Window, &App) -> f32 + 'static) {

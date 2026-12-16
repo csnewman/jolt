@@ -26,7 +26,8 @@ use gpui::{
 };
 use jolt_ui::current_theme::{islands, main_toolbar as main_toolbar_theme, status_bar as status_bar_theme, tool_window, window as window_theme};
 use jolt_ui::icons::{general, nodes};
-use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, separator, toolbar_separator};
+use jolt_ui::content_tab::ContentTab;
+use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
 use crate::editor_area::EditorArea;
 use crate::island::{editor_island, island};
@@ -117,7 +118,11 @@ impl Workbench {
         editors.focus_handle(cx).focus(window, cx);
 
         Self {
-            toolbar: MainToolbarModel { project_name, branch: current_branch(&root).map(Into::into) },
+            toolbar: MainToolbarModel {
+                project_name,
+                branch: current_branch(&root).map(Into::into),
+                stored_color: main_toolbar::stored_color_index(&root),
+            },
             root,
             focus_handles: layout::default_layout()
                 .iter()
@@ -728,10 +733,11 @@ impl Workbench {
             .flex()
             .flex_col()
             .when(!theme.is_islands(), |d| d.bg(tool_window::stripe::background(theme)))
+            // `ToolWindowToolbar`'s top wrapper: a line along its top in the main toolbar's border
+            // color (transparent in Islands) over the top buttons.
+            .child(div().w(cell.width).h(px(1.)).flex_none().bg(main_toolbar_theme::border_color(theme)))
             .children(top.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
-            .when(!top_split.is_empty(), |d| {
-                d.child(div().px(px(10.)).py(px(4.)).child(separator(tool_window::stripe::separator(theme), false)))
-            })
+            .when(!top_split.is_empty(), |d| d.child(stripe_separator(theme, left)))
             .children(top_split.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)));
         if left {
             // "More tool windows": lists those without a stripe button. None yet.
@@ -782,17 +788,39 @@ impl Workbench {
         let button_size = jolt_ui::current_theme::action_button::size(theme);
         let id = tw.id;
         let is_project = id == layout::PROJECT;
+        // `InternalDecoratorImpl.updateActiveAndHoverState`: the header's toolbar and the tab
+        // toolbar show while the tool window is active or under the mouse, and always while it is
+        // narrower than 120 pixels (`showsHeaderIconsAlways`).
+        let icons_visible = active
+            || self.hovered_tool_window == Some(id)
+            || self.decorator_width(tw.anchor, window, cx) < px(120.);
 
         // `ToolWindowHeader`, a `BorderLayout`: the toolbar at the east keeps its preferred width
         // against the right edge, overflowing past the left one when the header is narrower; the
         // title and the content tabs take what is left, clipped to it, down to nothing.
+        // `ToolWindowHeader.paintComponent` in the New UI: a line along the header's last row for a
+        // tool window at the bottom, one whose content starts with a toolbar, or one scrolled
+        // away from its top.
+        let bottom_line = tw.anchor == Anchor::Bottom || tw.top_toolbar || (is_project && self.project_view.read(cx).is_scrolled(cx));
         let header = div()
             .h(header_height)
             .flex_none()
+            .relative()
             .flex()
             .items_center()
             .justify_end()
             .overflow_hidden()
+            .when(bottom_line, |header| {
+                header.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(1.))
+                        .bg(theme.color_chain(&["ToolWindow.Header.borderColor", "EditorTabs.borderColor"], 0x26282C)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -801,41 +829,38 @@ impl Workbench {
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    .pl(label_insets.left)
-                    .gap(px(2.))
+                    // `TabContentLayout`'s id label, between `headerLabelLeftRightInsets`.
                     .child(
                         div()
                             .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(2.))
+                            .pl(label_insets.left)
+                            .pr(label_insets.right)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tool_window::header_foreground(theme))
                             .whitespace_nowrap()
                             .child(tw.title.clone())
                             .when(is_project, |d| d.child(icon(general::CHEVRON_DOWN))),
                     )
-                    // The Git tool window's content tabs (`ContentTabLabel`): the selected Log tab, then
-                    // the actions to add a tab and list them.
+                    // The Git tool window's content tabs (`ContentTabLabel`), the Log tab alone, then
+                    // its tab toolbar (`Vcs.Log.ToolWindow.TabActions`): open another log tab, and the
+                    // drop-down of the other tab actions.
                     .when(id == "Version Control", |header| {
-                        let selected = theme.color_or("ToolWindow.HeaderTab.selectedInactiveBackground", 0x393B40);
                         header
+                            .child(ContentTab::new("vcs-tab-log", "Log").selected(true).active(active))
                             .child(
                                 div()
                                     .flex_none()
-                                    .ml(px(10.))
-                                    .h(px(26.))
-                                    .px(px(8.))
+                                    .when(!icons_visible, |d| d.hidden())
+                                    .self_start()
+                                    .mt(((header_height - button_size) / 2.).floor())
                                     .flex()
-                                    .items_center()
-                                    .rounded(px(4.))
-                                    .bg(selected)
-                                    .text_color(tool_window::header_foreground(theme))
-                                    .child("Log"),
+                                    .child(ActionButton::new("vcs-add-tab", general::ADD))
+                                    .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE)),
                             )
-                            .child(ActionButton::new("vcs-add-tab", general::ADD))
-                            .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN))
-                    })
+                    }),
             )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
             // places it at a whole pixel: (header height - button size) / 2, rounded down.
@@ -848,9 +873,8 @@ impl Workbench {
                     .pr(tool_window::header_toolbar_insets(theme).right)
                     .flex()
                     .items_center()
-                    // A hidden toolbar leaves the layout, giving the title the whole header
-                    // (`InternalDecoratorImpl.updateActiveAndHoverState`).
-                    .when(!active && self.hovered_tool_window != Some(id), |d| d.hidden())
+                    // A hidden toolbar leaves the layout, giving the title the whole header.
+                    .when(!icons_visible, |d| d.hidden())
                     .when(is_project, |d| {
                         d.child(ActionButton::new("project-new", general::ADD).dropdown(true))
                             .child(toolbar_separator(theme))
@@ -929,6 +953,17 @@ impl Workbench {
         let (left, right) = fit_splitter(left, right, width);
         let (_, bottom) = fit_splitter(px(0.), bottom, height);
         (left, right, bottom)
+    }
+
+    /// The width of the tool windows docked at `anchor` (their decorators'): the side panes' fitted
+    /// widths, and the frame between the stripes for those at the bottom.
+    fn decorator_width(&self, anchor: Anchor, window: &Window, cx: &Context<Self>) -> Pixels {
+        let (left, right, _) = self.fitted_sizes(window, cx);
+        match anchor {
+            Anchor::Left => left,
+            Anchor::Right => right,
+            Anchor::Bottom => window.viewport_size().width - (tool_window::stripe::button_size(cx.theme()).width + px(1.)) * 2.,
+        }
     }
 
     /// The tool windows docked at `anchor`, stacked when one is split.
@@ -1058,6 +1093,26 @@ fn stripe_cell(theme: &Theme, left: bool) -> Div {
         .pr(padding.right)
 }
 
+/// `StripeButtonSeparator`, between a stripe's buttons and those of its split half: 11 pixels high,
+/// with a 24 pixel line at half its height, centered between the buttons' icon paddings.
+fn stripe_separator(theme: &Theme, left: bool) -> Div {
+    const HEIGHT: f32 = 11.;
+    const LINE_WIDTH: f32 = 24.;
+    let cell = tool_window::stripe::button_size(theme);
+    let padding = tool_window::stripe::icon_padding(theme, left);
+    let area = f32::from(cell.width - padding.left - padding.right);
+    let x = f32::from(padding.left) + ((area - LINE_WIDTH) / 2.).floor();
+    div().w(cell.width).h(px(HEIGHT)).flex_none().relative().child(
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px((HEIGHT / 2.).floor()))
+            .w(px(LINE_WIDTH))
+            .h(px(1.))
+            .bg(tool_window::stripe::separator(theme)),
+    )
+}
+
 fn stripe_button_size(theme: &Theme, left: bool) -> Pixels {
     let cell = tool_window::stripe::button_size(theme);
     let padding = tool_window::stripe::icon_padding(theme, left);
@@ -1066,6 +1121,8 @@ fn stripe_button_size(theme: &Theme, left: bool) -> Pixels {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
+        self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);

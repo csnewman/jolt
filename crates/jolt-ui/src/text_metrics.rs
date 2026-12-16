@@ -122,6 +122,24 @@ pub fn string_width(advance: Pixels) -> Pixels {
     px((f32::from(advance) + 0.5).floor())
 }
 
+/// `FontMetrics.stringWidth` in a painter that sets up its graphics through
+/// `UISettings.setupAntialiasing`, whose font is [`crate::fonts::painter_font`]: with fractional
+/// metrics where that painter has them, with integer ones elsewhere.
+pub fn painter_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
+    if !crate::fonts::painter_fractional_metrics() {
+        return java_string_width(text, font, size, window);
+    }
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    string_width(window.text_system().shape_line(text.to_string().into(), size, &[run], None).width)
+}
+
 #[cfg(test)]
 // Inter's descent at 13 pixels is 3.14, not an approximation of pi.
 #[allow(clippy::approx_constant)]

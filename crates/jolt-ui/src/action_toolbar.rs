@@ -35,9 +35,13 @@ const SEPARATOR_WIDTH: f32 = 7.;
 const EXPAND_ICON: f32 = 16.;
 const EXPAND_ICON_PATH: &str = "expui/general/chevronRight.svg";
 
+type CustomItem = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
 #[derive(Clone)]
 enum Item {
     Button(Box<ActionButton>),
+    /// A component of its own (`CustomComponentAction`), this wide.
+    Custom(f32, CustomItem),
     Separator,
     /// The gap before a second toolbar at the panel's right end (`TreeActionsToolbarPanel`).
     Spacer,
@@ -47,12 +51,14 @@ impl Item {
     fn width(&self) -> f32 {
         match self {
             Item::Button(_) => BUTTON_WIDTH,
+            Item::Custom(width, _) => *width,
             Item::Separator => SEPARATOR_WIDTH,
             Item::Spacer => 0.,
         }
     }
 
-    fn render(self, theme: &crate::Theme) -> AnyElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let theme = cx.theme();
         match self {
             Item::Button(button) => div()
                 .flex_none()
@@ -63,6 +69,7 @@ impl Item {
                 .justify_center()
                 .child(*button)
                 .into_any_element(),
+            Item::Custom(width, render) => div().flex_none().w(px(width)).child(render(window, cx)).into_any_element(),
             Item::Separator => crate::toolbar_separator_sized(px(BUTTON_HEIGHT), theme).into_any_element(),
             // The right toolbar's own left inset and the left one's right inset meet here.
             Item::Spacer => div().flex_1().into_any_element(),
@@ -102,6 +109,13 @@ impl ActionToolbar {
         self
     }
 
+    /// A component of its own, `width` wide (`CustomComponentAction.createCustomComponent`), made
+    /// again for the popup of the whole toolbar.
+    pub fn custom(mut self, width: f32, render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.items.push(Item::Custom(width, std::rc::Rc::new(render)));
+        self
+    }
+
     /// `ActionToolbarImpl.MySeparator`.
     pub fn separator(mut self) -> Self {
         self.items.push(Item::Separator);
@@ -133,7 +147,6 @@ impl ActionToolbar {
 impl RenderOnce for ActionToolbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| ToolbarState::default());
-        let theme = cx.theme();
         let split = self.items.iter().position(|item| matches!(item, Item::Spacer)).unwrap_or(self.items.len());
         let (left, right) = self.items.split_at(split);
         let right_width: f32 = right.iter().map(Item::width).sum();
@@ -144,7 +157,7 @@ impl RenderOnce for ActionToolbar {
         };
         let overflows = visible < left.len();
         let popup = overflows && state.read(cx).popup;
-        let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(theme)).collect();
+        let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(window, cx)).collect();
         if overflows {
             // `paintComponent`: the icon at the end of the space past the last item shown, a
             // pixel in, centered vertically; the mouse over that space shows the popup.
@@ -170,7 +183,8 @@ impl RenderOnce for ActionToolbar {
                     .into_any_element(),
             );
         }
-        row.extend(right.iter().cloned().map(|item| item.render(theme)));
+        let right: Vec<AnyElement> = right.iter().cloned().map(|item| item.render(window, cx)).collect();
+        row.extend(right);
         let measured = state.clone();
         let height = self.height;
         div()
@@ -207,7 +221,7 @@ impl RenderOnce for ActionToolbar {
             .when_some(bounds.filter(|_| popup), |toolbar, bounds| {
                 // `PopupToolbar`: the whole toolbar, laid out without hiding anything, in a
                 // popup over this one; it closes as the mouse leaves it or an action runs.
-                let (frame, _) = crate::popup_menu::popup_frame(theme.color_or("Popup.background", 0x26282C), cx);
+                let (frame, _) = crate::popup_menu::popup_frame(cx.theme().color_or("Popup.background", 0x26282C), cx);
                 let close = state.clone();
                 let leave = state.clone();
                 let items: Vec<AnyElement> = self
@@ -215,7 +229,7 @@ impl RenderOnce for ActionToolbar {
                     .iter()
                     .filter(|item| !matches!(item, Item::Spacer))
                     .cloned()
-                    .map(|item| item.render(theme))
+                    .map(|item| item.render(window, cx))
                     .collect();
                 toolbar.child(
                     deferred(

@@ -226,6 +226,26 @@ pub mod tool_window {
         t.insets("ToolWindow.Header.labelLeftRightInsets", Insets::new(0, 12, 0, 16))
     }
 
+    /// `headerTabLeftRightInsets`: the insets of a content tab in the header (`ContentLabel`).
+    pub fn tab_insets(t: &Theme) -> Edges<Pixels> {
+        t.insets("ToolWindow.HeaderTab.leftRightInsets", Insets::new(0, 12, 0, 12))
+    }
+
+    /// A content tab's text (`BaseLabel`: `JBColor.foreground()`).
+    pub fn header_tab_foreground(t: &Theme) -> Hsla {
+        t.color_or("Label.foreground", 0xDFE1E5)
+    }
+
+    /// The selected content tab's text among several (`underlinedTabForeground`, or
+    /// `underlinedTabInactiveForeground` while the tool window is inactive).
+    pub fn underlined_tab_foreground(t: &Theme, active: bool) -> Hsla {
+        let active_color = t.color_chain(
+            &["ToolWindow.HeaderTab.underlinedTabForeground", "DefaultTabs.underlinedTabForeground", "Label.foreground"],
+            0xDFE1E5,
+        );
+        if active { active_color } else { t.color_opt("ToolWindow.HeaderTab.underlinedTabInactiveForeground").unwrap_or(active_color) }
+    }
+
     pub fn header_toolbar_insets(t: &Theme) -> Edges<Pixels> {
         t.insets("ToolWindow.Header.toolbarLeftRightInsets", Insets::new(0, 12, 0, 8))
     }

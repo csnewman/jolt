@@ -36,6 +36,7 @@ icons! {
         MORE_HORIZONTAL_20 = "expui/general/moreHorizontal@20x20.svg",
         VCS = "expui/general/vcs.svg",
         CHEVRON_DOWN = "expui/general/chevronDown.svg",
+        CHEVRON_DOWN_LARGE = "expui/general/chevronDownLarge.svg",
         CHEVRON_RIGHT = "expui/general/chevronRight.svg",
         ADD = "expui/general/add.svg",
         REMOVE = "expui/general/remove.svg",

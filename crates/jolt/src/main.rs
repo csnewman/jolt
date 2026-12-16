@@ -4,11 +4,11 @@
 #[cfg(feature = "debug-port")]
 mod debug_port;
 mod menus;
+mod platform;
 
 use std::path::PathBuf;
 
 use gpui::{App, TaskExt as _};
-use gpui_platform::application;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -18,7 +18,9 @@ fn main() {
     let root = root.canonicalize().unwrap_or(root);
     let files: Vec<PathBuf> = args.map(|file| if file.is_absolute() { file } else { root.join(file) }).collect();
 
-    application().run(move |cx: &mut App| {
+    // gpui's platform, laying UI text out with IntelliJ's integer metrics (`platform`).
+    let platform = std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false)));
+    gpui::Application::with_platform(platform).run(move |cx: &mut App| {
         // `JOLT_THEME` overrides the theme saved in the settings.
         let theme = std::env::var("JOLT_THEME")
             .ok()

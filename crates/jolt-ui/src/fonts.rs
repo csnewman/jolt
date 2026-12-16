@@ -108,6 +108,31 @@ pub fn ui_font(family: &gpui::SharedString) -> gpui::Font {
     gpui::Font { features: ui_font_features(), ..gpui::font(family.clone()) }
 }
 
+/// Whether text painters that set up their graphics through `UISettings.setupAntialiasing` (the
+/// empty editor text among them) draw with fractional metrics: `getPreferredFractionalMetricsValue`
+/// with the default settings, on from macOS Catalina, and elsewhere only with greyscale
+/// antialiasing, where the IDE's text is antialiased subpixel by default.
+pub fn painter_fractional_metrics() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// The features of UI text drawn with fractional metrics: [`ui_font_features`]' own, listed in
+/// another order, so that the text system tells this text apart and keeps its exact advances
+/// (`integer_metrics`).
+fn fractional_ui_font_features() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("calt".into(), 0), ("liga".into(), 0), ("kern".into(), 0)]))
+}
+
+/// The UI font of a painter that sets up its graphics through `UISettings.setupAntialiasing`: laid
+/// out with fractional metrics where [`painter_fractional_metrics`] says so.
+pub fn painter_font(family: &gpui::SharedString) -> gpui::Font {
+    if painter_fractional_metrics() {
+        gpui::Font { features: fractional_ui_font_features(), ..gpui::font(family.clone()) }
+    } else {
+        ui_font(family)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

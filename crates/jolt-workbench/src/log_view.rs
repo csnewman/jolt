@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px,
 };
 use jolt_git::{Commit, Ref, RefKind, Repository};
@@ -46,10 +46,20 @@ const ELEMENT_WIDTH: f32 = 16. * ROW_HEIGHT / 22.;
 const GRAPH_TEXT_GAP: f32 = 2. * ROW_HEIGHT / 22.;
 /// The graph's left offset in the subject column, as measured on the reference build.
 const GRAPH_X: f32 = 8.;
-/// The author and date columns' widths, and the text inset of a cell.
-const AUTHOR_WIDTH: f32 = 129.;
-const DATE_WIDTH: f32 = 151.;
+/// The text inset of a cell: `SimpleColoredComponent`'s 1 pixel border and 2 pixel ipad.
 const CELL_INSET: f32 = 3.;
+/// `VcsLogUiUtil.getHorizontalTextPadding`: those on both sides.
+const CELL_PADDING: f32 = 6.;
+/// `VcsLogNewUiCellWrapper.INSETS`: the selection's inset from the row's outer sides.
+const SELECTION_INSET: f32 = 4.;
+/// `VcsLogNewUiCellWrapper.additionalGap`: the room the New UI adds to the outer columns.
+const ADDITIONAL_GAP: f32 = 8.;
+/// `VcsLogGraphTable.MAX_ROWS_TO_CALC_WIDTH` and `MAX_DEFAULT_DYNAMIC_COLUMN_WIDTH`.
+const MAX_ROWS_TO_CALC_WIDTH: usize = 1000;
+const MAX_DYNAMIC_COLUMN_WIDTH: f32 = 300.;
+/// `DateFormatUtil`'s times take the narrow no-break space that the locale data puts before the
+/// day period ("10:51\u{202F}am").
+const TIME_FORMAT: &str = "%-I:%M\u{202F}%P";
 /// The parts' widths: the toolbar strip, the branches (the splitter's 384 pixel part less its
 /// line at the left), the details.
 const STRIP_WIDTH: f32 = 38.;
@@ -57,6 +67,18 @@ const BRANCHES_WIDTH: f32 = 383.;
 const DETAILS_WIDTH: f32 = 268.;
 /// The filter bar above the table.
 const FILTER_HEIGHT: f32 = 37.;
+/// The log toolbar's row, under which the table's 1 pixel border runs.
+const TOOLBAR_ROW_HEIGHT: f32 = 36.;
+/// `SearchFieldWithExtension`'s insets and the search field's preferred width.
+const SEARCH_FIELD_INSET: f32 = 3.;
+const SEARCH_FIELD_WIDTH: f32 = 165.;
+/// `Vcs.Log.TextFilterSettings`: regex and case matching, as buttons in the field.
+const TEXT_FILTER_OPTIONS: [(&str, &str); 2] = [("log-regex", "expui/inline/regex.svg"), ("log-match-case", "expui/inline/matchCase.svg")];
+/// A filter component's insets, and the gap before its arrow (`FilterComponent`).
+const FILTER_INSET: f32 = 4.;
+const FILTER_ARROW_GAP: f32 = 3.;
+/// `AutoLayoutStrategy.calcMinimumSize`: the expand icon inside the toolbar's insets.
+const MIN_TOOLBAR_WIDTH: f32 = 16. + 2. * jolt_ui::action_toolbar::INSET_X;
 
 /// A commit's reference label (`GitRefManager.groupForTable` in the default compact view, tag
 /// names hidden): the group's name, empty for tags, and the colors of its tags, one per type of
@@ -98,6 +120,8 @@ pub struct GitLogView {
     /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
     on_current_branch: HashSet<usize>,
     selected: Option<usize>,
+    /// The commits table's focus, which colors its selection as focused.
+    table_focus: FocusHandle,
     /// The selected commit's changes, once read, grouped as the changes tree shows them.
     selected_changes: Option<Vec<stage_tree::Node>>,
     error: Option<SharedString>,
@@ -174,6 +198,7 @@ impl GitLogView {
             lanes: 1,
             on_current_branch: HashSet::new(),
             selected: None,
+            table_focus: cx.focus_handle(),
             error: None,
         };
         view.refresh(cx);
@@ -451,44 +476,124 @@ impl GitLogView {
             .into_any_element()
     }
 
-    fn render_filters(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The log's toolbar (`VcsLogComponents.createActionsToolbar`), a `MigLayout` row of three:
+    /// the text filter with its options, the filters and the log toolbar group (`AutoLayoutStrategy`,
+    /// what does not fit behind the expand icon), and the right corner group at its own width. The
+    /// first two give up equal amounts when the row is narrower than they want.
+    fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let ring = theme.color_or("Component.borderColor", 0x40434A);
         let info = window_theme::info_foreground(theme);
-        let foreground = tree::foreground(theme);
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let label = |text: &'static str| {
-            div().flex().items_center().gap(px(2.)).text_color(foreground).child(text).child(icon(general::CHEVRON_DOWN))
-        };
-        div()
-            .flex_none()
-            .h(px(FILTER_HEIGHT))
-            .pt(px(4.))
-            .px(px(4.))
-            .flex()
-            .gap(px(14.))
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let font_size = theme.ui_font_size;
+
+        // `SearchFieldWithExtension`: 3 around a bordered box holding the search field (its
+        // preferred width 165, shrinking first) and the text filter's options at its right end.
+        let options = TEXT_FILTER_OPTIONS.len() as f32 * jolt_ui::action_toolbar::BUTTON_WIDTH;
+        let text_filter_width = 2. * SEARCH_FIELD_INSET + 2. + SEARCH_FIELD_WIDTH + options;
+        let text_filter = div()
+            .flex_shrink(1. / text_filter_width)
+            .flex_basis(px(text_filter_width))
+            .min_w(px(2. * SEARCH_FIELD_INSET + 2. + options))
+            .h(px(TOOLBAR_ROW_HEIGHT))
+            .p(px(SEARCH_FIELD_INSET))
             .child(
                 div()
-                    .relative()
-                    .flex_none()
-                    .w(px(203.))
-                    .h(px(28.))
+                    .size_full()
+                    .flex()
                     .rounded(px(4.))
                     .border_1()
                     .border_color(ring)
-                    .child(div().absolute().left(px(8.)).top(px(5.)).child(icon("expui/general/search.svg")))
                     .child(
                         div()
-                            .absolute()
-                            .left(px(31.))
-                            .top(metrics.top_for_baseline(metrics.colored_component_baseline(26)))
-                            .line_height(metrics.line_height())
-                            .text_color(info)
-                            .child("Text or hash"),
-                    ),
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            // `SearchTextField` with history: the search icon with its arrow.
+                            .child(div().absolute().left(px(7.)).top(px(5.)).child(icon("expui/inline/searchHistory.svg")))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(30.))
+                                    .top(metrics.top_for_baseline(metrics.colored_component_baseline(28)))
+                                    .line_height(metrics.line_height())
+                                    .whitespace_nowrap()
+                                    .text_color(info)
+                                    .child("Text or hash"),
+                            ),
+                    )
+                    .child(div().flex_none().h_full().flex().items_center().children(TEXT_FILTER_OPTIONS.iter().map(|(id, icon_path)| {
+                        div()
+                            .w(px(jolt_ui::action_toolbar::BUTTON_WIDTH))
+                            .flex()
+                            .justify_center()
+                            .child(ActionButton::new(*id, *icon_path))
+                    }))),
+            );
+
+        // The filters (`VcsLogPopupComponent`s): their name, 3 pixels, the arrow, 4 around.
+        let mut toolbar = ActionToolbar::new("log-filters").height(TOOLBAR_ROW_HEIGHT - 1.);
+        for name in ["Branch", "User", "Date", "Paths"] {
+            let text = f32::from(jolt_ui::text_metrics::java_string_width(name, &font, font_size, window));
+            let width = FILTER_INSET + text + FILTER_ARROW_GAP + 16. + FILTER_INSET;
+            toolbar = toolbar.custom(width, move |_, cx| filter_component(name, cx));
+        }
+        let main_width = 2. * jolt_ui::action_toolbar::INSET_X + toolbar_items_width(&["Branch", "User", "Date", "Paths"], &font, font_size, window)
+            + jolt_ui::action_toolbar::BUTTON_WIDTH;
+        let toolbar = toolbar.button(ActionButton::new("log-cherry-pick", "new/cherryPick.svg").disabled(true));
+
+        // `Vcs.Log.Toolbar.RightCorner` (Resume Indexing shows only while indexing is paused).
+        let mut corner = ActionToolbar::new("log-corner");
+        for entry in jolt_ui::popup_menu::ActionGroups::entries("Vcs.Log.Toolbar.RightCorner", cx) {
+            let jolt_ui::popup_menu::MenuEntry::Item(item) = entry else { continue };
+            if item.id == "Vcs.Log.ResumeIndexing" {
+                continue;
+            }
+            let jolt_ui::popup_menu::MenuIcon::Path(path) = item.icon.clone() else { continue };
+            let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path)
+                .dropdown(item.submenu.is_some())
+                .disabled(item.id == "Vcs.CherryPick");
+            corner = corner.button(button);
+        }
+
+        div()
+            .flex_none()
+            .h(px(FILTER_HEIGHT))
+            .pb(px(1.))
+            .flex()
+            .overflow_hidden()
+            // `MigLayout`'s "center" puts the 36 pixel text filter at the top and the toolbars a
+            // pixel down (35 and 34 pixels, the half pixel rounded down the row).
+            .child(text_filter)
+            .child(
+                div().mt(px(1.)).flex_shrink(1. / main_width).flex_basis(px(main_width)).min_w(px(MIN_TOOLBAR_WIDTH)).child(toolbar),
             )
-            .child(div().h(px(28.)).flex().items_center().gap(px(14.)).child(label("Branch")).child(label("User")).child(label("Date")))
+            .child(div().flex_1())
+            .child(div().mt(px(1.)).flex_none().child(corner))
             .into_any_element()
+    }
+
+    /// The author and date columns' widths (`VcsLogGraphTable.getColumnWidthFromData`): each the
+    /// widest of its first rows' texts with a "*" after it (`VcsLogStringCellRenderer`), plus the
+    /// cell's padding; the date column, the last, also takes the New UI's gap
+    /// (`VcsLogNewUiTableCellRenderer.getAdjustedWidth`). The table measures them once, as the
+    /// first rows arrive and before `VcsLogCommitsHighlighter.update` turns on the current user's
+    /// bold, so in the plain style.
+    fn column_widths(&self, now: &chrono::DateTime<Local>, window: &Window, cx: &App) -> (f32, f32) {
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), &font, size, window));
+        let rows = || self.commits.iter().take(MAX_ROWS_TO_CALC_WIDTH);
+        let author = rows().filter(|commit| !commit.author.is_empty()).map(|commit| width(&commit.author)).fold(0., f32::max);
+        let date = rows().map(|commit| width(&pretty_date(commit.author_time, now))).fold(0., f32::max);
+        (
+            (author + CELL_PADDING).min(MAX_DYNAMIC_COLUMN_WIDTH),
+            (date + CELL_PADDING + ADDITIONAL_GAP).min(MAX_DYNAMIC_COLUMN_WIDTH),
+        )
     }
 
     fn render_table(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -500,13 +605,23 @@ impl GitLogView {
         let merge_foreground = theme.color_or("VersionControl.Log.Commit.unmatchedForeground", 0x606060);
         let current_branch = theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336);
         let table_background = jolt_ui::current_theme::tool_window::background(theme);
-        let selection = theme.color_or("Table.selectionBackground", 0x2E436E);
+        // `VcsLogGraphTable.getSelectionBackground`: focused or not.
+        let selection = if self.table_focus.is_focused(window) {
+            theme.color_chain(&["VersionControl.Log.Commit.selectionBackground", "List.selectionBackground"], 0x2E436E)
+        } else {
+            theme.color_chain(&["VersionControl.Log.Commit.selectionInactiveBackground", "List.selectionInactiveBackground"], 0x393B40)
+        };
+        let hovered = theme.color_opt("VersionControl.Log.Commit.hoveredBackground");
+        // `VcsLogNewUiCellWrapper`: the selection, and the hover, as one rounded rectangle across
+        // the row, `INSETS` in from its outer columns' outer sides, its arc the popup selection's.
+        let selection_radius = px(theme.int("Popup.Selection.arc", 8) as f32 / 2.);
         // `DefaultColorGenerator`: the theme's saturation and brightness, as floats.
         let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
         let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
         // `GraphCommitCellUtil.getGraphWidth`: the lanes' and the gap's widths, each truncated.
         let text_x = GRAPH_X + (self.lanes as f32 * ELEMENT_WIDTH).floor() + GRAPH_TEXT_GAP.floor();
         let now = Local::now();
+        let (author_width, date_width) = self.column_widths(&now, window, cx);
         let rows: Vec<AnyElement> = self
             .commits
             .iter()
@@ -516,23 +631,33 @@ impl GitLogView {
                 let is_head = self.head.as_deref() == Some(commit.hash.as_str());
                 let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
                 let label = self.ref_label(&commit.hash);
-                let background = if self.selected == Some(index) {
-                    Some(selection)
-                } else if self.on_current_branch.contains(&index) {
-                    Some(current_branch)
-                } else {
-                    None
-                };
-                let row_background = background.unwrap_or(table_background);
+                let selected = self.selected == Some(index);
+                let background = self.on_current_branch.contains(&index).then_some(current_branch);
+                let unselected_background = background.unwrap_or(table_background);
+                let row_background = if selected { selection } else { unselected_background };
+                let hover = hovered_background(hovered, unselected_background);
+                let group = SharedString::from(format!("log-row-{index}"));
                 let is_me = self.me.as_deref() == Some(commit.author.as_str());
                 let date = pretty_date(commit.author_time, &now);
                 div()
                     .id(("log-row", index))
+                    .group(group.clone())
                     .relative()
                     .h(px(ROW_HEIGHT))
                     .w_full()
                     .flex()
                     .when_some(background, |row, color| row.bg(color))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(SELECTION_INSET))
+                            .right(px(SELECTION_INSET))
+                            .rounded(selection_radius)
+                            .when(selected, |d| d.bg(selection))
+                            .when(!selected, |d| d.group_hover(group.clone(), move |s| s.bg(hover))),
+                    )
                     .child(
                         div()
                             .relative()
@@ -562,12 +687,12 @@ impl GitLogView {
                                     .text_color(row_foreground)
                                     .child(commit.subject.clone()),
                             )
-                            .children(label.map(|label| render_label(label, background.unwrap_or(table_background), window, cx))),
+                            .children(label.map(|label| render_label(label, row_background, window, cx))),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .w(px(AUTHOR_WIDTH))
+                            .w(px(author_width))
                             .h_full()
                             .relative()
                             .child(
@@ -583,7 +708,7 @@ impl GitLogView {
                             ),
                     )
                     .child(
-                        div().flex_none().w(px(DATE_WIDTH)).h_full().relative().child(
+                        div().flex_none().w(px(date_width)).h_full().relative().child(
                             div()
                                 .absolute()
                                 .left(px(CELL_INSET))
@@ -594,11 +719,21 @@ impl GitLogView {
                                 .child(date),
                         ),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(index, cx)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        window.focus(&this.table_focus, cx);
+                        this.select(index, cx);
+                    }))
                     .into_any_element()
             })
             .collect();
-        div().id("log-table").flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element()
+        div()
+            .id("log-table")
+            .track_focus(&self.table_focus)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
     }
 
     fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -654,7 +789,7 @@ impl GitLogView {
                     .when_some(selected, |details, commit| {
                         // `CommitDetailsPanel`: the message in the editor font, then the hash and
                         // the author with a link to the email and the date.
-                        let date = Local.timestamp_opt(commit.author_time, 0).single().map(|d| d.format("%d/%m/%Y at %-I:%M %P").to_string()).unwrap_or_default();
+                        let date = Local.timestamp_opt(commit.author_time, 0).single().map(|d| d.format(&format!("%d/%m/%Y at {TIME_FORMAT}")).to_string()).unwrap_or_default();
                         details
                             .child(div().font(editor_font.clone()).font_weight(FontWeight::BOLD).text_color(foreground).child(commit.subject.clone()))
                             .child(div().mt(px(12.)).text_color(foreground).child(format!("{} {}", &commit.hash[..8.min(commit.hash.len())], commit.author)))
@@ -677,7 +812,7 @@ impl Render for GitLogView {
         }
         let strip = self.render_strip();
         let branches = self.render_branches(cx);
-        let filters = self.render_filters(cx);
+        let filters = self.render_filters(window, cx);
         let table = self.render_table(window, cx);
         let details = self.render_details(cx);
         div()
@@ -911,12 +1046,25 @@ fn paint_graph_row(
     }
 }
 
+/// `VcsLogGraphTable.getHoveredBackgroundColor`: the theme's hovered background, an opaque one as
+/// it is, else its color mixed with the row's by its alpha (`ColorUtil.mix`).
+fn hovered_background(hovered: Option<Hsla>, background: Hsla) -> Hsla {
+    let Some(hovered) = hovered else { return background };
+    if hovered.a >= 1. {
+        return hovered;
+    }
+    let (from, to) = (hovered.to_rgb(), background.to_rgb());
+    let balance = hovered.a;
+    let mix = |a: f32, b: f32| a + (b - a) * balance;
+    gpui::Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: 1. }.into()
+}
+
 /// `DateFormatUtil.formatPrettyDateTime`: moments or minutes ago, today or yesterday with the
 /// time, else the date and time.
 fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
     let Some(date) = Local.timestamp_opt(time, 0).single() else { return String::new() };
     let elapsed = now.timestamp() - time;
-    let clock = date.format("%-I:%M %P").to_string();
+    let clock = date.format(TIME_FORMAT).to_string();
     if (0..60).contains(&elapsed) {
         "Moments ago".into()
     } else if (60..3600).contains(&elapsed) {
@@ -929,4 +1077,39 @@ fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
     } else {
         format!("{}, {clock}", date.format("%d/%m/%Y"))
     }
+}
+
+/// The filters' widths together (`FilterComponent`: insets, name, gap, arrow).
+fn toolbar_items_width(names: &[&str], font: &gpui::Font, size: Pixels, window: &Window) -> f32 {
+    names
+        .iter()
+        .map(|name| FILTER_INSET + f32::from(jolt_ui::text_metrics::java_string_width(name, font, size, window)) + FILTER_ARROW_GAP + 16. + FILTER_INSET)
+        .sum()
+}
+
+/// A filter of the log (`VcsLogPopupComponent`): its name, then the arrow that opens its popup.
+/// With no value set the name is in the info color, in the label color under the mouse
+/// (`FilterComponent.setForeground`).
+fn filter_component(name: &'static str, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    let hovered = theme.color_or("Label.foreground", 0xD1D3D9);
+    div()
+        .id(SharedString::from(format!("log-filter-{name}")))
+        .text_color(theme.color_or("Label.infoForeground", 0x868A91))
+        .hover(move |style| style.text_color(hovered))
+        .h(px(25.))
+        .p(px(FILTER_INSET))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .h(px(metrics.height as f32))
+                .line_height(px(metrics.height as f32))
+                .whitespace_nowrap()
+                .child(name),
+        )
+        .child(div().w(px(FILTER_ARROW_GAP)))
+        .child(icon(general::CHEVRON_DOWN))
+        .into_any_element()
 }

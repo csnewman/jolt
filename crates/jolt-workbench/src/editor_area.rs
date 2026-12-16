@@ -16,7 +16,6 @@ use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, canvas, div, point, prelude::FluentBuilder as _, px,
-    size,
 };
 use jolt_editor::{Editor, EditorEvent, Opened};
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
@@ -49,6 +48,8 @@ pub struct EditorArea {
     context_menu: ContextMenu,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
     closed: Vec<PathBuf>,
+    /// Whether the Project tool window shows, which drops its line from the empty text.
+    project_view_visible: bool,
 }
 
 /// What the editor area asks of the window it is in.
@@ -76,6 +77,7 @@ impl EditorArea {
             focus_handle: cx.focus_handle(),
             context_menu: ContextMenu::default(),
             closed: Vec::new(),
+            project_view_visible: true,
         }
     }
 
@@ -161,6 +163,14 @@ impl EditorArea {
             None => None,
         };
         cx.notify();
+    }
+
+    /// Tells the empty text whether the Project tool window shows (`isToolwindowVisible`).
+    pub(crate) fn set_project_view_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.project_view_visible != visible {
+            self.project_view_visible = visible;
+            cx.notify();
+        }
     }
 
     /// The open files, in their tabs' order.
@@ -340,26 +350,7 @@ impl EditorArea {
         // Tabs that are neither selected nor hovered are dimmed (`EditorTabLabel.paintDimmed`).
         let dimmed = blend(editor_tabs::background(theme), text, editor_tabs::unselected_blend(theme));
         let alpha = editor_tabs::unselected_alpha(theme);
-        let (fill, border) = editor_tabs::pill_colors(theme, active, false, selected);
-        let (hover_fill, hover_border) = editor_tabs::pill_colors(theme, active, true, selected);
-
-        let pill = div()
-            .absolute()
-            .left(geometry.pill.origin.x)
-            .top(geometry.pill.origin.y)
-            .w(geometry.pill.size.width)
-            .h(geometry.pill.size.height)
-            .rounded(editor_tabs::pill_radius(theme))
-            .border_1()
-            .border_color(border.unwrap_or(gpui::transparent_black()))
-            .when_some(fill, |d, fill| d.bg(fill))
-            .group_hover(group.clone(), move |s| {
-                let s = s.border_color(hover_border.unwrap_or(gpui::transparent_black()));
-                match hover_fill {
-                    Some(fill) => s.bg(fill),
-                    None => s,
-                }
-            });
+        let pill = jolt_ui::islands_tab::pill(editor_tabs::row_height(theme), active, selected, group.clone(), theme);
 
         let close = div()
             .id(("close-tab", index))
@@ -491,7 +482,14 @@ impl EditorArea {
     /// shadow one pixel right and down.
     fn render_empty(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        // `DefaultEditorEmptyTextProvider`: Project View after Search Everywhere while the Project
+        // tool window is hidden (`appendToolWindow`).
+        let mut lines = EMPTY_TEXT_LINES.to_vec();
+        if !self.project_view_visible {
+            lines.insert(1, ("Project View", "⌘1"));
+        }
         let style = EmptyTextStyle {
+            lines,
             family: theme.ui_font_family.clone(),
             text: editor::empty_text_foreground(theme),
             shortcut: editor::empty_text_shortcut_foreground(theme),
@@ -530,9 +528,9 @@ impl Render for EditorArea {
     }
 }
 
-/// The lines of the empty editor area (`DefaultEditorEmptyTextProvider`): Search Everywhere, Project
-/// View (only while the Project tool window is hidden, not yet tracked here), Go to File, Recent
-/// Files, Navigation Bar, then the drop hint. The shortcuts are the macOS keymap's.
+/// The lines of the empty editor area (`DefaultEditorEmptyTextProvider`): Search Everywhere, Go to
+/// File, Recent Files, Navigation Bar, then the drop hint, Project View joining while its tool
+/// window is hidden. The shortcuts are the macOS keymap's.
 const EMPTY_TEXT_LINES: &[(&str, &str)] = &[
     ("Search Everywhere", "⇧ ⇧"),
     ("Go to File", "⇧⌘O"),
@@ -545,6 +543,7 @@ const EMPTY_TEXT_LINES: &[(&str, &str)] = &[
 const EMPTY_TEXT_LINE_SPACING: f32 = 1.8;
 
 struct EmptyTextStyle {
+    lines: Vec<(&'static str, &'static str)>,
     family: SharedString,
     text: Hsla,
     shortcut: Hsla,
@@ -554,7 +553,8 @@ struct EmptyTextStyle {
 impl EmptyTextStyle {
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let size = px(16.);
-        let font = jolt_ui::fonts::ui_font(&self.family);
+        // `paintEmptyText` sets the graphics up with `UISettings.setupAntialiasing`.
+        let font = jolt_ui::fonts::painter_font(&self.family);
         let metrics = FontMetrics::new(&self.family, size, FontWeight::NORMAL, cx);
         let shape = |text: String, color: Hsla, window: &Window| {
             let run = TextRun { len: text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
@@ -562,19 +562,19 @@ impl EmptyTextStyle {
         };
         // `FontMetrics.stringWidth` of each line without its shortcut tags.
         let java_width = |text: String, window: &Window| -> i32 {
-            f32::from(jolt_ui::text_metrics::java_string_width(&text, &font, size, window)) as i32
+            f32::from(jolt_ui::text_metrics::painter_string_width(&text, &font, size, window)) as i32
         };
         let line_text = |(action, shortcut): &(&str, &str)| {
             if shortcut.is_empty() { action.to_string() } else { format!("{action} {shortcut}") }
         };
-        let max_width = EMPTY_TEXT_LINES.iter().map(|line| java_width(line_text(line), window)).max().unwrap_or(0);
+        let max_width = self.lines.iter().map(|line| java_width(line_text(line), window)).max().unwrap_or(0);
 
         let width = f32::from(bounds.size.width) as i32;
         let height = f32::from(bounds.size.height) as i32;
         let x = (width - (max_width + 20)) / 2 + 10;
         let mut baseline = (height as f64 * 0.375) as i32;
         let line_height = metrics.line_height();
-        for (action, shortcut) in EMPTY_TEXT_LINES {
+        for (action, shortcut) in &self.lines {
             // The text before the shortcut keeps the space that separates them.
             let text = if shortcut.is_empty() { action.to_string() } else { format!("{action} ") };
             let origin = |dx: i32, dy: i32| {
@@ -600,7 +600,6 @@ impl EmptyTextStyle {
 /// Where the parts of a tab label go, from its top-left corner.
 struct TabGeometry {
     width: Pixels,
-    pill: Bounds<Pixels>,
     icon_x: Pixels,
     icon_y: Pixels,
     text_x: Pixels,
@@ -639,18 +638,8 @@ impl TabGeometry {
         let close_x = text_x + text_width + px(1.) + content.right;
         let width = close_x + icon_size + insets.right;
 
-        // `IslandsTabPainter.paintTab`.
-        let h_offset = editor_tabs::pill_h_offset(theme);
-        let full_height = editor_tabs::pill_height(theme);
-        let v_offset = (row_height - full_height).max(editor_tabs::pill_min_v_offset(theme));
-        let pill = Bounds::new(
-            point(h_offset, (v_offset / 2.).floor()),
-            size(width - h_offset * 2., row_height - v_offset),
-        );
-
         Self {
             width,
-            pill,
             icon_x,
             icon_y: px(icon_y as f32),
             text_x,

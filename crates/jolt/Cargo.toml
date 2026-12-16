@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 env_logger.workspace = true
+futures = "0.3"
 gpui.workspace = true
 gpui_platform.workspace = true
 jolt-actions.workspace = true
@@ -19,6 +20,8 @@ jolt-theme.workspace = true
 jolt-ui.workspace = true
 jolt-workbench.workspace = true
 log.workspace = true
+serde_json.workspace = true
+smallvec = "1"
 
 [features]
 # A control port for development (see `debug_port`): input events and frame captures over a Unix

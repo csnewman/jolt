@@ -75,6 +75,11 @@ impl ProjectView {
         view
     }
 
+    /// Whether the tree is scrolled away from its top, which draws the header's bottom line.
+    pub fn is_scrolled(&self, cx: &App) -> bool {
+        self.tree.read(cx).is_scrolled()
+    }
+
     /// Where a popup for the selection shows, in window coordinates.
     pub fn popup_location(&self, cx: &App) -> Option<gpui::Point<gpui::Pixels>> {
         self.tree.read(cx).popup_location()

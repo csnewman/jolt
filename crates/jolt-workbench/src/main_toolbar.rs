@@ -3,6 +3,7 @@
 // - platform/util/ui/src/com/intellij/util/ui/AvatarUtils.kt (project initials and avatar)
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsGradientPainter.kt
 // - platform/platform-impl/src/com/intellij/ide/ProjectWindowCustomizerService.kt (gradient colors)
+// - platform/platform-impl/src/com/intellij/ide/ProjectColorInfoManager.kt (the stored color)
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/ToolbarComboButtonUI.kt (widget layout)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/headertoolbar/MainToolbar.kt (button borders)
 // - platform/execution-impl/src/com/intellij/execution/ui/RedesignedRunWidget.kt (run widget layout)
@@ -34,15 +35,38 @@ const PROJECT_ICON_SIZE: f32 = 20.;
 pub struct MainToolbarModel {
     pub project_name: SharedString,
     pub branch: Option<SharedString>,
+    /// The color the project's workspace file stores (`ProjectColorInfo.associatedIndex`), 0 to 8.
+    pub stored_color: Option<usize>,
 }
 
+/// `RecentProjectColorPalette.COLOR_COUNT`.
+const COLOR_COUNT: usize = 9;
+
 impl MainToolbarModel {
-    /// The project's color, 1 to 9 (`RecentProject.Color<n>`). IntelliJ hands each new project the
-    /// next color and remembers it; until Jolt stores project settings, the name picks the color.
+    /// The project's color, 1 to 9 (`RecentProject.Color<n>`): the one its workspace file stores.
+    /// IntelliJ hands a project without one the next color and stores it; Jolt, which doesn't write
+    /// the workspace file, lets the name pick it.
     pub fn color_index(&self) -> usize {
+        if let Some(index) = self.stored_color {
+            return index + 1;
+        }
         let hash = self.project_name.bytes().fold(0u32, |hash, b| hash.wrapping_mul(31).wrapping_add(b as u32));
-        (hash % 9) as usize + 1
+        (hash % COLOR_COUNT as u32) as usize + 1
     }
+}
+
+/// The color index the project's `.idea/workspace.xml` stores: the `ProjectColorInfo` component
+/// holds JSON with an `associatedIndex` (`ProjectColorInfoManager`), -1 or out of range for none.
+pub fn stored_color_index(root: &std::path::Path) -> Option<usize> {
+    let workspace = std::fs::read_to_string(root.join(".idea/workspace.xml")).ok()?;
+    let start = workspace.find("<component name=\"ProjectColorInfo\">")?;
+    let component = &workspace[start..];
+    let component = &component[..component.find("</component>")?];
+    let json = component.replace("&quot;", "\"");
+    let key = json.find("\"associatedIndex\"")?;
+    let value = json[key + "\"associatedIndex\"".len()..].trim_start().strip_prefix(':')?.trim_start();
+    let digits: String = value.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+    digits.parse::<i64>().ok().filter(|index| (0..COLOR_COUNT as i64).contains(index)).map(|index| index as usize)
 }
 
 pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoElement + use<> {
@@ -469,5 +493,24 @@ mod compression_tests {
         assert_eq!(cut_text("master", 100, &measure), "master");
         assert_eq!(cut_text("master", 50, &measure), "mast...");
         assert_eq!(cut_text("Current File", 90, &measure), "Curren...");
+    }
+
+    #[test]
+    fn reads_the_stored_project_color() {
+        let dir = std::env::temp_dir().join(format!("jolt-color-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".idea")).unwrap();
+        let workspace = |index: &str| {
+            format!(
+                "<project version=\"4\">\n  <component name=\"ProjectColorInfo\">{{\n  &quot;associatedIndex&quot;: {index},\n  &quot;fromUser&quot;: false\n}}</component>\n</project>\n"
+            )
+        };
+        std::fs::write(dir.join(".idea/workspace.xml"), workspace("2")).unwrap();
+        assert_eq!(stored_color_index(&dir), Some(2));
+        std::fs::write(dir.join(".idea/workspace.xml"), workspace("-1")).unwrap();
+        assert_eq!(stored_color_index(&dir), None);
+        std::fs::write(dir.join(".idea/workspace.xml"), workspace("9")).unwrap();
+        assert_eq!(stored_color_index(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(stored_color_index(&dir), None);
     }
 }
