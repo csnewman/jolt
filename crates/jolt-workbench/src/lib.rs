@@ -11,6 +11,7 @@ mod log_graph;
 mod log_view;
 mod main_toolbar;
 mod project_view;
+mod rename_dialog;
 mod rollback_dialog;
 mod stage_tree;
 mod status_bar;

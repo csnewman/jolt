@@ -106,7 +106,9 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "Directory".into();
             item.enabled = true;
         }
-        "$Cut" | "$Copy" | "FindUsages" | "RenameElement" | "ReformatCode" | "OptimizeImports" | "SynchronizeCurrentFile" => {}
+        "$Cut" | "$Copy" | "FindUsages" | "ReformatCode" | "OptimizeImports" | "SynchronizeCurrentFile" => {}
+        // `RenameElementAction` on a file or folder: the Rename dialog.
+        "RenameElement" => item.enabled = true,
         // `CopyReferencePopup` performs itself: it lists the paths in a popup of its own.
         "CopyReferencePopupGroup" => {
             item.submenu = None;

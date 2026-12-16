@@ -5,6 +5,7 @@
 
 mod action_button;
 pub mod action_toolbar;
+pub mod alert_dialog;
 pub mod button;
 pub mod checkbox;
 pub mod colored_text;
@@ -22,6 +23,7 @@ pub mod status_text;
 pub mod text_field;
 pub mod text_metrics;
 pub mod title_panel;
+pub mod titled_separator;
 pub mod tree;
 mod theme;
 
@@ -48,6 +50,7 @@ pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> 
     scrollbar::watch_style(cx);
     combo_box::bind_keys(cx);
     dialog::bind_keys(cx);
+    alert_dialog::bind_keys(cx);
     Theme::set(theme_id, cx)
 }
 

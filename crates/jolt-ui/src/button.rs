@@ -27,6 +27,10 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct Button {
     id: ElementId,
     label: SharedString,
+    /// An icon in place of the text, in a square button (`FixedSizeButton`).
+    icon: Option<SharedString>,
+    /// A width the button grows to, as a preferred size set on it.
+    min_width: f32,
     default: bool,
     enabled: bool,
     on_click: Option<ClickHandler>,
@@ -34,12 +38,23 @@ pub struct Button {
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), default: false, enabled: true, on_click: None }
+        Self { id: id.into(), label: label.into(), icon: None, min_width: 0., default: false, enabled: true, on_click: None }
+    }
+
+    /// A square button with an icon (`FixedSizeButton`, as a browse button: `General.Ellipsis`).
+    pub fn icon(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
+        Self { icon: Some(icon.into()), ..Self::new(id, "") }
     }
 
     /// The dialog's default button (`DEFAULT_ACTION`), filled.
     pub fn default_button(mut self, default: bool) -> Self {
         self.default = default;
+        self
+    }
+
+    /// At least `width` wide (`setPreferredSize` on a wider button).
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
         self
     }
 
@@ -94,7 +109,7 @@ fn colors(theme: &Theme, default: bool, enabled: bool) -> Colors {
 
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let width = Self::width(&self.label, window, cx);
+        let width = if self.icon.is_some() { HEIGHT } else { Self::width(&self.label, window, cx).max(self.min_width) };
         let theme = cx.theme();
         let colors = colors(theme, self.default, self.enabled);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -126,6 +141,11 @@ impl RenderOnce for Button {
             .w(px(width))
             .h(px(HEIGHT))
             .child(body)
+            .children(self.icon.clone().map(|icon| {
+                // `BasicButtonUI` centers the icon in the body.
+                let offset = INSETS + ((28 - 16) / 2) as f32;
+                div().absolute().left(px(offset)).top(px(offset)).child(crate::icon(icon).disabled(!self.enabled))
+            }))
             .child(
                 div()
                     .absolute()

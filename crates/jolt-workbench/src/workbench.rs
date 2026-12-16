@@ -312,6 +312,7 @@ impl Workbench {
             }
             // `DeleteHandler`: the safe delete dialog, then the file to the trash.
             "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
+            "RenameElement" => self.show_rename(context.path.clone(), window, cx),
             "RevealIn" => context_menus::reveal(&context.path),
             // `CopyReferencePopup`: a list of what to copy, under the Project view's selection.
             "CopyReferencePopupGroup" => {
@@ -355,6 +356,8 @@ impl Workbench {
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
             help: true,
             focus: None,
+            error: None,
+            before_close: None,
         };
         jolt_ui::dialog::DialogWrapper::open(
             options,
@@ -374,6 +377,105 @@ impl Workbench {
             },
             cx,
         );
+    }
+
+    /// `RenameElementAction` on a file or folder (`PsiElementRenameHandler`): the Rename dialog, then
+    /// the rename. Preview needs the refactoring preview, which Jolt does not have yet.
+    fn show_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let content = cx.new(|cx| crate::rename_dialog::RenameDialog::new(&path, cx));
+        let content_size = content.read(cx).preferred_size(window, cx);
+        let focus = content.read(cx).name_focus(cx);
+        let (check, valid, result) = (content.downgrade(), content.downgrade(), content.clone());
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        let options = jolt_ui::dialog::DialogOptions {
+            title: "Rename".into(),
+            content: content.into(),
+            content_size,
+            buttons: vec![
+                jolt_ui::dialog::DialogButton::new("Cancel"),
+                jolt_ui::dialog::DialogButton::new("Preview").enabled_when(|_| false),
+                // `RefactoringDialog.validateButtons`.
+                jolt_ui::dialog::DialogButton::default("Refactor")
+                    .enabled_when(move |cx| valid.upgrade().is_some_and(|dialog| dialog.read(cx).error(cx).is_none())),
+            ],
+            help: true,
+            focus: Some(focus),
+            error: Some(std::rc::Rc::new(move |cx| check.upgrade().and_then(|dialog| dialog.read(cx).error(cx)))),
+            // `RefactoringDialog.doRefactorAction`: the rename runs while the dialog is open, which
+            // closes once it has gone ahead (`setPrepareSuccessfulSwingThreadCallback`).
+            before_close: Some(std::rc::Rc::new(move |closed, dialog_window, cx| {
+                if closed != jolt_ui::dialog::DialogResult::Button(2) || result.read(cx).is_unchanged(cx) {
+                    return true;
+                }
+                let (old, name) = (result.read(cx).path().to_path_buf(), result.read(cx).new_name(cx));
+                let dialog = dialog_window.window_handle();
+                cx.update_window(handle, |_, window, cx| workbench.update(cx, |this, cx| this.rename(old, name, dialog, window, cx)).unwrap_or(true))
+                    .unwrap_or(true)
+            })),
+        };
+        jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);
+    }
+
+    /// `RenameProcessor.preprocessUsages` for a file or folder, then the rename; whether the Rename
+    /// dialog closes. A file in the way may be overwritten (`CopyFilesOrDirectoriesHandler.checkFileExist`),
+    /// the dialog closing after either answer; a folder in the way stops it with the dialog open
+    /// (`PsiDirectoryImpl.checkSetName`).
+    fn rename(&mut self, old: PathBuf, name: String, dialog: gpui::AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let new = old.with_file_name(&name);
+        if !new.exists() || is_same_file(&old, &new) {
+            self.rename_now(&old, &new, cx);
+            return true;
+        }
+        if old.is_dir() {
+            crate::dialogs::show_refactoring_error("Rename", format!("Directory '{}' already exists.", new.display()), window, cx);
+            return false;
+        }
+        let directory = old.parent().map(|parent| parent.display().to_string()).unwrap_or_default();
+        let options = jolt_ui::alert_dialog::AlertOptions {
+            title: "Rename".into(),
+            message: format!("File '{name}' already exists in directory '{directory}'").into(),
+            options: vec!["Overwrite".into(), "Skip".into()],
+            default: 0,
+            icon: jolt_ui::alert_dialog::AlertIcon::Question,
+        };
+        let workbench = cx.weak_entity();
+        jolt_ui::alert_dialog::AlertDialog::show(
+            options,
+            window,
+            move |choice, cx| {
+                // Cancelled is skipped (`SkipOverwriteChoice.askUser`).
+                if choice == Some(0) {
+                    match std::fs::remove_file(&new) {
+                        Ok(()) => {
+                            workbench.update(cx, |this, cx| this.rename_now(&old, &new, cx)).ok();
+                        }
+                        Err(error) => log::error!("cannot delete {}: {error}", new.display()),
+                    }
+                }
+                cx.update_window(dialog, |_, window, _| window.remove_window()).ok();
+            },
+            cx,
+        );
+        false
+    }
+
+    /// `RenameProcessor` for a file or folder: renamed on disk, the move recorded in Git
+    /// (`GitVFSListener`), and the views following it.
+    fn rename_now(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        let new = new.to_path_buf();
+        if let Err(error) = std::fs::rename(old, &new) {
+            log::error!("cannot rename {} to {}: {error}", old.display(), new.display());
+            return;
+        }
+        if let Some(repository) = new.parent().and_then(jolt_git::Repository::discover)
+            && let Err(error) = repository.record_move(old, &new)
+        {
+            log::error!("cannot record the move of {} in Git: {error}", old.display());
+        }
+        self.editors.update(cx, |editors, cx| editors.renamed(old, &new, cx));
+        self.project_view.update(cx, |view, cx| view.select(&new, cx));
+        self.commit_view.update(cx, |view, cx| view.refresh(cx));
     }
 
     /// `RollbackChangesDialog.rollbackChanges`: the repository's changes, `include` (paths from its
@@ -396,6 +498,8 @@ impl Workbench {
             ],
             help: false,
             focus: Some(focus),
+            error: None,
+            before_close: None,
         };
         jolt_ui::dialog::DialogWrapper::open(
             options,
@@ -970,6 +1074,19 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     normal
+}
+
+/// Whether two paths name one file, as a change of case does on a case-insensitive file system.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    }
 }
 
 #[cfg(test)]

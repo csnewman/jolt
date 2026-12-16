@@ -9,14 +9,16 @@
 //! value 12 pixels in on the 21 pixel baseline, a chevron in the 31 pixel arrow area, and a popup
 //! list (`DarculaJBPopupComboPopup`) below it whose text lines up with the value.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, actions, anchored, deferred, div,
     px,
 };
 
+use crate::text_field::TextField;
 use crate::text_metrics::java_string_width;
-use crate::{ActiveTheme, FontMetrics};
+use crate::{ActiveTheme, FontMetrics, PerformAction};
 
 pub const HEIGHT: f32 = 34.;
 /// The focus room around the body (`DarculaComboBoxBorder`).
@@ -32,6 +34,15 @@ const POPUP_INSET: f32 = 8.;
 const POPUP_SHIFT: f32 = 4.;
 /// The popup's text, 16 pixels from its edge.
 const POPUP_TEXT_X: f32 = 16.;
+/// An item's icon and the gap after it (`listCellRenderer`).
+const ICON_SIZE: f32 = 16.;
+/// An editable combo box's editor: from the value's left to `ComboBox.padding`'s right before the
+/// arrow area, 8 pixels down and a line tall (`EditorComboBoxEditor`).
+const EDITOR_TOP: f32 = 8.;
+const EDITOR_RIGHT_PADDING: f32 = 6.;
+/// Where the editor's text sits below its top: the editor's ascent, measured on the reference
+/// build until the editor text field is ported.
+const EDITOR_BASELINE: i32 = 14;
 
 actions!(combo_box, [SelectNext, SelectPrevious, SelectFirst, SelectLast, Confirm, Cancel, TogglePopup]);
 
@@ -69,13 +80,21 @@ pub struct ComboBox {
     open: bool,
     hovered: Option<usize>,
     focus_handle: FocusHandle,
+    /// Icons before the items, by index.
+    icons: Vec<Option<SharedString>>,
+    /// An editable combo box's editor (`ComboBox.setEditable`): its text is the value, and choosing
+    /// an item puts the item in it.
+    editor: Option<gpui::Entity<TextField>>,
 }
 
 impl EventEmitter<ComboBoxEvent> for ComboBox {}
 
 impl Focusable for ComboBox {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.editor {
+            Some(editor) => editor.focus_handle(cx),
+            None => self.focus_handle.clone(),
+        }
     }
 }
 
@@ -90,7 +109,32 @@ impl ComboBox {
             open: false,
             hovered: None,
             focus_handle: cx.focus_handle(),
+            icons: Vec::new(),
+            editor: None,
         }
+    }
+
+    /// An editable combo box showing `text`, with `items` to choose from.
+    pub fn editable(items: Vec<SharedString>, text: &str, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            field.set_text(text, cx);
+            field.set_baseline(Some(EDITOR_BASELINE));
+            field
+        });
+        let selected = items.iter().position(|item| item.as_ref() == text).unwrap_or(0);
+        Self { editor: Some(editor), ..Self::new(items, selected, cx) }
+    }
+
+    /// The editor of an editable combo box.
+    pub fn editor(&self) -> Option<&gpui::Entity<TextField>> {
+        self.editor.as_ref()
+    }
+
+    /// Icons to show before the items, by index.
+    pub fn set_icons(&mut self, icons: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
+        self.icons = icons;
+        cx.notify();
     }
 
     /// A fixed width; by default the box is as wide as its widest item needs.
@@ -154,9 +198,12 @@ impl ComboBox {
             .items
             .iter()
             .enumerate()
-            .map(|(index, item)| match self.secondary.get(index).cloned().flatten() {
-                Some(secondary) => text(item) + LCR_GAP + text(&secondary),
-                None => text(item),
+            .map(|(index, item)| {
+                let icon = if self.icons.get(index).is_some_and(Option::is_some) { ICON_SIZE + LCR_GAP } else { 0. };
+                icon + match self.secondary.get(index).cloned().flatten() {
+                    Some(secondary) => text(item) + LCR_GAP + text(&secondary),
+                    None => text(item),
+                }
             })
             .fold(0., f32::max);
         let arrow_button = theme.int("Component.arrowAreaWidth", 23) as f32 + INSETS;
@@ -238,9 +285,37 @@ impl ComboBox {
         }
     }
 
+    /// The editor's keys (`BasicComboBoxUI`'s actions on an editable combo box): Down opens the
+    /// popup or moves down in it, Up moves up in it; Enter and Escape choose or close while it is
+    /// open, and otherwise go on to the dialog.
+    fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action.id.as_ref() {
+            "EditorDown" if self.open => self.move_hover(|from, _| from + 1, cx),
+            "EditorDown" => self.open(cx),
+            "EditorUp" if self.open => self.move_hover(|from, _| from.saturating_sub(1), cx),
+            "EditorEnter" if self.open => {
+                let index = self.hovered.unwrap_or(self.selected);
+                self.choose(index, window, cx);
+            }
+            "EditorEscape" if self.open => {
+                self.open = false;
+                cx.notify();
+            }
+            _ => cx.propagate(),
+        }
+    }
+
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
-        window.focus(&self.focus_handle, cx);
+        let focus = self.focus_handle(cx);
+        window.focus(&focus, cx);
+        if let (Some(editor), Some(item)) = (&self.editor, self.items.get(index)) {
+            let item = item.clone();
+            editor.update(cx, |field, cx| {
+                field.set_text(&item, cx);
+                field.move_to_end(cx);
+            });
+        }
         if index != self.selected {
             self.selected = index;
             cx.emit(ComboBoxEvent::Changed(index));
@@ -263,8 +338,12 @@ impl Render for ComboBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.preferred_width(window, cx);
         let theme = cx.theme();
+        let editable = self.editor.is_some();
         let colors = Colors {
-            background: if self.enabled {
+            // An editable box shows its editor's background (`DarculaComboBoxUI.paint`).
+            background: if self.enabled && editable {
+                theme.color_or("TextField.background", 0x191A1C)
+            } else if self.enabled {
                 theme.color_or("ComboBox.nonEditableBackground", 0x26282C)
             } else {
                 theme.color_or("ComboBox.disabledBackground", 0x191A1C)
@@ -287,7 +366,8 @@ impl Render for ComboBox {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let focused = self.enabled && (self.focus_handle.is_focused(window) || self.open);
+        let editor_focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).is_focused(window));
+        let focused = self.enabled && (self.focus_handle.is_focused(window) || self.open || editor_focused);
         // The current value's renderer (a `JLabel`) fills `rectangleForCurrentValue`: inside the
         // insets and `ComboBox.padding` (1 above and below), its text centered as Swing centers.
         let value_baseline = metrics.label_baseline(INSETS as i32 + 1, (HEIGHT - 2. * INSETS) as i32 - 2);
@@ -338,12 +418,37 @@ impl Render for ComboBox {
                     .w(px(width - ARROW_WIDTH))
                     .h(px(HEIGHT))
                     .overflow_hidden()
-                    .child(text(self.selected_text(), VALUE_X, value_baseline, colors.text))
-                    .children(
-                        secondary_x(self.selected, VALUE_X)
-                            .map(|(secondary, x)| text(secondary, x, value_baseline, if self.enabled { grey } else { colors.text })),
-                    ),
+                    .map(|area| match &self.editor {
+                        Some(editor) => area.child(
+                            div()
+                                .absolute()
+                                .left(px(VALUE_X))
+                                .top(px(EDITOR_TOP))
+                                .w(px(width - ARROW_WIDTH - VALUE_X - EDITOR_RIGHT_PADDING))
+                                .h(metrics.line_height().max(px(metrics.height as f32)))
+                                .child(editor.clone()),
+                        ),
+                        None => {
+                            let icon = self.icons.get(self.selected).cloned().flatten();
+                            let value_x = if icon.is_some() { VALUE_X + ICON_SIZE + LCR_GAP } else { VALUE_X };
+                            area.children(icon.map(|icon| {
+                                div()
+                                    .absolute()
+                                    .left(px(VALUE_X))
+                                    .top(px((HEIGHT - ICON_SIZE) / 2.))
+                                    .child(crate::icon(icon).disabled(!self.enabled))
+                            }))
+                            .child(text(self.selected_text(), value_x, value_baseline, colors.text))
+                            .children(secondary_x(self.selected, value_x).map(|(secondary, x)| {
+                                text(secondary, x, value_baseline, if self.enabled { grey } else { colors.text })
+                            }))
+                        }
+                    }),
             )
+            // An editable box's arrow area is a button, divided from the editor by a line.
+            .when(editable, |combo| {
+                combo.child(div().absolute().left(px(width - ARROW_WIDTH)).top(px(INSETS)).w(px(1.)).h(px(28.)).bg(colors.border))
+            })
             .child(
                 div()
                     .absolute()
@@ -360,21 +465,36 @@ impl Render for ComboBox {
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
                 .on_action(cx.listener(Self::toggle_popup));
-            combo = combo.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus_handle, cx);
-                    this.open = !this.open;
-                    this.hovered = Some(this.selected);
-                    cx.notify();
-                }),
-            );
+            let toggle = cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                let focus = this.focus_handle(cx);
+                window.focus(&focus, cx);
+                this.open = !this.open;
+                this.hovered = Some(this.selected);
+                cx.notify();
+            });
+            if editable {
+                // The editor takes clicks on the value; the arrow button opens the popup.
+                combo = combo.on_action(cx.listener(Self::perform)).child(
+                    div()
+                        .id("combo-arrow")
+                        .absolute()
+                        .left(px(width - ARROW_WIDTH))
+                        .top_0()
+                        .w(px(ARROW_WIDTH))
+                        .h(px(HEIGHT))
+                        .on_mouse_down(MouseButton::Left, toggle),
+                );
+            } else {
+                combo = combo.on_mouse_down(MouseButton::Left, toggle);
+            }
         }
         if self.open {
+            let icon_width = |index: usize| if self.icons.get(index).is_some_and(Option::is_some) { ICON_SIZE + LCR_GAP } else { 0. };
             let widest = self
                 .items
                 .iter()
-                .map(|item| f32::from(java_string_width(item, &font, size, window)))
+                .enumerate()
+                .map(|(index, item)| icon_width(index) + f32::from(java_string_width(item, &font, size, window)))
                 .fold(0., f32::max);
             let popup_width = (width + 2. * POPUP_SHIFT).max(widest + 2. * POPUP_TEXT_X);
             let hovered = self.hovered.unwrap_or(self.selected);
@@ -403,8 +523,13 @@ impl Render for ComboBox {
                             .bg(colors.selection),
                     );
                 }
-                row.child(text(item, POPUP_TEXT_X, popup_baseline, colors.text))
-                    .children(secondary_x(index, POPUP_TEXT_X).map(|(secondary, x)| text(secondary, x, popup_baseline, grey)))
+                let icon = self.icons.get(index).cloned().flatten();
+                let text_x = if icon.is_some() { POPUP_TEXT_X + ICON_SIZE + LCR_GAP } else { POPUP_TEXT_X };
+                row.children(icon.map(|icon| {
+                    div().absolute().left(px(POPUP_TEXT_X)).top(px((POPUP_ROW - ICON_SIZE) / 2.)).child(crate::icon(icon))
+                }))
+                .child(text(item, text_x, popup_baseline, colors.text))
+                .children(secondary_x(index, text_x).map(|(secondary, x)| text(secondary, x, popup_baseline, grey)))
             });
             let popup = div()
                 .id("combo-popup")

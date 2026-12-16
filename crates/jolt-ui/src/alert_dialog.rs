@@ -1,0 +1,294 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/ui/messages/AlertMessagesManager.kt.
+
+//! A message dialog (`Messages.showDialog` as `AlertMessagesManager` shows it in the New UI): an
+//! undecorated window with the 28 pixel icon at the left; the bold title, the message wrapped to
+//! the window's width and the buttons at the right; placed a quarter of the way down the window it
+//! belongs to. Escape cancels; Enter performs the default option.
+
+use gpui::{
+    App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Render, SharedString, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, actions, div, point, px, size,
+};
+
+use crate::button::Button;
+use crate::text_metrics::java_string_width;
+use crate::{ActiveTheme, FontMetrics, button};
+
+/// The content pane's border (`createContentPaneBorder`): 20 around, less the buttons' insets at
+/// the bottom and right.
+const TOP: f32 = 20.;
+const LEFT: f32 = 20.;
+const BOTTOM: f32 = 20. - button::INSETS;
+const RIGHT: f32 = 20. - button::INSETS;
+const ICON_SIZE: f32 = 28.;
+/// The gap after the icon, and between the title, the message and the buttons.
+const ICON_GAP: f32 = 12.;
+const TEXT_GAP: f32 = 8.;
+/// The buttons' top border (`emptyTop(14 - insets.top)`) and the gap between them.
+const BUTTONS_TOP: f32 = 14. - button::INSETS;
+const BUTTON_GAP: f32 = 12.;
+/// A button's text padding (`createJButtonForAction`: at least 20 each side).
+const BUTTON_TEXT_PADDING: f32 = 20.;
+
+actions!(alert_dialog, [CancelAlert, ConfirmAlert]);
+
+const KEY_CONTEXT: &str = "AlertDialog";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", CancelAlert, Some(KEY_CONTEXT)), KeyBinding::new("enter", ConfirmAlert, Some(KEY_CONTEXT))]);
+}
+
+/// The icon at the dialog's left (`getIcon`: `General.*Dialog`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertIcon {
+    Information,
+    Question,
+    Warning,
+    Error,
+}
+
+impl AlertIcon {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Information => "expui/general/informationDialog.svg",
+            Self::Question => "expui/general/questionDialog.svg",
+            Self::Warning => "expui/general/warningDialog.svg",
+            Self::Error => "expui/general/errorDialog.svg",
+        }
+    }
+}
+
+/// What a message dialog shows (`Messages.showDialog`'s arguments).
+pub struct AlertOptions {
+    pub title: SharedString,
+    pub message: SharedString,
+    /// The options, as `Messages` orders them; macOS shows them reversed (`sortActionsOnMac`).
+    pub options: Vec<SharedString>,
+    pub default: usize,
+    pub icon: AlertIcon,
+}
+
+type CloseHandler = Box<dyn FnOnce(Option<usize>, &mut App)>;
+
+pub struct AlertDialog {
+    title: SharedString,
+    lines: Vec<SharedString>,
+    options: Vec<SharedString>,
+    default: usize,
+    icon: AlertIcon,
+    on_close: Option<CloseHandler>,
+    focus_handle: FocusHandle,
+}
+
+impl Focusable for AlertDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+fn title_metrics(cx: &App) -> FontMetrics {
+    let theme = cx.theme();
+    // `JBFont.h4`: the label font a pixel bigger, bold.
+    FontMetrics::new(&theme.ui_font_family, theme.ui_font_size + px(1.), FontWeight::BOLD, cx)
+}
+
+fn message_metrics(cx: &App) -> FontMetrics {
+    let theme = cx.theme();
+    FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx)
+}
+
+/// An option's button width (`createJButtonForAction`): at least 78, and its text at least 20
+/// pixels from the button's left edge (`UIUtil.getButtonTextHorizontalOffset`, which centers the
+/// text in the width less the right inset), grown evenly on both sides.
+fn button_width(label: &str, window: &Window, cx: &App) -> f32 {
+    let theme = cx.theme();
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let text = f32::from(java_string_width(label, &font, theme.ui_font_size, window)) as i32;
+    let width = Button::width(label, window, cx) as i32;
+    let minimum = 72 + 2 * button::INSETS as i32;
+    if width < minimum {
+        return minimum as f32;
+    }
+    let offset = (width - button::INSETS as i32 - text) / 2;
+    let grow = (BUTTON_TEXT_PADDING as i32 - offset).max(0);
+    (width + 2 * grow) as f32
+}
+
+/// The message's lines at `width` (`withWordWrapViewFactory`): words fill a line while they fit;
+/// a word too long for a line of its own breaks where the line is full.
+fn wrap(message: &str, width: f32, window: &Window, cx: &App) -> Vec<SharedString> {
+    let theme = cx.theme();
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let measure = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+    let mut lines = Vec::new();
+    for paragraph in message.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if measure(&candidate) <= width {
+                line = candidate;
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line).into());
+            }
+            let mut rest = word;
+            while measure(rest) > width {
+                let fits = rest.char_indices().map(|(index, c)| index + c.len_utf8()).take_while(|&end| measure(&rest[..end]) <= width).last();
+                let end = fits.unwrap_or_else(|| rest.chars().next().map_or(rest.len(), char::len_utf8));
+                lines.push(rest[..end].to_owned().into());
+                rest = &rest[end..];
+            }
+            line = rest.to_owned();
+        }
+        lines.push(line.into());
+    }
+    lines
+}
+
+impl AlertDialog {
+    /// Shows a message dialog over `parent` (`AlertDialog.show`); `on_close` runs with the chosen
+    /// option, or none when it was cancelled.
+    pub fn show(options: AlertOptions, parent: &Window, on_close: impl FnOnce(Option<usize>, &mut App) + 'static, cx: &mut App) {
+        let buttons_width: f32 = options.options.iter().map(|option| button_width(option, parent, cx)).sum::<f32>()
+            + BUTTON_GAP * options.options.len().saturating_sub(1) as f32;
+        // `calculateInitialSize`: 370 wide for a short message and few buttons, else 440, or as
+        // wide as many buttons need.
+        let side = LEFT + ICON_SIZE + ICON_GAP + RIGHT;
+        let message_width = if buttons_width > 348. {
+            buttons_width.min(450.)
+        } else {
+            let width = if buttons_width <= 278. && options.message.chars().count() <= 130 { 370. } else { 440. };
+            width - side
+        };
+        let width = side + message_width;
+        let lines = wrap(&options.message, message_width, parent, cx);
+        let title = title_metrics(cx);
+        let message = message_metrics(cx);
+        let height = TOP
+            + title.height as f32
+            + TEXT_GAP
+            + lines.len() as f32 * message.height as f32
+            + TEXT_GAP
+            + BUTTONS_TOP
+            + button::HEIGHT
+            + BOTTOM;
+        let window_size = size(px(width), px(height));
+        // macOS: centered across the window, a quarter of the way down it.
+        let parent_bounds = parent.bounds();
+        let origin = point(
+            parent_bounds.origin.x + (parent_bounds.size.width - window_size.width) / 2.,
+            parent_bounds.origin.y + parent_bounds.size.height * 0.25,
+        );
+        let bounds = Bounds::new(point(origin.x.round(), origin.y.round()), window_size);
+        let window_options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Undecorated, with a popup's border (`setUndecorated`, `PopupBorder`).
+            titlebar: None,
+            kind: WindowKind::PopUp,
+            is_movable: true,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let AlertOptions { title, options, default, icon, .. } = options;
+        let on_close: CloseHandler = Box::new(on_close);
+        cx.open_window(window_options, move |window, cx| {
+            let dialog = cx.new(|cx| Self { title, lines, options, default, icon, on_close: Some(on_close), focus_handle: cx.focus_handle() });
+            window.focus(&dialog.focus_handle(cx), cx);
+            dialog
+        })
+        .detach();
+    }
+
+    fn close(&mut self, choice: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(on_close) = self.on_close.take() {
+            on_close(choice, cx);
+        }
+        window.remove_window();
+    }
+
+    fn cancel(&mut self, _: &CancelAlert, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(None, window, cx);
+    }
+
+    fn confirm(&mut self, _: &ConfirmAlert, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(Some(self.default), window, cx);
+    }
+}
+
+impl Render for AlertDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let background = theme.color_chain(&["AlertDialog.background", "Panel.background"], 0x26282C);
+        let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
+        let border = theme.color_chain(&["Popup.borderColor", "Component.borderColor"], 0x33353B);
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let title = title_metrics(cx);
+        let message = message_metrics(cx);
+        let text_x = LEFT + ICON_SIZE + ICON_GAP;
+        let message_top = TOP + title.height as f32 + TEXT_GAP;
+        let buttons_top = message_top + self.lines.len() as f32 * message.height as f32 + TEXT_GAP + BUTTONS_TOP;
+        // `sortActionsOnMac` reverses the options; the buttons sit at the right.
+        let mut order: Vec<usize> = (0..self.options.len()).collect();
+        if cfg!(target_os = "macos") {
+            order.reverse();
+        }
+        let buttons = order.into_iter().enumerate().flat_map(|(position, index)| {
+            let gap = (position > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
+            let label = self.options[index].clone();
+            let width = button_width(&label, window, cx);
+            let element = div()
+                .w(px(width))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .child(
+                    Button::new(("alert-button", index), label)
+                        .default_button(index == self.default)
+                        .min_width(width)
+                        .on_click(cx.listener(move |this, _, window, cx| this.close(Some(index), window, cx))),
+                )
+                .into_any_element();
+            gap.into_iter().chain(std::iter::once(element))
+        });
+        let size = theme.ui_font_size;
+        let line = |text: SharedString, top: f32, metrics: FontMetrics, weight: FontWeight| {
+            let size = if weight == FontWeight::BOLD { size + px(1.) } else { size };
+            div()
+                .absolute()
+                .left(px(text_x))
+                .top(metrics.top_for_baseline(metrics.label_baseline(top as i32, metrics.height)))
+                .line_height(metrics.line_height())
+                .whitespace_nowrap()
+                .font_weight(weight)
+                .text_size(size)
+                .child(text)
+        };
+        div()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::confirm))
+            .size_full()
+            .relative()
+            .rounded(px(10.))
+            .bg(background)
+            .font(font)
+            .text_color(foreground)
+            .child(div().absolute().left(px(LEFT)).top(px(TOP)).child(crate::icon(self.icon.path()).size(px(ICON_SIZE))))
+            .child(line(self.title.clone(), TOP, title, FontWeight::BOLD))
+            .children(
+                self.lines
+                    .iter()
+                    .enumerate()
+                    .map(|(index, text)| line(text.clone(), message_top + index as f32 * message.height as f32, message, FontWeight::NORMAL)),
+            )
+            .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
+            // The window's border, over the content's outer pixels as the system draws it.
+            .child(div().absolute().inset_0().rounded(px(10.)).border_1().border_color(border))
+    }
+}

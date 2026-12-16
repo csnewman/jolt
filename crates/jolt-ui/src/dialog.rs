@@ -10,7 +10,7 @@
 
 use gpui::{
     AnyView, App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, SharedString, Size, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    KeyBinding, ParentElement, Pixels, Render, SharedString, Size, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
     div, point, px, size,
 };
 
@@ -28,6 +28,10 @@ const SOUTH_TOP: f32 = 8.;
 const BUTTON_GAP: f32 = 6.;
 /// The help button's width (`createHelpButton`: a 28 pixel square in the buttons' height).
 const HELP_WIDTH: f32 = 28.;
+/// The error text's label insets (`ErrorText.createErrorTextBorder`: 16 above, 8 below, 1 each side).
+const ERROR_TOP: f32 = 16.;
+const ERROR_BOTTOM: f32 = 8.;
+const ERROR_SIDE: f32 = 1.;
 
 actions!(dialog, [CancelDialog, ConfirmDialog]);
 
@@ -49,6 +53,11 @@ pub struct DialogButton {
 }
 
 type EnabledCheck = dyn Fn(&App) -> bool;
+/// What is wrong with the dialog's input, read as it renders (`setErrorText`).
+pub type ErrorCheck = dyn Fn(&App) -> Option<SharedString>;
+/// Whether the dialog may close with a result, asked before it does (`doOKAction` keeping the
+/// dialog open); it gets the dialog's window.
+pub type CloseCheck = dyn Fn(DialogResult, &mut Window, &mut App) -> bool;
 
 impl DialogButton {
     pub fn new(label: impl Into<SharedString>) -> Self {
@@ -84,6 +93,11 @@ pub struct DialogWrapper {
     content: AnyView,
     buttons: Vec<DialogButton>,
     help: bool,
+    error: Option<std::rc::Rc<ErrorCheck>>,
+    before_close: Option<std::rc::Rc<CloseCheck>>,
+    /// The window's size without an error, and whether it has grown to show one.
+    size: Size<Pixels>,
+    error_shown: bool,
     on_close: Option<CloseHandler>,
     focus_handle: FocusHandle,
 }
@@ -105,6 +119,10 @@ pub struct DialogOptions {
     pub help: bool,
     /// The component that has the focus when the dialog opens (`getPreferredFocusedComponent`).
     pub focus: Option<FocusHandle>,
+    /// The error to show above the buttons, if any; the dialog grows to show it.
+    pub error: Option<std::rc::Rc<ErrorCheck>>,
+    /// Asked before the dialog closes; it stays open when this says no.
+    pub before_close: Option<std::rc::Rc<CloseCheck>>,
 }
 
 impl DialogWrapper {
@@ -132,10 +150,21 @@ impl DialogWrapper {
             is_minimizable: false,
             ..Default::default()
         };
-        let DialogOptions { title, content, buttons, help, focus, .. } = options;
+        let DialogOptions { title, content, buttons, help, focus, error, before_close, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
         cx.open_window(window_options, move |window, cx| {
-            let dialog = cx.new(|cx| Self { title, content, buttons, help, on_close: Some(on_close), focus_handle: cx.focus_handle() });
+            let dialog = cx.new(|cx| Self {
+                title,
+                content,
+                buttons,
+                help,
+                error,
+                before_close,
+                size: window_size,
+                error_shown: false,
+                on_close: Some(on_close),
+                focus_handle: cx.focus_handle(),
+            });
             let focus = focus.unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
             dialog
@@ -145,6 +174,11 @@ impl DialogWrapper {
 
     /// Closes the dialog with a result (`DialogWrapper.close`).
     pub fn close(&mut self, result: DialogResult, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before_close) = self.before_close.clone()
+            && !before_close(result, window, cx)
+        {
+            return;
+        }
         if let Some(on_close) = self.on_close.take() {
             on_close(result, cx);
         }
@@ -180,7 +214,20 @@ pub fn title_bar(title: SharedString, cx: &App) -> impl IntoElement {
 }
 
 impl Render for DialogWrapper {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let error = self.error.as_ref().and_then(|error| error(cx));
+        let metrics = {
+            let theme = cx.theme();
+            crate::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx)
+        };
+        let error_height = ERROR_TOP + metrics.height as f32 + ERROR_BOTTOM;
+        // The dialog grows by the error's height while it shows one (`ErrorText`'s listener).
+        if error.is_some() != self.error_shown {
+            self.error_shown = error.is_some();
+            let grown = if self.error_shown { px(error_height) } else { px(0.) };
+            let size = size(self.size.width, self.size.height + grown);
+            window.defer(cx, move |window, _| window.resize(size));
+        }
         let theme = cx.theme();
         let background = theme.color_or("Panel.background", 0x191A1C);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -212,6 +259,22 @@ impl Render for DialogWrapper {
             .text_size(size)
             .child(title_bar(self.title.clone(), cx))
             .child(div().flex_1().min_h_0().px(px(INSET_X)).pt(px(INSET_Y)).child(self.content.clone()))
+            .children(error.map(|error| {
+                div()
+                    .flex_none()
+                    .h(px(error_height))
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(INSET_X + ERROR_SIDE))
+                            .top(metrics.top_for_baseline(metrics.label_baseline(ERROR_TOP as i32, metrics.height)))
+                            .line_height(metrics.line_height())
+                            .whitespace_nowrap()
+                            .text_color(theme.color_or("Label.errorForeground", 0xF0717A))
+                            .child(error),
+                    )
+            }))
             // `SouthPanel`: the help button at the left (its 28 pixels centered in the buttons'
             // height), the actions at the right.
             .child(

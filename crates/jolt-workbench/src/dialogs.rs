@@ -4,12 +4,15 @@
 // - platform/lang-impl/src/com/intellij/ide/util/DeleteUtil.kt (generateSafeDeleteWarningMessage)
 // - platform/lang-impl/src/com/intellij/ide/util/DeleteHandler.java
 // - platform/platform-util-io/src/com/intellij/util/io/TrashBin.java
+// - platform/lang-api/src/com/intellij/refactoring/util/RefactoringMessageDialog.java
 
 //! The IDE's dialogs for files.
 
 use std::path::PathBuf;
 
-use gpui::{App, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
+use gpui::{
+    App, AppContext as _, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size,
+};
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics};
@@ -139,4 +142,66 @@ fn trash_context() -> trash::TrashContext {
         context.set_delete_method(DeleteMethod::NsFileManager);
     }
     context
+}
+
+/// The icon `RefactoringMessageDialog` shows for an error (`OptionPane.errorIcon`), and its gap.
+const MESSAGE_ICON: f32 = 28.;
+const MESSAGE_GAP: f32 = 10.;
+
+/// `RefactoringMessageDialog`'s north panel: the icon, then the message's lines (`MultiLineLabelUI`)
+/// centered beside it.
+struct RefactoringMessage {
+    lines: Vec<SharedString>,
+}
+
+impl RefactoringMessage {
+    fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        let text = self.lines.iter().map(|line| f32::from(java_string_width(line, &font, theme.ui_font_size, window))).fold(0., f32::max);
+        size(MESSAGE_ICON + MESSAGE_GAP + text, MESSAGE_ICON.max((metrics.height as usize * self.lines.len()) as f32))
+    }
+}
+
+impl Render for RefactoringMessage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = self.preferred_size(window, cx).height;
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        // The label fills the panel's height, its lines centered in it as Swing centers.
+        let text_height = metrics.height * self.lines.len() as i32;
+        let top = (height as i32 - text_height) / 2;
+        div()
+            .relative()
+            .size_full()
+            .child(div().absolute().left_0().top_0().child(jolt_ui::icon("expui/general/errorDialog.svg").size(px(MESSAGE_ICON))))
+            .children(self.lines.iter().enumerate().map(|(index, line)| {
+                div()
+                    .absolute()
+                    .left(px(MESSAGE_ICON + MESSAGE_GAP))
+                    .top(metrics.top_for_baseline(top + index as i32 * metrics.height + metrics.ascent))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
+                    .child(line.clone())
+            }))
+    }
+}
+
+/// `CommonRefactoringUtil.showErrorMessage`: a refactoring that cannot go on says why.
+pub(crate) fn show_refactoring_error(title: &str, message: String, window: &mut Window, cx: &mut App) {
+    let content = RefactoringMessage { lines: message.lines().map(|line| SharedString::from(line.to_owned())).collect() };
+    let content_size = content.preferred_size(window, cx);
+    let options = jolt_ui::dialog::DialogOptions {
+        title: title.to_owned().into(),
+        content: cx.new(|_| content).into(),
+        content_size,
+        buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
+        help: true,
+        focus: None,
+        error: None,
+        before_close: None,
+    };
+    jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);
 }

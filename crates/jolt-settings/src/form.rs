@@ -311,12 +311,13 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
         y += top_gap;
         previous_bottom = bottom_gap;
 
-        // A group's title: the label, and its line from 6 pixels after the text to the edge.
+        // A group's title (`TitledSeparator`): the label, and its line from 6 pixels after the
+        // text to the edge.
         if let Some(title) = row.separator {
             let theme = cx.theme();
             let indent = row.indent as f32 * INDENT;
             let label = Cell::label(title, window, cx);
-            let line_x = indent + label.width + SMALL_GAP;
+            let line_x = indent + label.width + jolt_ui::titled_separator::SEPARATOR_LEFT_INSET;
             let height = label.height + 2. * COMPONENT_GAP;
             let bounds = gpui::Bounds::new(gpui::point(indent, y + COMPONENT_GAP), gpui::size(label.width, label.height));
             if let Some((hole, area)) = crate::spotlight::hole(&label.search, bounds, Padding::default(), cx) {
@@ -325,7 +326,8 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
             placed.push((label.element, indent, y + COMPONENT_GAP, label.width, label.height));
             let line_width = fill.map_or(0., |fill| (fill - line_x).max(0.));
             let line = div().h(px(1.)).w(px(line_width)).bg(theme.color_or("Group.separatorColor", 0x33353B));
-            placed.push((line.into_any_element(), line_x, y + COMPONENT_GAP + 9., line_width, 1.));
+            let line_y = y + COMPONENT_GAP + jolt_ui::titled_separator::TitledSeparator::line_offset(cx);
+            placed.push((line.into_any_element(), line_x, line_y, line_width, 1.));
             width = width.max(indent + label.width);
             y += height;
             continue;

@@ -119,6 +119,17 @@ impl EditorArea {
         }
     }
 
+    /// Follows a file or folder that moved from `old` to `new`: its editors, and those of the
+    /// files in it, show the new path and name (the virtual file keeps its editors as it is renamed).
+    pub(crate) fn renamed(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            let Ok(rest) = tab.path.strip_prefix(old) else { continue };
+            tab.path = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
+            tab.name = tab.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
+        }
+        cx.notify();
+    }
+
     /// The caret position widget's text for the active editor.
     pub fn position_text(&self, cx: &App) -> Option<String> {
         match &self.tabs.get(self.active?)?.content {

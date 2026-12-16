@@ -135,7 +135,14 @@ fn perform(id: &str, cx: &mut App) {
             jolt_settings::save(cx);
             cx.refresh_windows();
         }
-        _ => log::info!("action {id} is not ported yet"),
+        // Nothing handles it: the keystroke's next binding gets its turn, as a dialog's Enter after
+        // an editor's in a text field.
+        _ => {
+            if !jolt_editor::ACTIONS.contains(&id) {
+                log::info!("action {id} is not ported yet");
+            }
+            cx.propagate();
+        }
     }
 }
 

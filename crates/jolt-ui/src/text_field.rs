@@ -51,6 +51,8 @@ pub struct TextField {
     align_right: bool,
     /// The placeholder is a `JBTextField`'s empty text, see [`Self::set_empty_text`].
     empty_text: bool,
+    /// The text's baseline below the top, when the owner places it.
+    baseline: Option<i32>,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -77,6 +79,7 @@ impl TextField {
             undo: Vec::new(),
             align_right: false,
             empty_text: false,
+            baseline: None,
         }
     }
 
@@ -92,6 +95,18 @@ impl TextField {
         self.marked = None;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
+    }
+
+    /// Selects the characters from `start` to `end`, the caret at `end`.
+    pub fn select_range(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
+        self.anchor = Some(start.min(self.len()));
+        self.caret = end.min(self.len());
+        cx.notify();
+    }
+
+    /// Puts the caret after the text, nothing selected.
+    pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
+        self.move_to(self.len(), false, cx);
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -111,6 +126,12 @@ impl TextField {
     pub fn set_empty_text(&mut self, text: impl Into<SharedString>) {
         self.placeholder = text.into();
         self.empty_text = true;
+    }
+
+    /// Puts the text's baseline `baseline` pixels below the field's top, as a component that lays
+    /// its text out itself does (an editor's ascent); by default it is centered as Swing centers.
+    pub fn set_baseline(&mut self, baseline: Option<i32>) {
+        self.baseline = baseline;
     }
 
     pub fn set_align_right(&mut self, align_right: bool) {
@@ -289,6 +310,7 @@ impl Render for TextField {
         let scroll_x = self.scroll_x;
         let align_right = self.align_right;
         let empty_text = self.empty_text;
+        let fixed_baseline = self.baseline;
         // `StatusText.DEFAULT_ATTRIBUTES`: grayed (`NamedColorUtil.getInactiveTextColor`).
         let empty_text_color = theme.color_or("Component.infoForeground", 0x73767C);
         let focus_handle = self.focus_handle.clone();
@@ -332,7 +354,11 @@ impl Render for TextField {
                         };
                         let shaped = window.text_system().shape_line(shown.into(), style.font_size, &[run], None);
                         let height = f32::from(bounds.size.height) as i32;
-                        let baseline = if style.top_aligned { metrics.ascent } else { metrics.string_y(height) };
+                        let baseline = match fixed_baseline {
+                            Some(baseline) => baseline,
+                            None if style.top_aligned => metrics.ascent,
+                            None => metrics.string_y(height),
+                        };
                         let top = bounds.origin.y + metrics.top_for_baseline(baseline);
                         // Right-aligned text ends a caret's width before the edge.
                         let align = if align_right { (bounds.size.width - shaped.width - px(1.)).max(px(0.)) } else { px(0.) };

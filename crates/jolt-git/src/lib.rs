@@ -270,6 +270,45 @@ impl Repository {
         self.run(&mut command).map(|_| ())
     }
 
+    /// The tracked files at or under `path`, relative to the root (`git ls-files`).
+    pub fn tracked_files(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let output = self.run(self.git().args(["ls-files", "-z", "--"]).arg(path))?;
+        Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|line| !line.is_empty()).map(PathBuf::from).collect())
+    }
+
+    /// Records in the index a file or folder that moved from `old` to `new` on disk
+    /// (`GitVFSListener.performMoveRename`): its tracked files leave the index at their old paths
+    /// (`git rm --ignore-unmatch --cached -r`) and enter it at their new ones (`git add`); a change of
+    /// case alone is `git mv -f`, which case-insensitive file systems need.
+    pub fn record_move(&self, old: &Path, new: &Path) -> Result<()> {
+        // The root is the resolved path git reports; the paths may go through a link to it.
+        let relative = |path: &Path| -> PathBuf {
+            if let Ok(rest) = path.strip_prefix(&self.root) {
+                return rest.to_path_buf();
+            }
+            let resolved = path.parent().and_then(|parent| parent.canonicalize().ok()).zip(path.file_name());
+            resolved
+                .and_then(|(parent, name)| parent.join(name).strip_prefix(&self.root).ok().map(Path::to_path_buf))
+                .unwrap_or_else(|| path.to_path_buf())
+        };
+        let (old, new) = (relative(old), relative(new));
+        let tracked = self.tracked_files(&old)?;
+        if tracked.is_empty() {
+            return Ok(());
+        }
+        let case_only = old != new && old.to_string_lossy().to_lowercase() == new.to_string_lossy().to_lowercase();
+        if case_only {
+            return self.run(self.git().args(["mv", "-f", "--"]).arg(&old).arg(&new)).map(|_| ());
+        }
+        let added: Vec<PathBuf> =
+            tracked.iter().map(|path| match path.strip_prefix(&old) {
+                Ok(rest) if !rest.as_os_str().is_empty() => new.join(rest),
+                _ => new.clone(),
+            }).collect();
+        self.add(&added)?;
+        self.run(self.git().args(["rm", "--ignore-unmatch", "--cached", "-r", "-q", "--"]).args(&tracked)).map(|_| ())
+    }
+
     /// Stashes the changes (`GitStashSilentlyAction`: `git stash push`).
     pub fn stash(&self) -> Result<()> {
         self.run(self.git().args(["stash", "push"])).map(|_| ())
@@ -751,6 +790,37 @@ mod tests {
         changes.sort();
         assert_eq!(changes, [("a.txt".into(), FileStatus::Modified), ("b.txt".into(), FileStatus::Deleted)]);
         assert_eq!(status.unversioned, [PathBuf::from("c.txt")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn records_moves_in_the_index() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-move-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dir")).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("x.txt"), "x\n").unwrap();
+        std::fs::write(dir.join("dir/a.txt"), "a\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(dir.join("dir/untracked.txt"), "u\n").unwrap();
+
+        let repository = Repository::discover(&dir).unwrap();
+        std::fs::rename(dir.join("x.txt"), dir.join("y.txt")).unwrap();
+        repository.record_move(&dir.join("x.txt"), &dir.join("y.txt")).unwrap();
+        std::fs::rename(dir.join("dir"), dir.join("moved")).unwrap();
+        repository.record_move(&dir.join("dir"), &dir.join("moved")).unwrap();
+        let status = git(&["status", "--porcelain"]);
+        let mut lines: Vec<&str> = status.lines().collect();
+        lines.sort();
+        assert_eq!(lines, ["?? moved/untracked.txt", "R  dir/a.txt -> moved/a.txt", "R  x.txt -> y.txt"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
