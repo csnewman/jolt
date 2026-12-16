@@ -12,3 +12,4 @@ ToolsBundle
 UIBundle
 VcsBundle
 VcsLogBundle
+GitBundle

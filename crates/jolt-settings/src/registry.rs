@@ -58,6 +58,7 @@ const PROJECT_PAGES: &[&str] = &[
     "inlay.hints",
     "editor.reader.mode",
     "project.propVCSSupport.Mappings",
+    "vcs.Git",
     "actions.on.save",
 ];
 
@@ -131,6 +132,7 @@ const PAGES: &[PageDecl] = &[
     page("Shelf.Project.Settings", "project.propVCSSupport.Mappings", 0, VCS, "shelf.tab"),
     page("file.status.colors", "project.propVCSSupport.Mappings", 0, APPLICATION, "title.file.status.colors"),
     page("vcs.log", "project.propVCSSupport.Mappings", 0, "messages.VcsLogBundle", "vcs.log.settings.group.title"),
+    page("vcs.Git", "project.propVCSSupport.Mappings", 0, "messages.GitBundle", "settings.git.option.group"),
     // Languages & Frameworks.
     page("analysis.ignore.defaults", "language", 0, "messages.LangBundle", "analysis.ignore.settings.defaults.display.name"),
     // Tools.
@@ -338,7 +340,7 @@ mod tests {
         let vcs = tree.iter().find(|node| node.id == "project.propVCSSupport.Mappings").unwrap();
         assert_eq!(
             names(&vcs.children),
-            ["Changelists", "Commit", "Confirmation", "Directory Mappings", "File Status Colors", "Issue Navigation", "Log", "Shelf"]
+            ["Changelists", "Commit", "Confirmation", "Directory Mappings", "File Status Colors", "Git", "Issue Navigation", "Log", "Shelf"]
         );
         assert!(editor.description.as_deref().unwrap().starts_with("Personalize source code appearance"));
     }
