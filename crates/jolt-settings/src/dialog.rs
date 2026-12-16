@@ -755,7 +755,7 @@ impl SettingsDialog {
         let allow_scroll = self.spotlight_scrolls.clone();
         canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
                 let holes = holes.borrow();
                 if let Some(first) = holes.first()
                     && allow_scroll.get()
@@ -766,7 +766,7 @@ impl SettingsDialog {
                     let target = (center - bounds.size.height / 2.).clamp(px(0.), scroll.max_offset().y.max(px(0.)));
                     if target != -offset.y {
                         scroll.set_offset(point(offset.x, -target));
-                        window.refresh();
+                        jolt_ui::refresh_after_draw(window, cx);
                         return;
                     }
                 }

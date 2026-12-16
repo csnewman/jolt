@@ -911,12 +911,12 @@ impl GitLogView {
     fn render_commit_details(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (measured, measured_height) = (self.details_width.clone(), self.details_height.clone());
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 if measured.get() != width || measured_height.get() != height {
                     measured.set(width);
                     measured_height.set(height);
-                    window.refresh();
+                    jolt_ui::refresh_after_draw(window, cx);
                 }
             },
             |_, _, _, _| {},

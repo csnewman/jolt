@@ -257,15 +257,14 @@ impl RenderOnce for ActionToolbar {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        measured.update(cx, |state, _| {
-                            if state.bounds != Some(bounds) {
-                                let resized = state.bounds.map(|old| old.size) != Some(bounds.size);
-                                state.bounds = Some(bounds);
-                                if resized {
-                                    window.refresh();
-                                }
-                            }
+                        let resized = measured.update(cx, |state, _| {
+                            let resized = state.bounds.map(|old| old.size) != Some(bounds.size);
+                            state.bounds = Some(bounds);
+                            resized
                         });
+                        if resized {
+                            crate::refresh_after_draw(window, cx);
+                        }
                     },
                     |_, _, _, _| {},
                 )

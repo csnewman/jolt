@@ -792,6 +792,8 @@ impl<T: TreeId> Render for Tree<T> {
             .id("tree")
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_next))
@@ -826,8 +828,11 @@ impl<T: TreeId> Render for Tree<T> {
                 // An opaque scroll bar takes its width from the viewport.
                 .pr(bar_room)
                 .w_full()
-                .h(px(self.size.height) - horizontal_room),
+                .flex_1()
+                .min_h_0(),
             )
+            // An opaque horizontal bar's room below the rows.
+            .child(div().flex_none().h(horizontal_room))
             .child(
                 canvas(
                     move |bounds, _, cx| {

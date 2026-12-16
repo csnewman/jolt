@@ -68,6 +68,16 @@ pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> 
 
 /// A toolbar separator (`ActionToolbarImpl.MySeparator`) among buttons outside an
 /// [`action_toolbar::ActionToolbar`], such as a tool window header's.
+/// Draws the window again once this draw is over. A layout measured while drawing (a canvas's
+/// prepaint) asks for this: gpui ignores `Window::refresh` while drawing, which would leave the
+/// layout stale until the next input event.
+pub fn refresh_after_draw(window: &gpui::Window, cx: &mut App) {
+    let handle = window.window_handle();
+    cx.defer(move |cx| {
+        handle.update(cx, |_, window, _| window.refresh()).ok();
+    });
+}
+
 pub fn toolbar_separator(theme: &Theme) -> impl IntoElement {
     toolbar_separator_sized(gpui::px(action_toolbar::BUTTON_HEIGHT), theme)
 }

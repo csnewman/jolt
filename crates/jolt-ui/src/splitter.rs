@@ -161,14 +161,14 @@ impl RenderOnce for Splitter {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        measured.update(cx, |state, _| {
-                            if state.bounds.map(|old| old.size) != Some(bounds.size) {
-                                state.bounds = Some(bounds);
-                                window.refresh();
-                            } else {
-                                state.bounds = Some(bounds);
-                            }
+                        let resized = measured.update(cx, |state, _| {
+                            let resized = state.bounds.map(|old| old.size) != Some(bounds.size);
+                            state.bounds = Some(bounds);
+                            resized
                         });
+                        if resized {
+                            crate::refresh_after_draw(window, cx);
+                        }
                     },
                     move |bounds, _, window, cx| {
                         if !dragged.read(cx).dragging {

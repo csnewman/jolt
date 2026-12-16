@@ -191,9 +191,12 @@ impl State {
                 }
                 "capture" => {
                     let path = args.first().ok_or("expected PATH")?;
-                    // The display link stops while the screen is locked: draw the frame here.
-                    window.refresh();
-                    window.draw(cx).clear(cx);
+                    // The display link stops while the screen is locked: draw the frame here, twice,
+                    // as a layout measured while drawing settles on the frame after.
+                    for _ in 0..2 {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    }
                     let image = window.render_to_image().map_err(|error| error.to_string())?;
                     image.save(path).map_err(|error| error.to_string())?;
                     return Ok(format!("{}x{}", image.width(), image.height()));
