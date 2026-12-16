@@ -145,6 +145,9 @@ impl ComboBox {
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
         self.open &= enabled;
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |field, cx| field.set_enabled(enabled, cx));
+        }
         cx.notify();
     }
 
@@ -169,8 +172,12 @@ impl ComboBox {
         self.selected
     }
 
-    pub fn selected_text(&self) -> SharedString {
-        self.items.get(self.selected).cloned().unwrap_or_default()
+    /// The value: an editable box's editor text, else the selected item.
+    pub fn selected_text(&self, cx: &App) -> SharedString {
+        match &self.editor {
+            Some(editor) => SharedString::from(editor.read(cx).text().to_owned()),
+            None => self.items.get(self.selected).cloned().unwrap_or_default(),
+        }
     }
 
     pub fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -438,7 +445,7 @@ impl Render for ComboBox {
                                     .top(px((HEIGHT - ICON_SIZE) / 2.))
                                     .child(crate::icon(icon).disabled(!self.enabled))
                             }))
-                            .child(text(self.selected_text(), value_x, value_baseline, colors.text))
+                            .child(text(self.items.get(self.selected).cloned().unwrap_or_default(), value_x, value_baseline, colors.text))
                             .children(secondary_x(self.selected, value_x).map(|(secondary, x)| {
                                 text(secondary, x, value_baseline, if self.enabled { grey } else { colors.text })
                             }))

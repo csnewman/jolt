@@ -53,6 +53,8 @@ pub struct TextField {
     empty_text: bool,
     /// The text's baseline below the top, when the owner places it.
     baseline: Option<i32>,
+    /// A disabled field shows its text in the inactive color (`TextField.inactiveForeground`).
+    enabled: bool,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -74,6 +76,7 @@ impl TextField {
             focus_handle: cx.focus_handle(),
             scroll_x: px(0.),
             style: None,
+            enabled: true,
             layout: None,
             dragging: false,
             undo: Vec::new(),
@@ -136,6 +139,14 @@ impl TextField {
 
     pub fn set_align_right(&mut self, align_right: bool) {
         self.align_right = align_right;
+    }
+
+    /// Enables or disables the field: a disabled one shows its text in the inactive color.
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.enabled != enabled {
+            self.enabled = enabled;
+            cx.notify();
+        }
     }
 
     pub fn set_style(&mut self, style: TextFieldStyle) {
@@ -291,7 +302,7 @@ impl TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let style = self.style.clone().unwrap_or_else(|| TextFieldStyle {
+        let mut style = self.style.clone().unwrap_or_else(|| TextFieldStyle {
             font: crate::fonts::ui_font(&theme.ui_font_family),
             font_size: theme.ui_font_size,
             color: theme.color_or("TextField.foreground", 0xDFE1E5),
@@ -301,6 +312,9 @@ impl Render for TextField {
             top_aligned: false,
             placeholder_only_focused: false,
         });
+        if !self.enabled {
+            style.color = theme.color_or("TextField.inactiveForeground", 0x6F737A);
+        }
         let focused = self.focus_handle.is_focused(window);
         let entity = cx.entity();
         let text = self.text.clone();

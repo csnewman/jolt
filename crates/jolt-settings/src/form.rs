@@ -96,13 +96,23 @@ impl Cell {
 
     /// `JLabel` text, 17 pixels tall with its baseline at 13.
     pub fn label(text: impl Into<SharedString>, window: &Window, cx: &App) -> Self {
+        Self::label_enabled(text, true, window, cx)
+    }
+
+    /// A label for a component, enabled with it (the Kotlin UI DSL's `Cell.label`, whose label
+    /// follows its component's `enabledIf`).
+    pub fn label_enabled(text: impl Into<SharedString>, enabled: bool, window: &Window, cx: &App) -> Self {
         let text = text.into();
         let text_for_search = text.clone();
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let width = f32::from(java_string_width(&text, &font, theme.ui_font_size, window));
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let color = theme.color_or("Label.foreground", 0xD1D3D9);
+        let color = if enabled {
+            theme.color_or("Label.foreground", 0xD1D3D9)
+        } else {
+            theme.color_or("Label.disabledForeground", 0x6F737A)
+        };
         let element = div()
             .relative()
             .w(px(width))

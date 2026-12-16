@@ -26,6 +26,8 @@ use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::text::message;
 
 const IDE: &str = "messages.IdeBundle";
+/// `EditableSchemesCombo.COMBO_WIDTH`.
+const SCHEMES_COMBO_WIDTH: f32 = 200.;
 /// The themes Jolt bundles, by their ids (`LafManager.lafComboBoxModel`).
 const THEMES: &[&str] = &[jolt_theme_ids::DARK, jolt_theme_ids::LIGHT];
 /// `UISettings` font sizes (`UIUtil.getStandardFontSizes`).
@@ -216,10 +218,14 @@ impl AppearancePage {
         let theme_id = cx.theme().id().to_owned();
         let selected = THEMES.iter().position(|id| *id == theme_id).unwrap_or(0);
         let theme = cx.new(|cx| ComboBox::new(THEMES.iter().map(|id| SharedString::from(*id)).collect(), selected, cx));
-        // The editor color scheme the theme brings (`EditorSchemesPanel`).
+        // The editor color scheme the theme brings (`EditorSchemesPanel`), its combo
+        // `EditableSchemesCombo.COMBO_WIDTH` wide; the theme's own scheme has the grey "Theme
+        // default" after its name (`SchemesComboRenderer`).
+        let theme_default = message(IDE, "scheme.theme.default", cx);
         let scheme = cx.new(|cx| {
             let mut combo = ComboBox::new(vec![SharedString::from(theme_id.clone())], 0, cx);
-            combo.set_width(200.);
+            combo.set_width(SCHEMES_COMBO_WIDTH);
+            combo.set_secondary(vec![Some(theme_default)], cx);
             combo
         });
         let custom = CustomFont::current(cx.theme());
@@ -239,8 +245,9 @@ impl AppearancePage {
             combo
         });
         let size_index = FONT_SIZES.iter().position(|size| *size == custom.size.as_ref()).unwrap_or(5);
+        // `fontSizeComboBox`: editable, over `UIUtil.getStandardFontSizes`.
         let font_size = cx.new(|cx| {
-            let mut combo = ComboBox::new(FONT_SIZES.iter().map(|size| SharedString::from(*size)).collect(), size_index, cx);
+            let mut combo = ComboBox::editable(FONT_SIZES.iter().map(|size| SharedString::from(*size)).collect(), FONT_SIZES[size_index], cx);
             combo.set_width(92.);
             combo.set_enabled(custom.enabled, cx);
             combo
@@ -278,7 +285,7 @@ impl AppearancePage {
         CustomFont {
             enabled: self.custom_font,
             family: self.families.get(self.font_family.read(cx).selected()).cloned().unwrap_or_default(),
-            size: self.font_size.read(cx).selected_text(),
+            size: self.font_size.read(cx).selected_text(cx),
         }
     }
 
@@ -392,16 +399,30 @@ impl Render for AppearancePage {
         theme_cell.is_panel = true;
         theme_cell.align_top = true;
 
-        // `EditorSchemesPanel`: the label, 10 pixels, the scheme combo.
+        // `AbstractSchemesPanel.createControlsPanel`: the label, 10 pixels, the scheme combo, 4
+        // pixels, the toolbar of the scheme actions (`ShowSchemesActionsListAction`, a gear that
+        // shows them in a popup), and 9 pixels; centered across the row as `BoxLayout` centers.
+        const LABEL_GAP: f32 = 10.;
+        const TOOLBAR_GAP: f32 = 4.;
+        const AFTER_TOOLBAR: f32 = 9.;
         let scheme_label = Cell::label(message(IDE, "combobox.editor.color.scheme", cx), window, cx);
-        let scheme_width = 200.;
+        let combo_x = scheme_label.width + LABEL_GAP;
+        let toolbar_x = combo_x + SCHEMES_COMBO_WIDTH + TOOLBAR_GAP;
+        let button_height = jolt_ui::action_toolbar::BUTTON_HEIGHT;
+        let schemes_width = toolbar_x + jolt_ui::action_toolbar::BUTTON_WIDTH + AFTER_TOOLBAR;
         let schemes = div()
             .relative()
-            .w(px(scheme_label.width + 10. + scheme_width))
+            .w(px(schemes_width))
             .h(px(34.))
             .child(div().absolute().left_0().top(px(9.)).child(scheme_label.element))
-            .child(div().absolute().left(px(scheme_label.width + 10.)).top_0().child(self.scheme.clone()));
-        let schemes_width = scheme_label.width + 10. + scheme_width;
+            .child(div().absolute().left(px(combo_x)).top_0().child(self.scheme.clone()))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(toolbar_x))
+                    .top(px(((34. - button_height) / 2.).floor()))
+                    .child(jolt_ui::ActionButton::new("scheme-actions", "expui/general/settings.svg").dropdown(true)),
+            );
         let mut schemes_cell = Cell::new(schemes, schemes_width, 34., crate::form::Padding::default(), None);
         schemes_cell.is_panel = true;
         schemes_cell.align_top = true;
@@ -511,7 +532,7 @@ impl Render for AppearancePage {
             Row::new(vec![
                 Cell::checkbox(custom, custom_width).gap(SMALL_GAP).searchable(custom_text),
                 Cell::combo(self.font_family.clone(), 272.).searchable_items(items(&self.font_family, cx)),
-                Cell::label(message(IDE, "label.font.size", cx), window, cx),
+                Cell::label_enabled(message(IDE, "label.font.size", cx), self.custom_font, window, cx),
                 Cell::field(self.font_size.clone(), 92.).searchable_items(items(&self.font_size, cx)),
             ])
             .top_gap(SMALL_ROW_GAP),
