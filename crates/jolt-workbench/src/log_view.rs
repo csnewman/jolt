@@ -620,7 +620,7 @@ impl GitLogView {
             let tree = self.changes_tree.read(cx);
             (!tree.rows().is_empty(), matches!(tree.selected(), Some(NodeId::File(..))))
         };
-        let toolbar = ActionToolbar::new()
+        let toolbar = ActionToolbar::new("log-changes-toolbar")
             .height(36.)
             .button(ActionButton::new("log-diff", "expui/vcs/diff.svg").disabled(!change_selected))
             .button(ActionButton::new("log-revert", "expui/vcs/revert.svg").disabled(!change_selected))

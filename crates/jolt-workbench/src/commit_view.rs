@@ -167,12 +167,16 @@ impl CommitView {
         let view = cx.weak_entity();
         let changes_layout = TreeLayout::with_insets(cx, TREE_INSET_X, 1. + TREE_INSET_Y, TREE_INSET_Y);
         let changes_tree = cx.new(|cx| {
+            let width_view = view.clone();
             let view = view.clone();
             let renderer = move |row: &TreeRow<Node>, state: CellState, _: &mut Window, cx: &mut App| match view.upgrade() {
                 Some(view) => view.read(cx).change_cell(&row.id, state, view.downgrade(), cx),
                 None => div().into_any_element(),
             };
             let mut tree = Tree::new(changes_layout, renderer, cx);
+            tree.set_cell_width(move |row, window, cx| {
+                width_view.upgrade().map_or(0., |view| view.read(cx).change_cell_width(&row.id, window, cx))
+            });
             tree.expand_all_of([Node::Changes], cx);
             tree
         });
@@ -184,12 +188,17 @@ impl CommitView {
         .detach();
         let stage_layout = TreeLayout::with_insets(cx, TREE_INSET_X, TREE_INSET_Y, TREE_INSET_Y);
         let stage_tree = cx.new(|cx| {
+            let width_view = view.clone();
             let view = view.clone();
             let renderer = move |row: &TreeRow<NodeId>, state: CellState, window: &mut Window, cx: &mut App| match view.upgrade() {
                 Some(view) => view.read(cx).stage_cell(&row.id, state, view.downgrade(), window, cx),
                 None => div().into_any_element(),
             };
-            Tree::new(stage_layout, renderer, cx).smart_expander(true)
+            let mut tree = Tree::new(stage_layout, renderer, cx).smart_expander(true);
+            tree.set_cell_width(move |row, window, cx| {
+                width_view.upgrade().map_or(0., |view| view.read(cx).stage_cell_width(&row.id, window, cx))
+            });
+            tree
         });
         cx.subscribe(&stage_tree, |this, _, event: &TreeEvent<NodeId>, cx| match event {
             TreeEvent::Activated(NodeId::File(_, _, path)) => cx.emit(OpenFile(this.absolute(path))),
@@ -549,7 +558,7 @@ impl CommitView {
                 this.update(cx, handler).ok();
             }
         };
-        ActionToolbar::new()
+        ActionToolbar::new("stage-toolbar")
             .button(ActionButton::new("stage-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx))))
             .button(
                 ActionButton::new("stage-add-tracked", general::ADD)
@@ -571,6 +580,12 @@ impl CommitView {
     /// A cell of the staging tree (`ChangesBrowserNodeRenderer` with `HoverChangesTree`'s button):
     /// no check boxes, the module and folders with their icons and counts, and on the row under
     /// the mouse or the selected one a button at the row's end that stages or unstages its files.
+    /// A staging tree row's width: its text (`ChangesBrowserNodeRenderer`).
+    fn stage_cell_width(&self, id: &NodeId, window: &Window, cx: &App) -> f32 {
+        let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return 0. };
+        stage_tree::node_cell(node, |path| file_icon_for(&self.absolute(path)), 0., cx.theme()).preferred_width(window, cx)
+    }
+
     fn stage_cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, window: &Window, cx: &App) -> AnyElement {
         let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return div().into_any_element() };
         let theme = cx.theme();
@@ -625,7 +640,7 @@ impl CommitView {
                 this.update(cx, handler).ok();
             }
         };
-        ActionToolbar::new()
+        ActionToolbar::new("changes-toolbar")
             .button(ActionButton::new("changes-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx))))
             .button(ActionButton::new("changes-revert", "expui/vcs/revert.svg"))
             .button(ActionButton::new("changes-diff", "expui/vcs/diff.svg"))
@@ -647,11 +662,25 @@ impl CommitView {
     /// node as `ChangesBrowserNodeRenderer` draws it: a group's name and its count, a file's name
     /// in its status color and the folder it is in.
     fn change_cell(&self, node: &Node, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> AnyElement {
+        let cell = self.change_text_cell(node, state.row_height, cx);
+        let check_node = node.clone();
+        crate::changes_ui::inclusion_cell(self.inclusion(node), cell, state.row_height, move |cx| {
+            view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
+        })
+    }
+
+    /// A changes tree row's width: its check box and its text (`ChangesTreeCellRenderer`).
+    fn change_cell_width(&self, node: &Node, window: &Window, cx: &App) -> f32 {
+        crate::changes_ui::CHECKBOX_WIDTH + self.change_text_cell(node, 0., cx).preferred_width(window, cx)
+    }
+
+    /// The text of a changes tree row (`ChangesBrowserNodeRenderer`).
+    fn change_text_cell(&self, node: &Node, row_height: f32, cx: &App) -> ColoredCell {
         let theme = cx.theme();
         let grey = window_theme::info_foreground(theme);
         let thin_space = " \u{2009}";
-        let cell = ColoredCell::new(state.row_height);
-        let cell = match node {
+        let cell = ColoredCell::new(row_height);
+        match node {
             Node::Changes => cell
                 .append(Fragment::bold("Changes", tree::foreground(theme)))
                 .append(Fragment::new(format!("{thin_space}{}", files_count(self.status.changes.len())), grey)),
@@ -668,11 +697,7 @@ impl CommitView {
                     .append(Fragment::new(name, status_color(status, theme)))
                     .append(Fragment::new(format!("{thin_space}{}", presentable_parent(&self.root, path)), grey))
             }
-        };
-        let check_node = node.clone();
-        crate::changes_ui::inclusion_cell(self.inclusion(node), cell, state.row_height, move |cx| {
-            view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
-        })
+        }
     }
 
     /// The commit legend (`CommitLegendComponent`) at the status row's right: what the commit
@@ -787,11 +812,20 @@ impl CommitView {
                     .pr(px(12.))
                     .pt(px(3.))
                     .flex()
-                    .child(Button::new("commit", "Commit").on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))))
-                    .child(Button::new("commit-and-push", "Commit and Push…"))
+                    .overflow_hidden()
+                    // `MigLayout("[left]0[left, fill]push[pref:pref, right]")`: the commit button,
+                    // the primary actions shrinking (and clipped) to what is left, and the
+                    // options at the right end at their own width.
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(Button::new("commit", "Commit").on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))),
+                    )
+                    .child(div().flex_shrink(1.).min_w_0().overflow_hidden().child(Button::new("commit-and-push", "Commit and Push…")))
                     .child(div().flex_1())
                     .child(
                         div()
+                            .flex_none()
                             .mt(px(5.))
                             .w(px(jolt_ui::action_toolbar::BUTTON_WIDTH))
                             .h(px(jolt_ui::action_toolbar::BUTTON_HEIGHT))

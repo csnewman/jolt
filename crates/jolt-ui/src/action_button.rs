@@ -12,9 +12,9 @@ use gpui::{
 use crate::current_theme::action_button;
 use crate::{ActiveTheme, icon};
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-#[derive(IntoElement)]
+#[derive(IntoElement, Clone)]
 pub struct ActionButton {
     id: ElementId,
     icon: SharedString,
@@ -108,7 +108,7 @@ impl ActionButton {
     }
 
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -150,7 +150,7 @@ impl RenderOnce for ActionButton {
         }
         button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if let Some(handler) = self.on_click {
-            button = button.on_click(handler);
+            button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
         if self.dropdown {
             let icon_size = self.icon_size;

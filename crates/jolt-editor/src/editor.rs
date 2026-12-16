@@ -1467,6 +1467,9 @@ impl Frame {
             // An embedded editor's placeholder while it is empty (`EditorImpl.setPlaceholder`),
             // in the grayed text color.
             if let Some(placeholder) = self.embedded.clone().filter(|_| self.document.len_chars() == 0) {
+                // `layoutCompoundLabel` clips it to the editor's inner width.
+                let available = f32::from(text_area.origin.x + text_area.size.width - text_x);
+                let placeholder = jolt_ui::text_metrics::clip_string(&placeholder, available, &self.font, self.font_size, window).into();
                 let shaped = self.shape(placeholder, self.font_size, self.colors.placeholder, window);
                 let baseline = f32::from(line_top(0)) as i32 + self.metrics.ascent;
                 let origin = point(text_x, text_metrics.top_for_baseline(baseline));

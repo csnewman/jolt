@@ -176,7 +176,7 @@ impl Render for RollbackDialog {
         let has_rows = !self.tree.read(cx).rows().is_empty();
         let expand = self.tree.downgrade();
         let collapse = self.tree.downgrade();
-        let toolbar = ActionToolbar::new()
+        let toolbar = ActionToolbar::new("rollback-toolbar")
             .button(ActionButton::new("rollback-diff", "expui/vcs/diff.svg").disabled(true))
             .separator()
             .button(ActionButton::new("rollback-view-options", "expui/general/show.svg").dropdown(true))

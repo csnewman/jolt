@@ -92,6 +92,31 @@ pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &g
         .sum())
 }
 
+/// Text clipped as Swing's `layoutCompoundLabel` shows text too wide for its label (which the
+/// editor's placeholder uses): text wider than `available` keeps the characters that fit once
+/// room for "..." is taken, then the "...".
+pub fn clip_string(text: &str, available: f32, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> String {
+    const CLIP: &str = "...";
+    let width = |text: &str| f32::from(java_string_width(text, font, size, window));
+    if width(text) <= available {
+        return text.to_owned();
+    }
+    let room = available - width(CLIP);
+    if room <= 0. {
+        return CLIP.to_owned();
+    }
+    let mut used = 0.;
+    let mut end = text.len();
+    for (index, ch) in text.char_indices() {
+        used += width(ch.encode_utf8(&mut [0; 4]));
+        if used > room {
+            end = index;
+            break;
+        }
+    }
+    format!("{}{CLIP}", &text[..end])
+}
+
 /// `FontMetrics.stringWidth` with fractional metrics: the advance sum rounded to the nearest pixel.
 pub fn string_width(advance: Pixels) -> Pixels {
     px((f32::from(advance) + 0.5).floor())

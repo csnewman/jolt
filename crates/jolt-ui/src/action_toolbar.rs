@@ -6,11 +6,19 @@
 
 //! A horizontal toolbar of action buttons (`ActionToolbarImpl`): its insets, each button in a cell
 //! of the minimum button size and its insets, separators between groups, the buttons centered
-//! vertically in a toolbar taller than it needs.
+//! vertically in a toolbar taller than it needs. Laid out as `AutoLayoutStrategy` lays a regular
+//! toolbar out: what does not fit hides behind the expand icon at the end, and hovering that shows
+//! the whole toolbar in a popup over it.
 
-use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    StatefulInteractiveElement as _, Styled, Window,
+    anchored, canvas, deferred, div, px,
+};
 
 use crate::ActiveTheme;
+use crate::action_button::ActionButton;
 
 /// `ToolBar.horizontalToolbarInsets` in the New UI.
 pub const INSET_X: f32 = 7.;
@@ -20,29 +28,66 @@ pub const BUTTON_WIDTH: f32 = 22. + 2. * 2.;
 pub const BUTTON_HEIGHT: f32 = 22. + 2. * 1.;
 /// The toolbar's preferred height.
 pub const HEIGHT: f32 = BUTTON_HEIGHT + 2. * INSET_Y;
+/// `MySeparator`'s preferred width.
+const SEPARATOR_WIDTH: f32 = 7.;
+/// The expand icon (`AllIcons.Ide.Link`, the New UI's chevron), whose room every item but the
+/// last leaves.
+const EXPAND_ICON: f32 = 16.;
+const EXPAND_ICON_PATH: &str = "expui/general/chevronRight.svg";
 
+#[derive(Clone)]
 enum Item {
-    Button(AnyElement),
+    Button(Box<ActionButton>),
     Separator,
     /// The gap before a second toolbar at the panel's right end (`TreeActionsToolbarPanel`).
     Spacer,
 }
 
+impl Item {
+    fn width(&self) -> f32 {
+        match self {
+            Item::Button(_) => BUTTON_WIDTH,
+            Item::Separator => SEPARATOR_WIDTH,
+            Item::Spacer => 0.,
+        }
+    }
+
+    fn render(self, theme: &crate::Theme) -> AnyElement {
+        match self {
+            Item::Button(button) => div()
+                .flex_none()
+                .w(px(BUTTON_WIDTH))
+                .h(px(BUTTON_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(*button)
+                .into_any_element(),
+            Item::Separator => crate::toolbar_separator_sized(px(BUTTON_HEIGHT), theme).into_any_element(),
+            // The right toolbar's own left inset and the left one's right inset meet here.
+            Item::Spacer => div().flex_1().into_any_element(),
+        }
+    }
+}
+
+/// What the toolbar remembers between frames: its bounds at the last layout, and whether the
+/// popup of its actions shows.
+#[derive(Default)]
+struct ToolbarState {
+    bounds: Option<Bounds<Pixels>>,
+    popup: bool,
+}
+
 #[derive(IntoElement)]
 pub struct ActionToolbar {
+    id: ElementId,
     items: Vec<Item>,
     height: f32,
 }
 
-impl Default for ActionToolbar {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ActionToolbar {
-    pub fn new() -> Self {
-        Self { items: Vec::new(), height: HEIGHT }
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self { id: id.into(), items: Vec::new(), height: HEIGHT }
     }
 
     /// The height the toolbar is laid out at, when its panel makes it taller than it needs.
@@ -51,9 +96,9 @@ impl ActionToolbar {
         self
     }
 
-    /// A button (an `ActionButton`), in its cell.
-    pub fn button(mut self, button: impl IntoElement) -> Self {
-        self.items.push(Item::Button(button.into_any_element()));
+    /// A button, in its cell.
+    pub fn button(mut self, button: ActionButton) -> Self {
+        self.items.push(Item::Button(Box::new(button)));
         self
     }
 
@@ -68,30 +113,138 @@ impl ActionToolbar {
         self.items.push(Item::Spacer);
         self
     }
+
+    /// `AutoLayoutStrategy.doCalculateBounds` for the items before the spacer, in `width`: how many
+    /// show, each but the last leaving room for the expand icon.
+    fn visible_count(items: &[Item], width: f32) -> usize {
+        let mut x = 0.;
+        for (index, item) in items.iter().enumerate() {
+            let last = index + 1 == items.len();
+            let room = if last { 0. } else { EXPAND_ICON };
+            if x + item.width() + room > width {
+                return index;
+            }
+            x += item.width();
+        }
+        items.len()
+    }
 }
 
 impl RenderOnce for ActionToolbar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| ToolbarState::default());
         let theme = cx.theme();
-        let items: Vec<AnyElement> = self
-            .items
-            .into_iter()
-            .map(|item| match item {
-                Item::Button(button) => div()
-                    .flex_none()
-                    .w(px(BUTTON_WIDTH))
+        let split = self.items.iter().position(|item| matches!(item, Item::Spacer)).unwrap_or(self.items.len());
+        let (left, right) = self.items.split_at(split);
+        let right_width: f32 = right.iter().map(Item::width).sum();
+        let bounds = state.read(cx).bounds;
+        let visible = match bounds {
+            Some(bounds) => Self::visible_count(left, f32::from(bounds.size.width) - 2. * INSET_X - right_width),
+            None => left.len(),
+        };
+        let overflows = visible < left.len();
+        let popup = overflows && state.read(cx).popup;
+        let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(theme)).collect();
+        if overflows {
+            // `paintComponent`: the icon at the end of the space past the last item shown, a
+            // pixel in, centered vertically; the mouse over that space shows the popup.
+            let hover = state.clone();
+            row.push(
+                div()
+                    .id("toolbar-expand")
+                    .flex_1()
                     .h(px(BUTTON_HEIGHT))
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .child(button)
+                    .justify_end()
+                    .pr(px(1.))
+                    .child(crate::icon(EXPAND_ICON_PATH).size(px(EXPAND_ICON)))
+                    .on_hover(move |hovered, _, cx| {
+                        if *hovered {
+                            hover.update(cx, |state, cx| {
+                                state.popup = true;
+                                cx.notify();
+                            });
+                        }
+                    })
                     .into_any_element(),
-                Item::Separator => crate::toolbar_separator_sized(px(BUTTON_HEIGHT), theme).into_any_element(),
-                // The right toolbar's own left inset and the left one's right inset meet here.
-                Item::Spacer => div().flex_1().into_any_element(),
+            );
+        }
+        row.extend(right.iter().cloned().map(|item| item.render(theme)));
+        let measured = state.clone();
+        let height = self.height;
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .flex_none()
+            .h(px(height))
+            .px(px(INSET_X))
+            .flex()
+            .items_center()
+            .children(row)
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        measured.update(cx, |state, _| {
+                            if state.bounds != Some(bounds) {
+                                let resized = state.bounds.map(|old| old.size) != Some(bounds.size);
+                                state.bounds = Some(bounds);
+                                if resized {
+                                    window.refresh();
+                                }
+                            }
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .when_some(bounds.filter(|_| popup), |toolbar, bounds| {
+                // `PopupToolbar`: the whole toolbar, laid out without hiding anything, in a
+                // popup over this one; it closes as the mouse leaves it or an action runs.
+                let (frame, _) = crate::popup_menu::popup_frame(theme.color_or("Popup.background", 0x26282C), cx);
+                let close = state.clone();
+                let leave = state.clone();
+                let items: Vec<AnyElement> = self
+                    .items
+                    .iter()
+                    .filter(|item| !matches!(item, Item::Spacer))
+                    .cloned()
+                    .map(|item| item.render(theme))
+                    .collect();
+                toolbar.child(
+                    deferred(
+                        anchored().position(bounds.origin).child(
+                            frame
+                                .id("toolbar-popup")
+                                .h(px(height))
+                                .px(px(INSET_X))
+                                .flex()
+                                .items_center()
+                                .children(items)
+                                .on_hover(move |hovered, _, cx| {
+                                    if !*hovered {
+                                        leave.update(cx, |state, cx| {
+                                            state.popup = false;
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                                    close.update(cx, |state, cx| {
+                                        state.popup = false;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                    )
+                    .with_priority(1),
+                )
             })
-            .collect();
-        // The buttons are centered in the height left inside the insets.
-        div().flex_none().h(px(self.height)).px(px(INSET_X)).flex().items_center().children(items)
     }
 }
