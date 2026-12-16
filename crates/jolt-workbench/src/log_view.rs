@@ -38,6 +38,7 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::log_graph::{self, Row as GraphRow};
+use crate::commit_details;
 use crate::stage_tree::{self, NodeId};
 
 /// `VcsLogGraphTable`'s row height for the 13 pixel font, and the graph's unaligned lane width
@@ -59,7 +60,7 @@ const MAX_ROWS_TO_CALC_WIDTH: usize = 1000;
 const MAX_DYNAMIC_COLUMN_WIDTH: f32 = 300.;
 /// `DateFormatUtil`'s times take the narrow no-break space that the locale data puts before the
 /// day period ("10:51\u{202F}am").
-const TIME_FORMAT: &str = "%-I:%M\u{202F}%P";
+pub(crate) const TIME_FORMAT: &str = "%-I:%M\u{202F}%P";
 /// The branches panel's toolbar strip: a vertical toolbar's width.
 const STRIP_WIDTH: f32 = jolt_ui::action_toolbar::VERTICAL_WIDTH;
 /// The splitters' default proportions: the branches beside the log
@@ -87,8 +88,8 @@ struct RefLabel {
     colors: Vec<RefColor>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RefColor {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RefColor {
     Head,
     LocalBranch,
     RemoteBranch,
@@ -97,7 +98,7 @@ enum RefColor {
 
 impl RefColor {
     /// `GitRefManager`'s colors.
-    fn color(self, theme: &jolt_ui::Theme) -> Hsla {
+    pub(crate) fn color(self, theme: &jolt_ui::Theme) -> Hsla {
         match self {
             RefColor::Head => theme.color_or("VersionControl.GitLog.headIconColor", 0xF5D273),
             RefColor::LocalBranch => theme.color_or("VersionControl.GitLog.localBranchIconColor", 0x5FAD65),
@@ -122,6 +123,13 @@ pub struct GitLogView {
     /// The commits table's focus, which colors its selection as focused.
     table_focus: FocusHandle,
     table_scroll: ScrollHandle,
+    /// The selected commit's details, once read (`CommitDetailsListPanel`).
+    details: Option<commit_details::Details>,
+    details_refs: commit_details::RefsState,
+    details_scroll: ScrollHandle,
+    details_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
+    /// The details pane's width at the last layout, which its text wraps to.
+    details_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The selected commit's changes, once read, grouped as the changes tree shows them.
     selected_changes: Option<Vec<stage_tree::Node>>,
     error: Option<SharedString>,
@@ -181,6 +189,7 @@ impl GitLogView {
             tree.set_empty_text(Some("Select commit to view changes".into()), cx);
             tree
         });
+        let details_scroll = ScrollHandle::new();
         let mut view = Self {
             root_name,
             module,
@@ -200,6 +209,11 @@ impl GitLogView {
             selected: None,
             table_focus: cx.focus_handle(),
             table_scroll: ScrollHandle::new(),
+            details: None,
+            details_refs: commit_details::RefsState::default(),
+            details_scrollbar: jolt_ui::scrollbar::for_handle(&details_scroll, cx),
+            details_scroll,
+            details_width: std::rc::Rc::default(),
             error: None,
         };
         view.refresh(cx);
@@ -278,7 +292,13 @@ impl GitLogView {
 
     fn refs_of(&self, hash: &str) -> Vec<&Ref> {
         let mut refs: Vec<&Ref> = self.refs.iter().filter(|r| r.target == hash).collect();
-        refs.sort_by_key(|r| (self.current_branch.as_deref() != Some(r.name.as_str()) || r.kind != RefKind::LocalBranch, r.kind, r.name.clone()));
+        let key = |r: &Ref| commit_details::LabelKey {
+            name: r.name.clone(),
+            kind: r.kind,
+            head: false,
+            current: self.current_branch.as_deref() == Some(r.name.as_str()),
+        };
+        refs.sort_by(|a, b| commit_details::labels_cmp(&key(a), &key(b)));
         refs
     }
 
@@ -334,6 +354,24 @@ impl GitLogView {
         cx.notify();
         let (Some(repository), Some(commit)) = (self.repository.clone(), self.commits.get(row)) else { return };
         let hash = commit.hash.clone();
+        self.details = None;
+        let details_repository = repository.clone();
+        let details_hash = hash.clone();
+        let details_task = cx.background_spawn(async move { details_repository.commit_details(&details_hash) });
+        cx.spawn(async move |this, cx| {
+            let Ok(git) = details_task.await else { return };
+            this.update(cx, |this, cx| {
+                if this.selected == Some(row) {
+                    let details = this.details_for(row, git);
+                    this.details_refs.set_refs(&details.branches, &details.tags);
+                    this.details = Some(details);
+                    this.details_scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         let task = cx.background_spawn(async move { repository.commit_changes(&hash) });
         cx.spawn(async move |this, cx| {
             let changes = task.await.unwrap_or_default();
@@ -352,6 +390,88 @@ impl GitLogView {
             .ok();
         })
         .detach();
+    }
+
+    /// What the details show of the commit in `row`: its references, branch types and tags apart,
+    /// in the labels' order, and the branches that contain it.
+    fn details_for(&self, row: usize, git: jolt_git::CommitDetails) -> commit_details::Details {
+        let commit = &self.commits[row];
+        let key = |r: &Ref| commit_details::LabelKey {
+            name: r.name.clone(),
+            kind: r.kind,
+            head: false,
+            current: self.current_branch.as_deref() == Some(r.name.as_str()),
+        };
+        let mut branches: Vec<commit_details::LabelKey> =
+            self.refs.iter().filter(|r| r.target == commit.hash && r.kind != RefKind::Tag).map(key).collect();
+        if self.head.as_deref() == Some(commit.hash.as_str()) {
+            branches.push(commit_details::LabelKey { name: "HEAD".into(), kind: RefKind::LocalBranch, head: true, current: false });
+        }
+        branches.sort_by(commit_details::labels_cmp);
+        let mut tags: Vec<commit_details::LabelKey> =
+            self.refs.iter().filter(|r| r.target == commit.hash && r.kind == RefKind::Tag).map(key).collect();
+        tags.sort_by(commit_details::labels_cmp);
+        let details_ref = |label: &commit_details::LabelKey| commit_details::DetailsRef {
+            name: label.name.clone(),
+            color: if label.head {
+                RefColor::Head
+            } else {
+                match label.kind {
+                    RefKind::LocalBranch => RefColor::LocalBranch,
+                    RefKind::RemoteBranch => RefColor::RemoteBranch,
+                    RefKind::Tag => RefColor::Tag,
+                }
+            },
+        };
+        commit_details::Details {
+            hash: commit.hash.clone(),
+            author: commit.author.clone(),
+            author_email: commit.author_email.clone(),
+            author_time: commit.author_time,
+            git,
+            branches: branches.iter().map(details_ref).collect(),
+            tags: tags.iter().map(details_ref).collect(),
+            containing: Some(self.containing_branches(row)),
+        }
+    }
+
+    /// `ContainingBranchesGetter.GraphTask`: the branch references (the head, local and remote
+    /// branches) whose commits reach the commit in `row`, in the labels' order.
+    fn containing_branches(&self, row: usize) -> Vec<String> {
+        let rows: HashMap<&str, usize> = self.commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.commits.len()];
+        for (child, commit) in self.commits.iter().enumerate() {
+            for parent in &commit.parents {
+                if let Some(&parent) = rows.get(parent.as_str()) {
+                    children[parent].push(child);
+                }
+            }
+        }
+        let mut reached = vec![false; self.commits.len()];
+        let mut stack = vec![row];
+        while let Some(next) = stack.pop() {
+            if std::mem::replace(&mut reached[next], true) {
+                continue;
+            }
+            stack.extend(children[next].iter().copied());
+        }
+        let reaches = |hash: &str| rows.get(hash).is_some_and(|&row| reached[row]);
+        let mut branches: Vec<commit_details::LabelKey> = self
+            .refs
+            .iter()
+            .filter(|r| r.kind != RefKind::Tag && reaches(&r.target))
+            .map(|r| commit_details::LabelKey {
+                name: r.name.clone(),
+                kind: r.kind,
+                head: false,
+                current: self.current_branch.as_deref() == Some(r.name.as_str()),
+            })
+            .collect();
+        if self.head.as_deref().is_some_and(reaches) {
+            branches.push(commit_details::LabelKey { name: "HEAD".into(), kind: RefKind::LocalBranch, head: true, current: false });
+        }
+        branches.sort_by(commit_details::labels_cmp);
+        branches.into_iter().map(|branch| branch.name).collect()
     }
 
     /// The branches panel's toolbar (`BranchesInGitLogUiFactoryProvider`: Hide Branches, then
@@ -695,13 +815,39 @@ impl GitLogView {
             .into_any_element()
     }
 
-    fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The commit details (`CommitDetailsListPanel`): the panel in a scroll pane, wrapped to the
+    /// pane's width less a legacy scroll bar's, or the empty text with no commit selected.
+    fn render_commit_details(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let info = window_theme::info_foreground(theme);
-        let foreground = tree::foreground(theme);
-        let link = theme.color_or("Link.activeForeground", 0x71A1FE);
-        let selected = self.selected.and_then(|row| self.commits.get(row));
-        let editor_font = theme.editor_font();
+        let measured = self.details_width.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                if measured.get() != f32::from(bounds.size.width) {
+                    measured.set(f32::from(bounds.size.width));
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let Some(details) = &self.details else {
+            let empty = self.selected.is_none().then_some("Commit details");
+            return div().relative().size_full().flex().items_center().justify_center().text_color(info).children(empty).child(measure).into_any_element();
+        };
+        let width = self.details_width.get();
+        let (panel, height) = commit_details::render(details, &self.details_refs, width, window, cx);
+        let overflows = self.details_scroll.max_offset().y > px(0.);
+        let room = if overflows && self.details_scrollbar.read(cx).takes_space(cx) { f32::from(jolt_ui::scrollbar::THICKNESS) } else { 0. };
+        let (panel, _) = if room > 0. { commit_details::render(details, &self.details_refs, width - room, window, cx) } else { (panel, height) };
+        let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel);
+        jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx).size_full().child(measure).into_any_element()
+    }
+
+    fn render_details(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let changes = self.changes_tree.clone();
         // The changes browser's toolbars (`TreeActionsToolbarPanel`, 36 pixels tall): diff, revert,
         // the file's history and view options, then expand and collapse at the right.
@@ -736,23 +882,7 @@ impl GitLogView {
             true,
             DETAILS_PROPORTION,
             browser,
-                div()
-                    .size_full()
-                    .px(px(14.))
-                    .py(px(12.))
-                    .flex()
-                    .flex_col()
-                    .text_color(info)
-                    .when_some(selected, |details, commit| {
-                        // `CommitDetailsPanel`: the message in the editor font, then the hash and
-                        // the author with a link to the email and the date.
-                        let date = Local.timestamp_opt(commit.author_time, 0).single().map(|d| d.format(&format!("%d/%m/%Y at {TIME_FORMAT}")).to_string()).unwrap_or_default();
-                        details
-                            .child(div().font(editor_font.clone()).font_weight(FontWeight::BOLD).text_color(foreground).child(commit.subject.clone()))
-                            .child(div().mt(px(12.)).text_color(foreground).child(format!("{} {}", &commit.hash[..8.min(commit.hash.len())], commit.author)))
-                            .child(div().flex().child(div().text_color(link).child(format!("<{}>", commit.author_email))).child(div().text_color(foreground).child(format!(" on {date}"))))
-                    })
-                    .when(selected.is_none(), |details| details.items_center().justify_center().child("Commit details")),
+                self.render_commit_details(window, cx),
         )
         .into_any_element()
     }
@@ -771,7 +901,7 @@ impl Render for GitLogView {
         let branches = self.render_branches();
         let filters = self.render_filters(window, cx);
         let table = self.render_table(window, cx);
-        let details = self.render_details(cx);
+        let details = self.render_details(window, cx);
         // The strip, then the branches (their panel's own line at the left, `SideBorder.LEFT`)
         // split from the log, whose table is split from the details.
         let branches = div().size_full().flex().child(div().flex_none().w(px(1.)).h_full().bg(divider)).child(div().flex_1().min_w_0().child(branches));
@@ -845,14 +975,14 @@ fn render_label(label: RefLabel, background: Hsla, window: &Window, cx: &App) ->
 
 /// `LabelIcon.getWidth`: a tag for the first color and 2 units (of 6.25 to the height) for each
 /// more.
-fn label_icon_width(size: f32, count: usize) -> f32 {
+pub(crate) fn label_icon_width(size: f32, count: usize) -> f32 {
     let scale = size / 6.25;
     ((6.25 + 2. * (count.max(1) - 1) as f32) * scale).round()
 }
 
 /// `LabelIcon.paintTagsForNewUi`: the tags from the last color to the first, each one further
 /// right, a background colored tag cutting the outline between two, the front one with a dot.
-fn paint_label_icon(origin: gpui::Point<Pixels>, size: f32, colors: &[Hsla], background: Hsla, window: &mut Window) {
+pub(crate) fn paint_label_icon(origin: gpui::Point<Pixels>, size: f32, colors: &[Hsla], background: Hsla, window: &mut Window) {
     let scale = size / 6.25;
     let count = colors.len();
     for i in 0..count {

@@ -6,14 +6,29 @@
 //! `OnePixelSplitter`: two components side by side (or one over the other) with a one pixel
 //! divider between them, the first taking `proportion` of the room. Each keeps its minimum size
 //! while there is room for both; with less, they share it in the ratio of their minimum sizes
-//! (`LackOfSpaceStrategy.SIMPLE_RATIO`).
+//! (`LackOfSpaceStrategy.SIMPLE_RATIO`). Dragging the divider (`OnePixelDivider`, within
+//! `ide.splitter.mouseZone` of it) sets the proportion; double-clicking it halves the room.
 
-use gpui::{AnyElement, App, Bounds, ElementId, Hsla, IntoElement, ParentElement as _, Pixels, RenderOnce, Styled, Window, canvas, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, ElementId, Hsla, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, RenderOnce, Styled, Window, canvas, div, prelude::*, px,
+};
 
 use crate::ActiveTheme as _;
 
 /// `OnePixelSplitter`'s divider width.
 const DIVIDER_WIDTH: f32 = 1.;
+/// `ide.splitter.mouseZone`: how far from the divider a drag starts.
+const MOUSE_ZONE: f32 = 6.;
+
+/// What a splitter keeps between frames: its bounds at the last layout, the proportion a drag
+/// set, and whether a drag is under way.
+#[derive(Default)]
+struct SplitterState {
+    bounds: Option<Bounds<Pixels>>,
+    proportion: Option<f32>,
+    dragging: bool,
+}
 
 #[derive(IntoElement)]
 pub struct Splitter {
@@ -65,6 +80,17 @@ pub fn first_component_size(total: f32, proportion: f32, first_minimum: f32, sec
     size1
 }
 
+/// `OnePixelDivider.processMouseMotionEvent`: the proportion a drag to `position` (from the
+/// splitter's start) sets in a splitter `thickness` long, each part kept to its minimum
+/// (`getMinProportion`).
+pub fn drag_proportion(position: f32, thickness: f32, first_minimum: f32, second_minimum: f32) -> f32 {
+    let thickness = if thickness == 0. { 1. } else { thickness };
+    let total = thickness - DIVIDER_WIDTH;
+    let min_proportion = |minimum: f32| if total > 0. { minimum / total } else { 0. };
+    let ratio = position / thickness;
+    ratio.max(min_proportion(first_minimum)).min(1. - min_proportion(second_minimum)).clamp(0., 1.)
+}
+
 /// `Splitter.doLayout`: the first component's and the divider's whole-pixel sizes in `total`.
 pub fn layout(total: f32, proportion: f32, first_minimum: f32, second_minimum: f32) -> (f32, f32) {
     let total = total.floor();
@@ -81,13 +107,15 @@ pub fn layout(total: f32, proportion: f32, first_minimum: f32, second_minimum: f
 
 impl RenderOnce for Splitter {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| None::<Bounds<Pixels>>);
-        let bounds = *state.read(cx);
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| SplitterState::default());
+        let bounds = state.read(cx).bounds;
+        let proportion = state.read(cx).proportion.unwrap_or(self.proportion);
         let divider: Hsla = cx.theme().color_or("OnePixelDivider.background", 0x26282C);
         let vertical = self.vertical;
+        let (first_minimum, second_minimum) = (self.first_minimum, self.second_minimum);
         let total = bounds.map(|bounds| f32::from(if vertical { bounds.size.height } else { bounds.size.width }));
         let (first_size, divider_size) = match total {
-            Some(total) => layout(total, self.proportion, self.first_minimum, self.second_minimum),
+            Some(total) => layout(total, proportion, first_minimum, second_minimum),
             None => (0., DIVIDER_WIDTH),
         };
         let measured = state.clone();
@@ -99,21 +127,75 @@ impl RenderOnce for Splitter {
         let line = if vertical { line.w_full().h(px(divider_size)) } else { line.h_full().w(px(divider_size)) };
         let second = div().flex_1().overflow_hidden().child(self.second);
         let second = if vertical { second.w_full().min_h_0() } else { second.h_full().min_w_0() };
+        // The drag zone around the divider, over both parts.
+        let zone_start = px(first_size - MOUSE_ZONE + 1.);
+        let zone_size = px(2. * MOUSE_ZONE - 1. + divider_size);
+        let pressed = state.clone();
+        let zone = div()
+            .id(self.id.clone())
+            .absolute()
+            .cursor(if vertical { CursorStyle::ResizeUpDown } else { CursorStyle::ResizeLeftRight })
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                cx.stop_propagation();
+                pressed.update(cx, |state, cx| {
+                    if event.click_count == 2 {
+                        state.proportion = Some(0.5);
+                    } else {
+                        state.dragging = true;
+                    }
+                    cx.notify();
+                });
+                window.refresh();
+            });
+        let zone = if vertical {
+            zone.left_0().right_0().top(zone_start).h(zone_size)
+        } else {
+            zone.top_0().bottom_0().left(zone_start).w(zone_size)
+        };
+        let dragged = state.clone();
         container
             // Until the first layout gives the splitter its size, show nothing of the first part.
             .when(total.is_some(), |d| d.child(first).child(line))
             .child(second)
+            .when(total.is_some(), |d| d.child(zone))
             .child(
                 canvas(
                     move |bounds, window, cx| {
                         measured.update(cx, |state, _| {
-                            if state.map(|old| old.size) != Some(bounds.size) {
-                                *state = Some(bounds);
+                            if state.bounds.map(|old| old.size) != Some(bounds.size) {
+                                state.bounds = Some(bounds);
+                                window.refresh();
+                            } else {
+                                state.bounds = Some(bounds);
+                            }
+                        });
+                    },
+                    move |bounds, _, window, cx| {
+                        if !dragged.read(cx).dragging {
+                            return;
+                        }
+                        let moved = dragged.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble || event.pressed_button != Some(MouseButton::Left) {
+                                return;
+                            }
+                            let (position, thickness) = if vertical {
+                                (event.position.y - bounds.origin.y, bounds.size.height)
+                            } else {
+                                (event.position.x - bounds.origin.x, bounds.size.width)
+                            };
+                            let proportion = drag_proportion(f32::from(position), f32::from(thickness), first_minimum, second_minimum);
+                            moved.update(cx, |state, _| state.proportion = Some(proportion));
+                            window.refresh();
+                        });
+                        let released = dragged.clone();
+                        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                released.update(cx, |state, _| state.dragging = false);
                                 window.refresh();
                             }
                         });
                     },
-                    |_, _, _, _| {},
                 )
                 .absolute()
                 .top_0()
@@ -126,6 +208,15 @@ impl RenderOnce for Splitter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drags_as_one_pixel_divider_does() {
+        // Half way along a 101 pixel splitter...
+        assert_eq!(drag_proportion(50.5, 101., 0., 0.), 0.5);
+        // ...and kept to the parts' minimum sizes.
+        assert_eq!(drag_proportion(5., 101., 20., 0.), 0.2);
+        assert_eq!(drag_proportion(95., 101., 0., 30.), 0.7);
+    }
 
     #[test]
     fn lays_out_as_splitter_does() {

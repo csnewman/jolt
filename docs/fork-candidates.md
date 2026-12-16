@@ -70,6 +70,16 @@ be rediscovered.
 - **Jolt:** `GitLogView::column_widths` measures in the plain style.
 - **Fork:** measure in each row's actual style, and refresh when the highlighters change.
 
+### Commit details' reference borders come from the previous commit
+
+- **IntelliJ:** `CommitDetailsPanel.setRefs` picks the branches panel's bottom border from the
+  tags panel's visibility. When the panels get references equal to their last ones,
+  `ReferencesPanel.setReferences` returns early and the panel keeps its old visibility, and a new
+  panel starts visible. So until a commit with tags has been shown, the branches have no gap below
+  them, and a commit can keep the border that an earlier one set.
+- **Jolt:** `commit_details::RefsState`.
+- **Fork:** set the borders from the references being shown.
+
 ### Hover colour's alpha mixes the wrong way round
 
 - **IntelliJ:** `VcsLogGraphTable.getHoveredBackgroundColor` mixes the opaque hover colour into the

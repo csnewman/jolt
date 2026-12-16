@@ -2,6 +2,7 @@
 
 mod annotate;
 mod changes_ui;
+mod commit_details;
 mod commit_view;
 mod context_menus;
 mod dialogs;

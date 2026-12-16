@@ -25,12 +25,14 @@ mod icon;
 pub mod scrollbar;
 pub mod search_field;
 pub mod splitter;
+pub mod strings;
 pub mod status_text;
 pub mod text_field;
 pub mod text_metrics;
 pub mod title_panel;
 pub mod titled_separator;
 pub mod tree;
+pub mod wrapped_text;
 mod theme;
 
 pub use action_button::ActionButton;

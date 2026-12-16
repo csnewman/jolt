@@ -73,6 +73,16 @@ pub struct Commit {
     pub subject: String,
 }
 
+/// What the log's details show of a commit besides its row (`VcsCommitMetadata`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDetails {
+    pub committer: String,
+    pub committer_email: String,
+    /// Seconds since the epoch.
+    pub commit_time: i64,
+    pub message: String,
+}
+
 /// Where a line comes from, as `git blame --porcelain` reports it (`GitFileAnnotation.LineInfo`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlameLine {
@@ -440,6 +450,22 @@ impl Repository {
             })
             .collect();
         Ok(commits)
+    }
+
+    /// What the log's details show of a commit besides its row: the committer, when they
+    /// committed, and the whole message.
+    pub fn commit_details(&self, hash: &str) -> Result<CommitDetails> {
+        let output = self.run(self.git().args(["show", "-s", "--format=%cn%x1f%ce%x1f%ct%x1f%B", hash]))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut fields = text.splitn(4, '\x1f');
+        let mut next = || fields.next().unwrap_or_default().to_owned();
+        let (committer, committer_email, time, message) = (next(), next(), next(), next());
+        Ok(CommitDetails {
+            committer,
+            committer_email,
+            commit_time: time.trim().parse().unwrap_or(0),
+            message: message.trim_end().to_owned(),
+        })
     }
 
     /// The branches and tags, with the commits they point to (a tag's own commit, not the tag
