@@ -46,7 +46,7 @@ impl OpenProjects {
 
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
-    project_view::bind_keys(cx);
+    jolt_ui::tree::bind_keys(cx);
 }
 
 /// Opens a window for the project at `root`.

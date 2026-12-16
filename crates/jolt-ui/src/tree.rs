@@ -1,0 +1,713 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/ui.tree/src/com/intellij/ui/tree/ui/DefaultTreeUI.java (row and selection painting)
+// - platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java (control and renderer offsets)
+// - platform/platform-api/src/com/intellij/ui/treeStructure/Tree.java (selection on right click)
+// - platform/util/ui/src/com/intellij/ui/SmartExpander.java
+
+//! A tree (`JTree` as IntelliJ's `Tree` sets it up): rows of nodes with their depth, an expand
+//! control before the expandable ones, a selection, the keyboard, a scroll bar over it, and a
+//! renderer the owner supplies for each row's cell.
+//!
+//! The owner keeps its own model and gives the tree its structure as [`TreeNode`]s of ids
+//! ([`Tree::set_roots`]), rebuilding it when its model changes or when the tree expands a node
+//! whose children it loads lazily. The tree keeps the expansion, the selection and the scroll
+//! position, and reports what the user does as [`TreeEvent`]s.
+
+use std::collections::HashSet;
+use std::hash::Hash;
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
+    Styled, UniformListScrollHandle, Window, actions, canvas, div, px, uniform_list,
+};
+
+use crate::current_theme::tree;
+use crate::icons::general;
+use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
+use crate::{ActiveTheme, icon};
+
+actions!(tree, [SelectPrevious, SelectNext, SelectFirst, SelectLast, ExpandSelected, CollapseSelected, ActivateSelected]);
+
+const KEY_CONTEXT: &str = "Tree";
+
+/// The keys of every tree (Swing's `BasicTreeUI` input map: `selectPrevious`, `selectNext`,
+/// `selectFirst`, `selectLast`, `selectChild`, `selectParent`; Enter as IntelliJ's trees use it).
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("up", SelectPrevious, Some(KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
+        KeyBinding::new("home", SelectFirst, Some(KEY_CONTEXT)),
+        KeyBinding::new("end", SelectLast, Some(KEY_CONTEXT)),
+        KeyBinding::new("right", ExpandSelected, Some(KEY_CONTEXT)),
+        KeyBinding::new("left", CollapseSelected, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", ActivateSelected, Some(KEY_CONTEXT)),
+    ]);
+}
+
+/// `DefaultTreeUI.HORIZONTAL_SELECTION_OFFSET`.
+pub const HORIZONTAL_SELECTION_OFFSET: f32 = 12.;
+/// `ClassicPainter.GAP`: the least space between the expand control and the renderer.
+const CLASSIC_PAINTER_GAP: i32 = 2;
+/// The expand control's width: the New UI chevrons are 16 pixels.
+pub const CONTROL_WIDTH: i32 = 16;
+
+/// What a tree's ids need.
+pub trait TreeId: Clone + Eq + Hash + 'static {}
+
+impl<T: Clone + Eq + Hash + 'static> TreeId for T {}
+
+/// A node of the tree's structure. A node that is not a leaf shows the expand control even with no
+/// children yet (its children load when it expands).
+#[derive(Clone, Debug)]
+pub struct TreeNode<T> {
+    pub id: T,
+    pub leaf: bool,
+    pub children: Vec<TreeNode<T>>,
+}
+
+impl<T> TreeNode<T> {
+    pub fn leaf(id: T) -> Self {
+        Self { id, leaf: true, children: Vec::new() }
+    }
+
+    pub fn branch(id: T, children: Vec<TreeNode<T>>) -> Self {
+        Self { id, leaf: false, children }
+    }
+}
+
+/// A visible row.
+#[derive(Clone, Debug)]
+pub struct TreeRow<T> {
+    pub id: T,
+    /// `TreeUtil.getNodeDepth` under a hidden root: the top nodes are 1.
+    pub depth: usize,
+    pub leaf: bool,
+    pub expanded: bool,
+}
+
+/// Where a row's parts go (`ClassicPainter` after the tree's insets): the tree's left inset and
+/// its indents (`Tree.leftChildIndent`, `Tree.rightChildIndent`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TreeLayout {
+    pub inset_left: f32,
+    pub inset_top: f32,
+    pub inset_bottom: f32,
+    pub left_indent: i32,
+    pub right_indent: i32,
+    pub row_height: f32,
+}
+
+impl TreeLayout {
+    /// The theme's tree: `Tree.border`, the indents and `Tree.rowHeight`.
+    pub fn from_theme(cx: &App) -> Self {
+        let theme = cx.theme();
+        let insets = tree::insets(theme);
+        Self {
+            inset_left: f32::from(insets.left),
+            inset_top: f32::from(insets.top),
+            inset_bottom: f32::from(insets.bottom),
+            left_indent: tree::left_child_indent(theme),
+            right_indent: tree::right_child_indent(theme),
+            row_height: f32::from(tree::row_height(theme)),
+        }
+    }
+
+    /// The theme's tree with other insets (a component's own border).
+    pub fn with_insets(cx: &App, left: f32, top: f32, bottom: f32) -> Self {
+        Self { inset_left: left, inset_top: top, inset_bottom: bottom, ..Self::from_theme(cx) }
+    }
+
+    fn indents(&self) -> (i32, i32) {
+        ((CONTROL_WIDTH / 2).max(self.left_indent), self.right_indent.max(0))
+    }
+
+    /// `getControlOffset`: the expand control's x for a node that is not a leaf.
+    pub fn control_x(&self, depth: usize) -> f32 {
+        let (left, right) = self.indents();
+        let levels = (depth as i32 - 1) * (left + right);
+        self.inset_left + (levels + left - CONTROL_WIDTH / 2) as f32
+    }
+
+    /// `getRendererOffset`: the renderer's x.
+    pub fn renderer_x(&self, depth: usize) -> f32 {
+        let (left, right) = self.indents();
+        let levels = (depth as i32 - 1) * (left + right);
+        let offset = (CONTROL_WIDTH + left - CONTROL_WIDTH / 2 + CLASSIC_PAINTER_GAP).max(left + right);
+        self.inset_left + (levels + offset) as f32
+    }
+}
+
+/// How the tree paints its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeStyle {
+    /// `DefaultTreeUI` in the New UI: the selection a rounded rectangle inside the tree's sides,
+    /// the expand controls painted by the tree.
+    Default,
+    /// `WideSelectionTreeUI` (`SettingsTreeView.MyTreeUi`): the selection fills the row, and the
+    /// renderer, which spans the row, paints everything else.
+    Wide,
+}
+
+/// The state a renderer draws a row's cell for.
+#[derive(Clone, Copy, Debug)]
+pub struct CellState {
+    pub index: usize,
+    pub depth: usize,
+    pub leaf: bool,
+    pub expanded: bool,
+    pub selected: bool,
+    /// Whether the tree paints its selection as focused.
+    pub focused: bool,
+    pub hovered: bool,
+    pub row_height: f32,
+}
+
+/// Draws a row's cell: the element fills the renderer's bounds, from its offset to the row's right
+/// end (the whole row in the wide style).
+pub type Renderer<T> = dyn Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> AnyElement;
+
+pub enum TreeEvent<T> {
+    SelectionChanged(Option<T>),
+    /// A leaf opened by a double click or Enter (`EditSourceOnDoubleClickHandler`,
+    /// `EditSourceOnEnterKeyHandler`); a node that is not a leaf toggles instead.
+    Activated(T),
+    /// A node expanded or collapsed: an owner that loads children lazily rebuilds the roots.
+    ExpansionChanged(T),
+    /// A right click on a row, selected first, or on no row (`PopupHandler`).
+    ContextMenu { id: Option<T>, position: Point<Pixels> },
+}
+
+pub struct Tree<T: TreeId> {
+    roots: Vec<TreeNode<T>>,
+    rows: Vec<TreeRow<T>>,
+    expanded: HashSet<T>,
+    selected: Option<T>,
+    hovered: Option<T>,
+    layout: TreeLayout,
+    style: TreeStyle,
+    /// `TreeHoverListener`: the hovered row is painted like a selection.
+    hover_painting: bool,
+    /// `RenderingUtil.ALWAYS_PAINT_SELECTION_AS_FOCUSED`: focused while the window is active.
+    always_focused: bool,
+    /// `SmartExpander`: the only child of an expanded node expands too, and a collapsed node's
+    /// expanded children collapse.
+    smart_expander: bool,
+    empty_text: Option<SharedString>,
+    /// The tree's size at the last layout, for its status text.
+    size: gpui::Size<f32>,
+    renderer: Rc<Renderer<T>>,
+    focus_handle: FocusHandle,
+    scroll_handle: UniformListScrollHandle,
+    scrollbar: Entity<Scrollbar>,
+}
+
+impl<T: TreeId> EventEmitter<TreeEvent<T>> for Tree<T> {}
+
+impl<T: TreeId> Focusable for Tree<T> {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl<T: TreeId> Tree<T> {
+    pub fn new(
+        layout: TreeLayout,
+        renderer: impl Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> AnyElement + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let scroll_handle = UniformListScrollHandle::new();
+        let scrollbar = {
+            let handle = scroll_handle.clone();
+            let this = cx.weak_entity();
+            cx.new(move |_| {
+                Scrollbar::new(Axis::Vertical, false, move |offset, _, cx| {
+                    let base = handle.0.borrow().base_handle.clone();
+                    let current = base.offset();
+                    base.set_offset(gpui::point(current.x, -offset));
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+            })
+        };
+        Self {
+            roots: Vec::new(),
+            rows: Vec::new(),
+            expanded: HashSet::new(),
+            selected: None,
+            hovered: None,
+            layout,
+            style: TreeStyle::Default,
+            hover_painting: false,
+            always_focused: false,
+            smart_expander: false,
+            empty_text: None,
+            size: gpui::Size::default(),
+            renderer: Rc::new(renderer),
+            focus_handle: cx.focus_handle(),
+            scroll_handle,
+            scrollbar,
+        }
+    }
+
+    pub fn style(mut self, style: TreeStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn hover_painting(mut self, on: bool) -> Self {
+        self.hover_painting = on;
+        self
+    }
+
+    pub fn always_focused(mut self, on: bool) -> Self {
+        self.always_focused = on;
+        self
+    }
+
+    pub fn smart_expander(mut self, on: bool) -> Self {
+        self.smart_expander = on;
+        self
+    }
+
+    pub fn set_layout(&mut self, layout: TreeLayout, cx: &mut Context<Self>) {
+        if self.layout != layout {
+            self.layout = layout;
+            cx.notify();
+        }
+    }
+
+    pub fn layout(&self) -> TreeLayout {
+        self.layout
+    }
+
+    /// The text shown when the tree has no rows (`StatusText`).
+    pub fn set_empty_text(&mut self, text: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.empty_text != text {
+            self.empty_text = text;
+            cx.notify();
+        }
+    }
+
+    /// Replaces the structure, keeping the expansion and the selection where their nodes remain.
+    pub fn set_roots(&mut self, roots: Vec<TreeNode<T>>, cx: &mut Context<Self>) {
+        self.roots = roots;
+        self.rebuild_rows();
+        if let Some(selected) = &self.selected
+            && !self.rows.iter().any(|row| &row.id == selected)
+            && !contains(&self.roots, selected)
+        {
+            self.selected = None;
+        }
+        cx.notify();
+    }
+
+    pub fn roots(&self) -> &[TreeNode<T>] {
+        &self.roots
+    }
+
+    pub fn rows(&self) -> &[TreeRow<T>] {
+        &self.rows
+    }
+
+    pub fn is_expanded(&self, id: &T) -> bool {
+        self.expanded.contains(id)
+    }
+
+    pub fn expanded(&self) -> &HashSet<T> {
+        &self.expanded
+    }
+
+    pub fn set_expanded(&mut self, id: T, expanded: bool, cx: &mut Context<Self>) {
+        let changed = if expanded { self.expanded.insert(id.clone()) } else { self.expanded.remove(&id) };
+        if !changed {
+            return;
+        }
+        if self.smart_expander {
+            let children: Vec<TreeNode<T>> = find(&self.roots, &id).map(|node| node.children.clone()).unwrap_or_default();
+            if expanded {
+                if let [only] = children.as_slice()
+                    && !only.leaf
+                {
+                    self.set_expanded(only.id.clone(), true, cx);
+                }
+            } else {
+                let open: Vec<T> = children.iter().filter(|child| self.expanded.contains(&child.id)).map(|child| child.id.clone()).collect();
+                for child in open {
+                    self.set_expanded(child, false, cx);
+                }
+            }
+        }
+        self.rebuild_rows();
+        cx.emit(TreeEvent::ExpansionChanged(id));
+        cx.notify();
+    }
+
+    pub fn toggle(&mut self, id: &T, cx: &mut Context<Self>) {
+        let expanded = self.expanded.contains(id);
+        self.set_expanded(id.clone(), !expanded, cx);
+    }
+
+    /// Expands nodes without reporting each (the owner's initial state, `TreeUtil.expandAll`).
+    pub fn expand_all_of(&mut self, ids: impl IntoIterator<Item = T>, cx: &mut Context<Self>) {
+        self.expanded.extend(ids);
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    /// Every node that is not a leaf, expanded (`ExpandAllAction`).
+    pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+        fn all<T: Clone>(nodes: &[TreeNode<T>], out: &mut Vec<T>) {
+            for node in nodes.iter().filter(|node| !node.leaf) {
+                out.push(node.id.clone());
+                all(&node.children, out);
+            }
+        }
+        let mut ids = Vec::new();
+        all(&self.roots, &mut ids);
+        self.expand_all_of(ids, cx);
+    }
+
+    /// Every node collapsed (`CollapseAllAction`).
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded.clear();
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    pub fn selected(&self) -> Option<&T> {
+        self.selected.as_ref()
+    }
+
+    pub fn hovered(&self) -> Option<&T> {
+        self.hovered.as_ref()
+    }
+
+    /// Selects a node and scrolls to it.
+    pub fn select(&mut self, id: Option<T>, cx: &mut Context<Self>) {
+        if self.selected == id {
+            return;
+        }
+        self.selected = id.clone();
+        if let Some(index) = self.selected_index() {
+            self.scroll_handle.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+        }
+        cx.emit(TreeEvent::SelectionChanged(id));
+        cx.notify();
+    }
+
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        self.rows.iter().position(|row| &row.id == selected)
+    }
+
+    fn rebuild_rows(&mut self) {
+        fn walk<T: TreeId>(nodes: &[TreeNode<T>], depth: usize, expanded: &HashSet<T>, rows: &mut Vec<TreeRow<T>>) {
+            for node in nodes {
+                let open = !node.leaf && expanded.contains(&node.id);
+                rows.push(TreeRow { id: node.id.clone(), depth, leaf: node.leaf, expanded: open });
+                if open {
+                    walk(&node.children, depth + 1, expanded, rows);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        walk(&self.roots, 1, &self.expanded, &mut rows);
+        self.rows = rows;
+    }
+
+    fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get(index.min(self.rows.len().saturating_sub(1))) {
+            let id = row.id.clone();
+            self.select(Some(id), cx);
+        }
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        let next = self.selected_index().map_or(0, |index| index + 1);
+        self.select_index(next, cx);
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.selected_index().map_or(0, |index| index.saturating_sub(1));
+        self.select_index(previous, cx);
+    }
+
+    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_index(0, cx);
+    }
+
+    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_index(self.rows.len().saturating_sub(1), cx);
+    }
+
+    /// `selectChild`: expands a collapsed node, or moves into an expanded one.
+    fn expand_selected(&mut self, _: &ExpandSelected, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.selected_index() else { return };
+        let row = self.rows[index].clone();
+        if row.leaf {
+            return;
+        }
+        if !row.expanded {
+            self.set_expanded(row.id, true, cx);
+        } else if self.rows.get(index + 1).is_some_and(|next| next.depth > row.depth) {
+            self.select_index(index + 1, cx);
+        }
+    }
+
+    /// `selectParent`: collapses an expanded node, or moves to the parent.
+    fn collapse_selected(&mut self, _: &CollapseSelected, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.selected_index() else { return };
+        let row = self.rows[index].clone();
+        if row.expanded {
+            self.set_expanded(row.id, false, cx);
+        } else if let Some(parent) = self.rows[..index].iter().rposition(|r| r.depth + 1 == row.depth) {
+            self.select_index(parent, cx);
+        }
+    }
+
+    fn activate_selected(&mut self, _: &ActivateSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.selected_index() {
+            self.activate(index, cx);
+        }
+    }
+
+    /// A double click or Enter: a leaf opens, other nodes toggle (`toggleClickCount` 2).
+    fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index).cloned() else { return };
+        if row.leaf {
+            cx.emit(TreeEvent::Activated(row.id));
+        } else {
+            self.toggle(&row.id, cx);
+        }
+    }
+
+    /// `BasicTreeUI.Handler.mousePressed`: a press on the expand control toggles its node; a press
+    /// elsewhere selects the row, and a second press activates it.
+    fn mouse_down(&mut self, index: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let Some(row) = self.rows.get(index).cloned() else { return };
+        self.select(Some(row.id), cx);
+        if event.click_count == 2 {
+            self.activate(index, cx);
+        }
+    }
+
+    /// `Tree.processMouseEvent`: a right click selects its row unless that row is selected, then
+    /// the popup shows.
+    fn right_mouse_down(&mut self, index: Option<usize>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        let id = index.and_then(|index| self.rows.get(index)).map(|row| row.id.clone());
+        if id.is_some() {
+            self.select(id.clone(), cx);
+        }
+        cx.emit(TreeEvent::ContextMenu { id, position: event.position });
+    }
+
+    fn render_row(&self, index: usize, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let row = self.rows[index].clone();
+        let layout = self.layout;
+        let height = layout.row_height;
+        let selected = self.selected.as_ref() == Some(&row.id);
+        let hovered = self.hovered.as_ref() == Some(&row.id);
+        let state = CellState {
+            index,
+            depth: row.depth,
+            leaf: row.leaf,
+            expanded: row.expanded,
+            selected,
+            focused,
+            hovered,
+            row_height: height,
+        };
+        // `DefaultTreeUI.getBackground`: the selection, or the hover where the tree paints it.
+        let background = if selected {
+            Some(tree::selection_background(theme, focused))
+        } else if hovered && self.hover_painting {
+            Some(tree::hover_background(theme))
+        } else {
+            None
+        };
+        let renderer_x = match self.style {
+            TreeStyle::Default => layout.renderer_x(row.depth),
+            TreeStyle::Wide => 0.,
+        };
+        let renderer = self.renderer.clone();
+        let cell = renderer(&row, state, window, cx);
+        let theme = cx.theme();
+        let radius = tree::selection_radius(theme);
+        let hover_id = row.id.clone();
+        let chevron_id = row.id.clone();
+        div()
+            .id(("tree-row", index))
+            .relative()
+            .h(px(height))
+            .w_full()
+            .when_some(background, |row_element, background| match self.style {
+                // The rounded selection from the tree's sides less the offset, or from the control or
+                // renderer where that starts further left (`left = min(x + offset, insets.left +
+                // control or renderer offset)`).
+                TreeStyle::Default => {
+                    let start = if row.leaf { layout.renderer_x(row.depth) } else { layout.control_x(row.depth) };
+                    let left = HORIZONTAL_SELECTION_OFFSET.min(start);
+                    row_element.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(left))
+                            .right(px(HORIZONTAL_SELECTION_OFFSET))
+                            .rounded(radius)
+                            .bg(background),
+                    )
+                }
+                TreeStyle::Wide => row_element.bg(background),
+            })
+            .when(self.style == TreeStyle::Default && !row.leaf, |row_element| {
+                let path = if row.expanded { general::CHEVRON_DOWN } else { general::CHEVRON_RIGHT };
+                row_element.child(
+                    div()
+                        .id(("tree-control", index))
+                        .absolute()
+                        .left(px(layout.control_x(row.depth)))
+                        .top(px(((height as i32 - CONTROL_WIDTH) / 2) as f32))
+                        .size(px(CONTROL_WIDTH as f32))
+                        .child(icon(path))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                window.focus(&this.focus_handle, cx);
+                                this.toggle(&chevron_id, cx);
+                            }),
+                        ),
+                )
+            })
+            .child(div().absolute().top_0().bottom_0().left(px(renderer_x)).right_0().child(cell))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hovered = Some(hover_id.clone());
+                } else if this.hovered.as_ref() == Some(&hover_id) {
+                    this.hovered = None;
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.right_mouse_down(Some(index), event, window, cx)
+                }),
+            )
+            .into_any_element()
+    }
+}
+
+fn contains<T: PartialEq>(nodes: &[TreeNode<T>], id: &T) -> bool {
+    find(nodes, id).is_some()
+}
+
+fn find<'a, T: PartialEq>(nodes: &'a [TreeNode<T>], id: &T) -> Option<&'a TreeNode<T>> {
+    nodes.iter().find_map(|node| if &node.id == id { Some(node) } else { find(&node.children, id) })
+}
+
+impl<T: TreeId> Render for Tree<T> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = if self.always_focused { window.is_window_active() } else { self.focus_handle.contains_focused(window, cx) };
+        let theme = cx.theme();
+        let foreground = tree::foreground(theme);
+        let layout = self.layout;
+        // The scroll pane: the range the list laid out, for the overlay scroll bar.
+        let range = self.scrollbar.read(cx).range();
+        let handle = self.scroll_handle.clone();
+        let scrollbar = self.scrollbar.clone();
+        let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+        let empty = self.rows.is_empty();
+        let this = cx.weak_entity();
+        let status = self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, self.size, true, window, cx));
+        div()
+            .id("tree")
+            .relative()
+            .size_full()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::expand_selected))
+            .on_action(cx.listener(Self::collapse_selected))
+            .on_action(cx.listener(Self::activate_selected))
+            .on_mouse_move(move |_, _, cx| scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
+            // A right click below the rows.
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| this.right_mouse_down(None, event, window, cx)))
+            .text_color(foreground)
+            .child(
+                uniform_list(
+                    "tree-rows",
+                    self.rows.len(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                        range.map(|index| this.render_row(index, focused, window, cx)).collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll_handle)
+                .pt(px(layout.inset_top))
+                .pb(px(layout.inset_bottom))
+                // An opaque scroll bar takes its width from the viewport.
+                .pr(bar_room)
+                .size_full(),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let size = gpui::size(f32::from(bounds.size.width), f32::from(bounds.size.height));
+                        this.update(cx, |tree, cx| {
+                            if tree.size != size {
+                                tree.size = size;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    },
+                    move |bounds, _, _, _| {
+                        let base = handle.0.borrow().base_handle.clone();
+                        let viewport = bounds.size.height;
+                        range.set(ScrollRange { content: viewport + base.max_offset().y, viewport, offset: -base.offset().y });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            // `StatusText`, over the empty tree.
+            .children(status)
+            .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(inset_left: f32) -> TreeLayout {
+        TreeLayout { inset_left, inset_top: 0., inset_bottom: 0., left_indent: 7, right_indent: 11, row_height: 24. }
+    }
+
+    #[test]
+    fn offsets_follow_classic_painter() {
+        // The changes tree (insets 12): its first level's renderer at 31, 19 more per level, the
+        // control a level's indent before the renderer.
+        let changes = layout(12.);
+        assert_eq!(changes.renderer_x(1), 31.);
+        assert_eq!(changes.renderer_x(2), 50.);
+        assert_eq!(changes.control_x(1), 12.);
+        assert_eq!(changes.renderer_x(3) - changes.control_x(3), 19.);
+    }
+}

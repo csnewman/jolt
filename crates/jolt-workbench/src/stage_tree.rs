@@ -4,15 +4,20 @@
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/TreeModelBuilder.java
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/DirectoryChangesGroupingPolicy.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserModuleNode.java
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserNodeRenderer.java
 
 //! The staging area's tree (`GitStageTree`): a node for each kind of change (staged, unstaged,
 //! unmerged), and under it the files grouped as the default grouping does, by the project's
-//! module and then by directory.
+//! module and then by directory. A commit's changes in the log are grouped the same way
+//! ([`commit_changes`]), and both trees draw their nodes with [`node_cell`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jolt_git::{FileStatus, StatusRecord};
+use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::current_theme::{tree, window};
+use jolt_ui::icons::nodes;
 
 /// Untracked files over this many get a node of their own without the files
 /// (`ChangesBrowserSpecificNode.MANY_FILES_LIMIT_DEFAULT`).
@@ -185,6 +190,52 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
     nodes
 }
 
+/// A commit's changes as `VcsLogChangesBrowser` shows them (`TreeModelBuilder.setChanges`): by
+/// module and directory, with no kind node above them. Their ids take `Kind::Staged`, which only
+/// keeps them apart from other trees' ids.
+pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: &str) -> Vec<Node> {
+    let entries = changes
+        .iter()
+        .map(|change| FileEntry { kind: Kind::Staged, path: change.path.clone(), status: Some(change.status), orig_path: change.old_path.clone() })
+        .collect();
+    group(Kind::Staged, entries, module, name)
+}
+
+/// A node as `ChangesBrowserNodeRenderer` draws it: a kind in bold with its count, the module
+/// with its count and its folder, a folder with its count, a file in its status color with the
+/// icon given.
+pub(crate) fn node_cell(node: &Node, file_icon: impl FnOnce(&Path) -> &'static str, row_height: f32, theme: &jolt_ui::Theme) -> ColoredCell {
+    let grey = window::info_foreground(theme);
+    let foreground = tree::foreground(theme);
+    // `FontUtil.spaceAndThinSpace`.
+    let thin_space = " \u{2009}";
+    let count = if node.files > 0 && node.file.is_none() { format!("{thin_space}{}", files_count(node.files)) } else { String::new() };
+    let cell = ColoredCell::new(row_height);
+    match &node.id {
+        NodeId::Kind(_) => cell.append(Fragment::bold(node.text.clone(), foreground)).append(Fragment::new(count, grey)),
+        NodeId::Module(_) => cell
+            .icon(nodes::MODULE)
+            .append(Fragment::new(node.text.clone(), foreground))
+            .append(Fragment::new(count, grey))
+            .append(Fragment::new(format!("{thin_space}{}", node.text), grey)),
+        NodeId::Directory(..) => cell.icon(nodes::FOLDER).append(Fragment::new(node.text.clone(), foreground)).append(Fragment::new(count, grey)),
+        NodeId::File(_, _, path) => {
+            let status = node.file.as_ref().and_then(|file| file.status);
+            cell.icon(file_icon(path)).append(Fragment::new(node.text.clone(), crate::commit_view::status_color(status, theme)))
+        }
+    }
+}
+
+/// `changes.nodetitle.changecount`.
+pub(crate) fn files_count(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "file" } else { "files" })
+}
+
+/// The tree's structure for the shared tree component.
+pub(crate) fn tree_nodes(nodes: &[Node]) -> Vec<jolt_ui::tree::TreeNode<NodeId>> {
+    nodes.iter().map(|node| jolt_ui::tree::TreeNode { id: node.id.clone(), leaf: node.is_leaf(), children: tree_nodes(&node.children) }).collect()
+}
+
 /// A folder while the tree is built: its sub-folders and its files.
 #[derive(Default)]
 struct Folder {
@@ -280,6 +331,7 @@ fn sort_key(path: &Path) -> (String, String) {
 }
 
 /// The visible rows, depth first: each node with its depth (the kinds at 1).
+#[cfg(test)]
 pub(crate) fn rows<'a>(nodes: &'a [Node], expanded: &impl Fn(&NodeId) -> bool) -> Vec<(&'a Node, usize)> {
     fn walk<'a>(nodes: &'a [Node], depth: usize, expanded: &impl Fn(&NodeId) -> bool, rows: &mut Vec<(&'a Node, usize)>) {
         for node in nodes {

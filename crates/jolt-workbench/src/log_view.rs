@@ -18,12 +18,12 @@
 //! graph in the middle, and the selected commit's changes and details at the right.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px,
 };
 use jolt_git::{Commit, Ref, RefKind, Repository};
@@ -31,7 +31,12 @@ use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
+use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
+
 use crate::log_graph::{self, Row as GraphRow};
+use crate::stage_tree::{self, NodeId};
 
 /// `VcsLogGraphTable`'s row height for the 13 pixel font, and the graph's unaligned lane width
 /// and text gap from `PaintParameters`' 22 pixel rows (see [`GraphMetrics`] for the painted
@@ -93,20 +98,73 @@ pub struct GitLogView {
     /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
     on_current_branch: HashSet<usize>,
     selected: Option<usize>,
-    /// The selected commit's changes, once read.
-    selected_changes: Option<Vec<jolt_git::Change>>,
-    collapsed: HashSet<String>,
+    /// The selected commit's changes, once read, grouped as the changes tree shows them.
+    selected_changes: Option<Vec<stage_tree::Node>>,
     error: Option<SharedString>,
     root_name: String,
+    /// The project's folder in the repository, for the changes' module node.
+    module: PathBuf,
+    /// The branches tree (`BranchesTreeComponent`), each node's icon and text.
+    branches_tree: Entity<Tree<String>>,
+    branch_cells: HashMap<String, (Option<&'static str>, String)>,
+    /// The selected commit's changes (`VcsLogChangesBrowser`'s tree).
+    changes_tree: Entity<Tree<NodeId>>,
 }
 
 impl GitLogView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let repository = Repository::discover(&root);
+        let module = repository.as_ref().and_then(|repository| root.strip_prefix(repository.root()).ok()).map(Path::to_path_buf).unwrap_or_default();
+        let view = cx.weak_entity();
+        // The branches panel's tree, a pixel below its search field.
+        let branches_layout = TreeLayout::with_insets(cx, 12., 5., 4.);
+        let branches_tree = cx.new(|cx| {
+            let view = view.clone();
+            let renderer = move |row: &TreeRow<String>, state: CellState, _: &mut Window, cx: &mut App| {
+                let Some(view) = view.upgrade() else { return div().into_any_element() };
+                let foreground = tree::foreground(cx.theme());
+                let cell = ColoredCell::new(state.row_height);
+                match view.read(cx).branch_cells.get(&row.id) {
+                    Some((Some(path), text)) => cell.icon(*path).append(Fragment::new(text.clone(), foreground)).into_any_element(),
+                    Some((None, text)) => cell.append(Fragment::new(text.clone(), foreground)).into_any_element(),
+                    None => div().into_any_element(),
+                }
+            };
+            // `TreeHoverListener` and `SmartExpander`, as `BranchesTreeComponent` installs them.
+            Tree::new(branches_layout, renderer, cx).hover_painting(true).smart_expander(true)
+        });
+        // The changes browser's tree (`ChangesTree`, the theme's tree insets) in its scroll pane,
+        // which keeps a pixel at its top.
+        let changes_layout = TreeLayout::from_theme(cx);
+        let changes_tree = cx.new(|cx| {
+            let view = view.clone();
+            let renderer = move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| {
+                let Some(view) = view.upgrade() else { return div().into_any_element() };
+                let view = view.read(cx);
+                let Some(node) = view.selected_changes.as_deref().and_then(|nodes| stage_tree::find(nodes, &row.id)) else {
+                    return div().into_any_element();
+                };
+                // A commit's files may be gone: their icons are by name, plain text when unknown.
+                let file_icon = |path: &Path| {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let icon_path = crate::project_view::file_icon(&name);
+                    if icon_path == jolt_ui::icons::file_types::ANY_TYPE { jolt_ui::icons::file_types::TEXT } else { icon_path }
+                };
+                stage_tree::node_cell(node, file_icon, state.row_height, cx.theme()).into_any_element()
+            };
+            let mut tree = Tree::new(changes_layout, renderer, cx);
+            tree.set_empty_text(Some("Select commit to view changes".into()), cx);
+            tree
+        });
         let mut view = Self {
             root_name,
+            module,
+            branches_tree,
+            branch_cells: HashMap::new(),
+            changes_tree,
             selected_changes: None,
-            repository: Repository::discover(&root),
+            repository,
             commits: Vec::new(),
             refs: Vec::new(),
             head: None,
@@ -116,7 +174,6 @@ impl GitLogView {
             lanes: 1,
             on_current_branch: HashSet::new(),
             selected: None,
-            collapsed: HashSet::new(),
             error: None,
         };
         view.refresh(cx);
@@ -142,6 +199,7 @@ impl GitLogView {
                         this.current_branch = branch;
                         this.me = me;
                         this.build_graph();
+                        this.rebuild_branches(cx);
                         this.error = None;
                     }
                     Err(error) => this.error = Some(error.to_string().into()),
@@ -243,6 +301,10 @@ impl GitLogView {
     fn select(&mut self, row: usize, cx: &mut Context<Self>) {
         self.selected = Some(row);
         self.selected_changes = None;
+        self.changes_tree.update(cx, |tree, cx| {
+            tree.set_roots(Vec::new(), cx);
+            tree.set_empty_text(None, cx);
+        });
         cx.notify();
         let (Some(repository), Some(commit)) = (self.repository.clone(), self.commits.get(row)) else { return };
         let hash = commit.hash.clone();
@@ -251,44 +313,19 @@ impl GitLogView {
             let changes = task.await.unwrap_or_default();
             this.update(cx, |this, cx| {
                 if this.selected == Some(row) {
-                    this.selected_changes = Some(changes);
+                    let nodes = stage_tree::commit_changes(&changes, &this.module, &this.root_name);
+                    let roots = stage_tree::tree_nodes(&nodes);
+                    this.selected_changes = Some(nodes);
+                    this.changes_tree.update(cx, |tree, cx| {
+                        tree.set_roots(roots, cx);
+                        tree.expand_all(cx);
+                    });
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
-    }
-
-    /// The changes as `ChangesTree` groups them by directory under the project's node: each
-    /// row's depth, icon, name, color and grey suffix.
-    fn change_rows(&self, changes: &[jolt_git::Change], cx: &App) -> Vec<(usize, &'static str, String, Hsla, String)> {
-        let theme = cx.theme();
-        let foreground = tree::foreground(theme);
-        let mut rows = vec![(1, nodes::MODULE, self.root_name.clone(), foreground, format!(" \u{2009}{} \u{2009}{}", files_count(changes.len()), self.root_name))];
-        // Directories, each with the files directly in it, sorted.
-        let mut directories: BTreeMap<String, Vec<&jolt_git::Change>> = BTreeMap::new();
-        for change in changes {
-            let parent = change.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            directories.entry(parent).or_default().push(change);
-        }
-        for (directory, files) in directories {
-            let depth = if directory.is_empty() {
-                2
-            } else {
-                rows.push((2, nodes::FOLDER, directory.clone(), foreground, format!(" \u{2009}{}", files_count(files.len()))));
-                3
-            };
-            let mut files = files;
-            files.sort_by_key(|change| change.path.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-            for change in files {
-                let name = change.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let icon_path = crate::project_view::file_icon(&name);
-                let icon_path = if icon_path == jolt_ui::icons::file_types::ANY_TYPE { jolt_ui::icons::file_types::TEXT } else { icon_path };
-                rows.push((depth, icon_path, name, crate::commit_view::status_color(Some(change.status), theme), String::new()));
-            }
-        }
-        rows
     }
 
     fn render_strip(&self) -> AnyElement {
@@ -313,34 +350,26 @@ impl GitLogView {
             .into_any_element()
     }
 
-    /// The branches tree (`BranchesTreeModel`): the current branch's node, then the local
-    /// branches, the remote ones and the tags, branch names split into folders at `/`.
-    fn render_branches(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let baseline = metrics.colored_component_baseline(24);
-        let foreground = tree::foreground(theme);
-        let info = window_theme::info_foreground(theme);
-        let ring = theme.color_or("Component.borderColor", 0x40434A);
-        let mut rows: Vec<(usize, Option<&'static str>, Option<bool>, String)> = Vec::new();
-        rows.push((1, None, None, "HEAD (Current Branch)".into()));
+    /// The branches tree's structure (`BranchesTreeModel`): the current branch's node, then the
+    /// local branches, the remote ones and the tags, branch names split into folders at `/`. The
+    /// tree starts expanded.
+    fn rebuild_branches(&mut self, cx: &mut Context<Self>) {
+        let mut cells: HashMap<String, (Option<&'static str>, String)> = HashMap::new();
+        let mut roots = Vec::new();
+        cells.insert("HEAD".into(), (None, "HEAD (Current Branch)".into()));
+        roots.push(TreeNode::leaf("HEAD".to_string()));
         let groups = [("Local", RefKind::LocalBranch), ("Remote", RefKind::RemoteBranch), ("Tags", RefKind::Tag)];
         for (title, kind) in groups {
             let names: Vec<&str> = self.refs.iter().filter(|r| r.kind == kind).map(|r| r.name.as_str()).collect();
             if names.is_empty() {
                 continue;
             }
-            let expanded = !self.collapsed.contains(title);
-            rows.push((1, None, Some(expanded), title.into()));
-            if !expanded {
-                continue;
-            }
             // Folders before branches, each sorted (`BranchTreeNodeComparator`).
-            let mut tree: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut folders: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut leaves: Vec<&str> = Vec::new();
             for name in names {
                 match name.split_once('/') {
-                    Some((folder, rest)) if kind != RefKind::Tag => tree.entry(folder.to_owned()).or_default().push(rest.to_owned()),
+                    Some((folder, rest)) if kind != RefKind::Tag => folders.entry(folder.to_owned()).or_default().push(rest.to_owned()),
                     _ => leaves.push(name),
                 }
             }
@@ -357,61 +386,40 @@ impl GitLogView {
                     _ => "expui/general/vcs.svg",
                 }
             };
+            let leaf = |name: &str, text: String, cells: &mut HashMap<String, (Option<&'static str>, String)>| {
+                let id = format!("{title}/{name}");
+                cells.insert(id.clone(), (Some(leaf_icon(name)), text));
+                TreeNode::leaf(id)
+            };
             // Favorites first (`BranchTreeNodeComparator`), then folders, then the other names.
             leaves.sort();
             let (favorites, others): (Vec<&str>, Vec<&str>) = leaves.into_iter().partition(|name| favorite(name));
-            for leaf in favorites {
-                rows.push((2, Some(leaf_icon(leaf)), None, leaf.to_owned()));
+            let mut children: Vec<TreeNode<String>> = favorites.iter().map(|name| leaf(name, (*name).to_owned(), &mut cells)).collect();
+            for (folder, names) in folders {
+                let id = format!("{title}/{folder}");
+                cells.insert(id.clone(), (Some(nodes::FOLDER), folder.clone()));
+                let kids = names.into_iter().map(|child| leaf(&format!("{folder}/{child}"), child, &mut cells)).collect();
+                children.push(TreeNode::branch(id, kids));
             }
-            for (folder, children) in tree {
-                rows.push((2, Some(nodes::FOLDER), Some(true), folder.clone()));
-                for child in children {
-                    let full = format!("{folder}/{child}");
-                    rows.push((3, Some(leaf_icon(&full)), None, child));
-                }
-            }
-            for leaf in others {
-                rows.push((2, Some(leaf_icon(leaf)), None, leaf.to_owned()));
-            }
+            children.extend(others.iter().map(|name| leaf(name, (*name).to_owned(), &mut cells)));
+            cells.insert(title.into(), (None, title.into()));
+            roots.push(TreeNode::branch(title.to_string(), children));
         }
+        self.branch_cells = cells;
+        self.branches_tree.update(cx, |tree, cx| {
+            let first = tree.roots().is_empty();
+            tree.set_roots(roots, cx);
+            if first {
+                tree.expand_all(cx);
+            }
+        });
+    }
 
-        let elements: Vec<AnyElement> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, (depth, node_icon, expanded, name))| {
-                let indent = 18. * (depth as f32 - 1.);
-                let text_x = if node_icon.is_some() { 53. + indent } else { 34. + indent };
-                let toggle = name.clone();
-                div()
-                    .id(("branch-row", index))
-                    .relative()
-                    .h(px(24.))
-                    .children(expanded.map(|expanded| {
-                        let path = if expanded { general::CHEVRON_DOWN } else { general::CHEVRON_RIGHT };
-                        div().absolute().left(px(12. + indent)).top(px(4.)).child(icon(path))
-                    }))
-                    .children(node_icon.map(|path| div().absolute().left(px(34. + indent)).top(px(4.)).child(icon(path))))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(text_x))
-                            .top(metrics.top_for_baseline(baseline))
-                            .line_height(metrics.line_height())
-                            .whitespace_nowrap()
-                            .text_color(foreground)
-                            .child(name),
-                    )
-                    .when(expanded.is_some(), |row| {
-                        row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if !this.collapsed.remove(&toggle) {
-                                this.collapsed.insert(toggle.clone());
-                            }
-                            cx.notify();
-                        }))
-                    })
-                    .into_any_element()
-            })
-            .collect();
+    fn render_branches(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        let info = window_theme::info_foreground(theme);
+        let ring = theme.color_or("Component.borderColor", 0x40434A);
         div()
             .flex_none()
             .w(px(BRANCHES_WIDTH))
@@ -439,7 +447,7 @@ impl GitLogView {
                         ),
                 ),
             )
-            .child(div().id("branches-tree").flex_1().min_h_0().overflow_y_scroll().pt(px(5.)).children(elements))
+            .child(div().flex_1().min_h_0().child(self.branches_tree.clone()))
             .into_any_element()
     }
 
@@ -599,58 +607,32 @@ impl GitLogView {
         let foreground = tree::foreground(theme);
         let link = theme.color_or("Link.activeForeground", 0x71A1FE);
         let divider = theme.color_or("OnePixelDivider.background", 0x26282C);
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let baseline = metrics.colored_component_baseline(24);
         let selected = self.selected.and_then(|row| self.commits.get(row));
         let editor_font = theme.editor_font();
-        let changes: AnyElement = match (&self.selected_changes, selected) {
-            (Some(changes), Some(_)) => {
-                let rows = self.change_rows(changes, cx);
-                div()
-                    .pt(px(7.))
-                    .children(rows.into_iter().map(|(depth, icon_path, name, color, suffix)| {
-                        let x = 34. + 19.5 * (depth as f32 - 1.);
-                        div()
-                            .relative()
-                            .h(px(24.))
-                            .when(depth < 3 && !suffix.is_empty(), |row| {
-                                row.child(div().absolute().left(px(x - 15.)).top(px(4.)).child(icon(general::CHEVRON_DOWN)))
-                            })
-                            .child(div().absolute().left(px(x)).top(px(4.)).child(icon(icon_path)))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(x + 18.))
-                                    .top(metrics.top_for_baseline(baseline))
-                                    .line_height(metrics.line_height())
-                                    .flex()
-                                    .whitespace_nowrap()
-                                    .child(div().text_color(color).child(name))
-                                    .child(div().text_color(info).child(suffix)),
-                            )
-                    }))
-                    .into_any_element()
-            }
-            (None, Some(_)) => div().into_any_element(),
-            _ => div().size_full().flex().items_center().justify_center().text_color(info).child("Select commit to view changes").into_any_element(),
+        let changes = self.changes_tree.clone();
+        // The changes browser's toolbars (`TreeActionsToolbarPanel`, 36 pixels tall): diff, revert
+        // and view options, then expand and collapse at the right.
+        // Diff and revert act on the selected changes; expand and collapse on a tree with rows
+        // (`DefaultTreeExpander.isEnabled`).
+        let changes_view = cx.weak_entity();
+        let expand = changes_view.clone();
+        let (has_rows, change_selected) = {
+            let tree = self.changes_tree.read(cx);
+            (!tree.rows().is_empty(), matches!(tree.selected(), Some(NodeId::File(..))))
         };
-        let button = |id: &'static str, path: &'static str| {
-            div().w(px(26.)).h(px(24.)).flex().items_center().justify_center().child(ActionButton::new(id, path))
-        };
-        // The changes browser's toolbar (`VcsLogChangesBrowser`): diff, revert and view options,
-        // then expand and collapse at the right.
-        let toolbar = div()
-            .flex_none()
-            .h(px(34.))
-            .px(px(7.))
-            .py(px(5.))
-            .flex()
-            .child(button("log-diff", "expui/vcs/diff.svg"))
-            .child(button("log-revert", "expui/vcs/revert.svg"))
-            .child(button("log-view-options", "expui/general/show.svg"))
-            .child(div().flex_1())
-            .child(button("log-expand", general::EXPAND_ALL))
-            .child(button("log-collapse", general::COLLAPSE_ALL));
+        let toolbar = ActionToolbar::new()
+            .height(36.)
+            .button(ActionButton::new("log-diff", "expui/vcs/diff.svg").disabled(!change_selected))
+            .button(ActionButton::new("log-revert", "expui/vcs/revert.svg").disabled(!change_selected))
+            // `ChangesBrowser.ViewOptions`, a popup group: its button has the dropdown mark.
+            .button(ActionButton::new("log-view-options", "expui/general/show.svg").dropdown(true))
+            .spacer()
+            .button(ActionButton::new("log-expand", general::EXPAND_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
+                expand.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.expand_all(cx))).ok();
+            }))
+            .button(ActionButton::new("log-collapse", general::COLLAPSE_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
+                changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
+            }));
         div()
             .flex_none()
             .w(px(DETAILS_WIDTH))
@@ -658,7 +640,7 @@ impl GitLogView {
             .flex()
             .flex_col()
             .child(toolbar)
-            .child(div().flex_1().min_h_0().child(changes))
+            .child(div().flex_1().min_h_0().pt(px(1.)).child(changes))
             .child(div().flex_none().h(px(1.)).bg(divider))
             .child(
                 div()
@@ -682,11 +664,6 @@ impl GitLogView {
             )
             .into_any_element()
     }
-}
-
-/// `changes.nodetitle.changecount`.
-fn files_count(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "file" } else { "files" })
 }
 
 impl Render for GitLogView {

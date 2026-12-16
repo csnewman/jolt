@@ -4,8 +4,10 @@
 //! the UI needs (the equivalent of `JBUI.CurrentTheme`), and the components draw with them.
 
 mod action_button;
+pub mod action_toolbar;
 pub mod button;
 pub mod checkbox;
+pub mod colored_text;
 pub mod combo_box;
 pub mod form;
 pub mod popup_menu;
@@ -13,8 +15,10 @@ pub mod current_theme;
 pub mod fonts;
 mod icon;
 pub mod scrollbar;
+pub mod status_text;
 pub mod text_field;
 pub mod text_metrics;
+pub mod tree;
 mod theme;
 
 pub use action_button::ActionButton;
@@ -43,9 +47,20 @@ pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> 
 }
 
 /// A toolbar separator (`ActionToolbarImpl.MySeparator`): 7px wide with a line 3px in, from 2px
-/// below the top of a toolbar button to 3px above its bottom.
+/// below the top of a toolbar button to 3px above its bottom, for the tool window headers' buttons.
 pub fn toolbar_separator(theme: &Theme) -> impl IntoElement {
     let height = current_theme::action_button::size(theme);
+    separator_line(height, height - gpui::px(5.), theme)
+}
+
+/// The separator of an [`action_toolbar::ActionToolbar`], laid out like a button `height` tall:
+/// its line from 2 pixels below the button's top to 3 above the bottom of the 24 pixel
+/// `getSeparatorHeight`, 20 pixels.
+pub fn toolbar_separator_sized(height: gpui::Pixels, theme: &Theme) -> impl IntoElement {
+    separator_line(height, gpui::px(24. - 2. - 2.), theme)
+}
+
+fn separator_line(height: gpui::Pixels, line: gpui::Pixels, theme: &Theme) -> impl IntoElement {
     div()
         .w(gpui::px(7.))
         .h(height)
@@ -57,7 +72,7 @@ pub fn toolbar_separator(theme: &Theme) -> impl IntoElement {
                 .left(gpui::px(3.))
                 .top(gpui::px(2.))
                 .w(gpui::px(1.))
-                .h(height - gpui::px(5.))
+                .h(line)
                 .bg(current_theme::action_button::separator(theme)),
         )
 }

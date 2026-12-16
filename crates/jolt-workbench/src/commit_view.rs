@@ -27,35 +27,26 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight, Global, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, Window, canvas, div, px,
 };
 use jolt_editor::{Document, Editor};
 use jolt_git::{FileStatus, Repository, Status, StatusRecord};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::current_theme::{action_button, tree, window as window_theme};
-use jolt_ui::icons::{general, nodes};
-use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon, toolbar_separator};
+use jolt_ui::icons::general;
+use jolt_ui::colored_text::{ColoredCell, Fragment, fragments};
+use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::project_view::{OpenFile, file_icon_for};
-use crate::stage_tree::{self, Kind, NodeId, Operation};
+use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
 
-/// The toolbar's height and insets (`ActionToolbarImpl` with `JBUI.Borders.empty(5, 7)`).
-const TOOLBAR_HEIGHT: f32 = 34.;
-const TOOLBAR_INSET_X: f32 = 7.;
-/// An action button's cell (`ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE` with its insets).
-const BUTTON_WIDTH: f32 = 26.;
-const BUTTON_HEIGHT: f32 = 24.;
-/// The tree's insets (`ChangesTree`: `JBUI.Borders.empty(4, 12)`) under the 1 pixel inset of its
-/// panel, its rows and the renderer's offsets as measured on the reference build: depth 1 at 31,
-/// 19 more per level.
-const TREE_TOP: f32 = 1. + 4.;
-const ROW_HEIGHT: f32 = 24.;
-const RENDERER_X: f32 = 31.;
-const LEVEL_INDENT: f32 = 19.;
-/// The expand control's place before the renderer (`ClassicPainter`: the control sits at the
-/// left indent less half its width, the renderer a whole level's indent further).
-const CONTROL_OFFSET: f32 = LEVEL_INDENT;
+/// The tree's insets (`ChangesTree`: `JBUI.Borders.empty(4, 12)`), under the 1 pixel inset of its
+/// panel in the changes view.
+const TREE_INSET_X: f32 = 12.;
+const TREE_INSET_Y: f32 = 4.;
 /// The inclusion check box's width in a row (`ThreeStateCheckBox`).
 const CHECKBOX_WIDTH: f32 = 24.;
 /// `ChangesViewCommitPanelSplitter`: the changes take this much of the height.
@@ -107,16 +98,11 @@ impl VcsSettings {
     }
 }
 
-/// The staging area's tree (`GitStageTree`) and its state.
+/// The staging area's model (`GitStageTree`'s).
 #[derive(Default)]
 struct Stage {
     records: Vec<StatusRecord>,
     nodes: Vec<stage_tree::Node>,
-    expanded: HashSet<NodeId>,
-    selected: Option<NodeId>,
-    /// The row under the mouse, and whether the mouse is on its hover button.
-    hovered: Option<NodeId>,
-    on_hover_button: bool,
 }
 
 pub struct CommitView {
@@ -129,8 +115,9 @@ pub struct CommitView {
     error: Option<SharedString>,
     /// The files included in the commit, by path from the root.
     included: HashSet<PathBuf>,
-    expanded: HashSet<Node>,
-    selected: Option<Node>,
+    /// The changes tree (`ChangesListView`) and the staging area's (`GitStageTree`).
+    changes_tree: Entity<Tree<Node>>,
+    stage_tree: Entity<Tree<NodeId>>,
     amend: bool,
     message: Entity<Editor>,
     /// The view's size at the last layout: the width for the commit legend, the height for the
@@ -143,8 +130,9 @@ pub struct CommitView {
 impl EventEmitter<OpenFile> for CommitView {}
 
 impl gpui::Focusable for CommitView {
-    fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
-        self.focus_handle.clone()
+    /// The tree shown (`ChangesViewPanel.getPreferredFocusableComponent`).
+    fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
+        if self.staging { self.stage_tree.focus_handle(cx) } else { self.changes_tree.focus_handle(cx) }
     }
 }
 
@@ -163,6 +151,39 @@ impl CommitView {
             }
         })
         .detach();
+        let view = cx.weak_entity();
+        let changes_layout = TreeLayout::with_insets(cx, TREE_INSET_X, 1. + TREE_INSET_Y, TREE_INSET_Y);
+        let changes_tree = cx.new(|cx| {
+            let view = view.clone();
+            let renderer = move |row: &TreeRow<Node>, state: CellState, _: &mut Window, cx: &mut App| match view.upgrade() {
+                Some(view) => view.read(cx).change_cell(&row.id, state, view.downgrade(), cx),
+                None => div().into_any_element(),
+            };
+            let mut tree = Tree::new(changes_layout, renderer, cx);
+            tree.expand_all_of([Node::Changes], cx);
+            tree
+        });
+        cx.subscribe(&changes_tree, |this, _, event: &TreeEvent<Node>, cx| {
+            if let TreeEvent::Activated(Node::Change(path) | Node::Unversioned(path)) = event {
+                cx.emit(OpenFile(this.absolute(path)));
+            }
+        })
+        .detach();
+        let stage_layout = TreeLayout::with_insets(cx, TREE_INSET_X, TREE_INSET_Y, TREE_INSET_Y);
+        let stage_tree = cx.new(|cx| {
+            let view = view.clone();
+            let renderer = move |row: &TreeRow<NodeId>, state: CellState, window: &mut Window, cx: &mut App| match view.upgrade() {
+                Some(view) => view.read(cx).stage_cell(&row.id, state, view.downgrade(), window, cx),
+                None => div().into_any_element(),
+            };
+            Tree::new(stage_layout, renderer, cx).smart_expander(true)
+        });
+        cx.subscribe(&stage_tree, |this, _, event: &TreeEvent<NodeId>, cx| {
+            if let TreeEvent::Activated(NodeId::File(_, _, path)) = event {
+                cx.emit(OpenFile(this.absolute(path)));
+            }
+        })
+        .detach();
         let mut view = Self {
             repository: Repository::discover(&root),
             root,
@@ -171,8 +192,8 @@ impl CommitView {
             stage: Stage::default(),
             error: None,
             included: HashSet::new(),
-            expanded: HashSet::from([Node::Changes]),
-            selected: None,
+            changes_tree,
+            stage_tree,
             amend: false,
             message,
             width: 0.,
@@ -204,11 +225,12 @@ impl CommitView {
                         this.error = None;
                     }
                     Ok(Refreshed::Records(records)) => {
-                        this.set_records(records);
                         this.error = None;
+                        this.set_records(records, cx);
                     }
                     Err(error) => this.error = Some(error.to_string().into()),
                 }
+                this.rebuild_trees(cx);
                 cx.notify();
             })
             .ok();
@@ -225,8 +247,8 @@ impl CommitView {
     }
 
     /// Rebuilds the staging tree (`GitStageTree.rebuildTree`). A kind that gets files expands
-    /// (`GitStageTreeStateStrategy`); the rest keeps its state.
-    fn set_records(&mut self, records: Vec<StatusRecord>) {
+    /// (`GitStageTreeStateStrategy`), with the tree's `SmartExpander`; the rest keeps its state.
+    fn set_records(&mut self, records: Vec<StatusRecord>, cx: &mut Context<Self>) {
         let module = self
             .repository
             .as_ref()
@@ -245,46 +267,43 @@ impl CommitView {
             .filter(|node| !node.is_leaf() && !before.contains(&node.id.kind()))
             .map(|node| node.id.clone())
             .collect();
-        for id in new {
-            self.stage_expand(&id);
-        }
-    }
-
-    /// Expands a node of the staging tree, and its only child if it has one (`SmartExpander`).
-    fn stage_expand(&mut self, id: &NodeId) {
-        self.stage.expanded.insert(id.clone());
-        let only = stage_tree::find(&self.stage.nodes, id)
-            .filter(|node| node.children.len() == 1 && !node.children[0].is_leaf())
-            .map(|node| node.children[0].id.clone());
-        if let Some(child) = only {
-            self.stage_expand(&child);
-        }
-    }
-
-    /// Collapses a node of the staging tree and the nodes under it (`SmartExpander`).
-    fn stage_collapse(&mut self, id: &NodeId) {
-        fn ids(node: &stage_tree::Node, out: &mut Vec<NodeId>) {
-            out.push(node.id.clone());
-            for child in &node.children {
-                ids(child, out);
+        self.rebuild_trees(cx);
+        self.stage_tree.update(cx, |tree, cx| {
+            for id in new {
+                tree.set_expanded(id, true, cx);
             }
-        }
-        let mut under = Vec::new();
-        if let Some(node) = stage_tree::find(&self.stage.nodes, id) {
-            ids(node, &mut under);
-        }
-        for id in under {
-            self.stage.expanded.remove(&id);
-        }
+        });
     }
 
-    fn stage_toggle(&mut self, id: &NodeId, cx: &mut Context<Self>) {
-        if self.stage.expanded.contains(id) {
-            self.stage_collapse(id);
-        } else {
-            self.stage_expand(id);
+    /// Gives both trees their structure and their empty text (`ChangesTree`'s `StatusText`).
+    fn rebuild_trees(&mut self, cx: &mut Context<Self>) {
+        let empty_text: SharedString = match &self.error {
+            Some(error) => error.clone(),
+            None if self.repository.is_none() => "No version control".into(),
+            // `stage.default.status`.
+            None if self.staging => "Nothing to commit, working tree is clean".into(),
+            None => "No changes".into(),
+        };
+        let stage_roots = stage_tree::tree_nodes(&self.stage.nodes);
+        self.stage_tree.update(cx, |tree, cx| {
+            tree.set_roots(stage_roots, cx);
+            tree.set_empty_text(Some(empty_text.clone()), cx);
+        });
+        let mut roots = Vec::new();
+        let mut changes: Vec<&jolt_git::Change> = self.status.changes.iter().collect();
+        changes.sort_by_key(|change| file_sort_key(&change.path));
+        if !changes.is_empty() {
+            roots.push(TreeNode::branch(Node::Changes, changes.iter().map(|change| TreeNode::leaf(Node::Change(change.path.clone()))).collect()));
         }
-        cx.notify();
+        if !self.status.unversioned.is_empty() {
+            let mut files: Vec<&PathBuf> = self.status.unversioned.iter().collect();
+            files.sort_by_key(|path| file_sort_key(path));
+            roots.push(TreeNode::branch(Node::UnversionedFiles, files.into_iter().map(|path| TreeNode::leaf(Node::Unversioned(path.clone()))).collect()));
+        }
+        self.changes_tree.update(cx, |tree, cx| {
+            tree.set_roots(roots, cx);
+            tree.set_empty_text(Some(empty_text), cx);
+        });
     }
 
     /// Stages or unstages files (`performStageOperation`), off the main thread, then reads the
@@ -351,28 +370,6 @@ impl CommitView {
         (count(FileStatus::Added), count(FileStatus::Modified), count(FileStatus::Deleted), unversioned)
     }
 
-    /// The rows of the tree, depth first: each node with its depth.
-    fn rows(&self) -> Vec<(Node, usize)> {
-        let mut rows = Vec::new();
-        let mut changes: Vec<&jolt_git::Change> = self.status.changes.iter().collect();
-        changes.sort_by_key(|change| file_sort_key(&change.path));
-        if !changes.is_empty() {
-            rows.push((Node::Changes, 1));
-            if self.expanded.contains(&Node::Changes) {
-                rows.extend(changes.iter().map(|change| (Node::Change(change.path.clone()), 2)));
-            }
-        }
-        if !self.status.unversioned.is_empty() {
-            rows.push((Node::UnversionedFiles, 1));
-            if self.expanded.contains(&Node::UnversionedFiles) {
-                let mut files: Vec<&PathBuf> = self.status.unversioned.iter().collect();
-                files.sort_by_key(|path| file_sort_key(path));
-                rows.extend(files.into_iter().map(|path| (Node::Unversioned(path.clone()), 2)));
-            }
-        }
-        rows
-    }
-
     /// The files under a node.
     fn files(&self, node: &Node) -> Vec<PathBuf> {
         match node {
@@ -404,13 +401,6 @@ impl CommitView {
             }
         } else {
             self.included.extend(files);
-        }
-        cx.notify();
-    }
-
-    fn toggle_expanded(&mut self, node: &Node, cx: &mut Context<Self>) {
-        if !self.expanded.remove(node) {
-            self.expanded.insert(node.clone());
         }
         cx.notify();
     }
@@ -476,9 +466,6 @@ impl CommitView {
     /// The staging area's toolbar (`Git.Stage.Toolbar` and the tree actions): refresh, stage the
     /// tracked files, stash, the view options, expand and collapse all.
     fn render_stage_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let cell = |button: ActionButton| {
-            div().flex_none().w(px(BUTTON_WIDTH)).h(px(BUTTON_HEIGHT)).flex().items_center().justify_center().child(button)
-        };
         let this = cx.weak_entity();
         let has_unstaged = self.stage.records.iter().any(|record| record.unstaged_status().is_some());
         let has_changes = self.stage.records.iter().any(|record| record.is_tracked());
@@ -488,140 +475,46 @@ impl CommitView {
                 this.update(cx, handler).ok();
             }
         };
-        div()
-            .flex_none()
-            .h(px(TOOLBAR_HEIGHT))
-            .px(px(TOOLBAR_INSET_X))
-            .py(px(5.))
-            .flex()
-            .child(cell(ActionButton::new("stage-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx)))))
-            .child(cell(
+        ActionToolbar::new()
+            .button(ActionButton::new("stage-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx))))
+            .button(
                 ActionButton::new("stage-add-tracked", general::ADD)
                     .disabled(!has_unstaged)
                     .on_click(action(|view, cx| view.stage_tracked(cx))),
-            ))
-            .child(cell(ActionButton::new("stage-stash", "new/stash.svg").disabled(!has_changes).on_click(action(|view, cx| view.stash(cx)))))
+            )
+            .button(ActionButton::new("stage-stash", "new/stash.svg").disabled(!has_changes).on_click(action(|view, cx| view.stash(cx))))
             // `Git.Stage.Ui.Settings`, a popup group: its button has the dropdown mark.
-            .child(cell(ActionButton::new("stage-view-options", "expui/general/show.svg").dropdown(true)))
-            .child(cell(ActionButton::new("stage-expand", general::EXPAND_ALL).on_click(action(|view, cx| {
-                fn all(nodes: &[stage_tree::Node], out: &mut Vec<NodeId>) {
-                    for node in nodes.iter().filter(|node| !node.is_leaf()) {
-                        out.push(node.id.clone());
-                        all(&node.children, out);
-                    }
-                }
-                let mut ids = Vec::new();
-                all(&view.stage.nodes, &mut ids);
-                view.stage.expanded.extend(ids);
-                cx.notify();
-            }))))
-            .child(cell(ActionButton::new("stage-collapse", general::COLLAPSE_ALL).on_click(action(|view, cx| {
-                view.stage.expanded.clear();
-                cx.notify();
-            }))))
+            .button(ActionButton::new("stage-view-options", "expui/general/show.svg").dropdown(true))
+            .button(ActionButton::new("stage-expand", general::EXPAND_ALL).on_click(action(|view, cx| {
+                view.stage_tree.update(cx, |tree, cx| tree.expand_all(cx));
+            })))
+            .button(ActionButton::new("stage-collapse", general::COLLAPSE_ALL).on_click(action(|view, cx| {
+                view.stage_tree.update(cx, |tree, cx| tree.collapse_all(cx));
+            })))
             .into_any_element()
     }
 
-    /// A row of the staging tree (`ChangesBrowserNodeRenderer` with `HoverChangesTree`'s
-    /// button): no check boxes, the module and folders with their icons and counts, and on the
-    /// row under the mouse or the selected one a button that stages or unstages its files.
-    fn render_stage_row(
-        &self,
-        node: &stage_tree::Node,
-        depth: usize,
-        index: usize,
-        focused: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// A cell of the staging tree (`ChangesBrowserNodeRenderer` with `HoverChangesTree`'s button):
+    /// no check boxes, the module and folders with their icons and counts, and on the row under
+    /// the mouse or the selected one a button at the row's end that stages or unstages its files.
+    fn stage_cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, window: &Window, cx: &App) -> AnyElement {
+        let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return div().into_any_element() };
         let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
-        let grey = window_theme::info_foreground(theme);
-        let foreground = tree::foreground(theme);
-        let renderer_x = RENDERER_X + LEVEL_INDENT * (depth - 1) as f32;
-        let selected = self.stage.selected.as_ref() == Some(&node.id);
-        let selection = tree::selection_background(theme, focused);
-        let thin_space = " \u{2009}";
-        let count = if node.files > 0 && node.file.is_none() { format!("{thin_space}{}", files_count(node.files)) } else { String::new() };
-
-        // The text, as each node renders it: a kind in bold with its count, the module with its
-        // count and its folder, a folder with its count, a file in its status color.
-        let (texts, node_icon): (Vec<(String, FontWeight, Hsla)>, Option<SharedString>) = match &node.id {
-            NodeId::Kind(_) => (vec![(node.text.clone(), FontWeight::SEMIBOLD, foreground), (count, FontWeight::NORMAL, grey)], None),
-            NodeId::Module(_) => (
-                vec![
-                    (node.text.clone(), FontWeight::NORMAL, foreground),
-                    (count, FontWeight::NORMAL, grey),
-                    (format!("{thin_space}{}", node.text), FontWeight::NORMAL, grey),
-                ],
-                Some(nodes::MODULE.into()),
-            ),
-            NodeId::Directory(..) => {
-                (vec![(node.text.clone(), FontWeight::NORMAL, foreground), (count, FontWeight::NORMAL, grey)], Some(nodes::FOLDER.into()))
-            }
-            NodeId::File(_, _, path) => {
-                let status = node.file.as_ref().and_then(|file| file.status);
-                (vec![(node.text.clone(), FontWeight::NORMAL, status_color(status, theme))], Some(file_icon_for(&self.absolute(path)).into()))
-            }
-        };
-        let text_x = renderer_x + 2. + if node_icon.is_some() { 16. + 2. } else { 0. } + 1.;
-        let expanded = self.stage.expanded.contains(&node.id);
-        let hovered = self.stage.hovered.as_ref() == Some(&node.id);
-        let operation = if hovered || selected { Operation::of(node) } else { None };
-        let on_button = hovered && self.stage.on_hover_button;
-        let button_background = if selected { selection } else { jolt_ui::current_theme::tool_window::background(theme) };
+        let cell = stage_tree::node_cell(node, |path| file_icon_for(&self.absolute(path)), state.row_height, theme);
+        let operation = if state.hovered || state.selected { Operation::of(node) } else { None };
+        let button_background =
+            if state.selected { tree::selection_background(theme, state.focused) } else { jolt_ui::current_theme::tool_window::background(theme) };
         let hover_background = action_button::hover_background(theme);
         let paths: Vec<PathBuf> = node.all_files().into_iter().map(|file| file.path.clone()).collect();
-        let is_file = node.file.is_some();
-        let row_id = node.id.clone();
-        let hover_id = node.id.clone();
-        let chevron_id = node.id.clone();
-        let button_id = node.id.clone();
+        let _ = window;
         div()
-            .id(("stage-row", index))
             .relative()
-            .h(px(ROW_HEIGHT))
-            .w_full()
-            .when(selected, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(12.))
-                        .right(px(12.))
-                        .rounded(tree::selection_radius(theme))
-                        .bg(selection),
-                )
-            })
-            .when(!node.is_leaf(), |row| {
-                let path = if expanded { general::CHEVRON_DOWN } else { general::CHEVRON_RIGHT };
-                row.child(
-                    div()
-                        .id(("stage-chevron", index))
-                        .absolute()
-                        .left(px(renderer_x - CONTROL_OFFSET))
-                        .top(px((ROW_HEIGHT - 16.) / 2.))
-                        .size(px(16.))
-                        .child(icon(path))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.stage_toggle(&chevron_id, cx);
-                        })),
-                )
-            })
-            .children(node_icon.map(|path| div().absolute().left(px(renderer_x + 2.)).top(px((ROW_HEIGHT - 16.) / 2.)).child(icon(path))))
-            .child(
-                fragments(texts, window, cx)
-                    .absolute()
-                    .left(px(text_x))
-                    .top(metrics.top_for_baseline(baseline))
-                    .line_height(metrics.line_height()),
-            )
+            .size_full()
+            .child(cell)
             .children(operation.map(|operation| {
+                // `HoverChangesTree.getComponentWidth`: the icon's cell at the tree's right end.
                 div()
-                    .id(("stage-hover-button", index))
+                    .id(("stage-hover-button", state.index))
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -630,210 +523,103 @@ impl CommitView {
                     .bg(button_background)
                     .child(
                         div()
+                            .id(("stage-hover-icon", state.index))
                             .absolute()
                             .left_0()
-                            .top(px((ROW_HEIGHT - 16.) / 2.))
+                            .top(px(((state.row_height - 16.) / 2.).floor()))
                             .size(px(16.))
                             .rounded(px(4.))
-                            .when(on_button, |cell| cell.bg(hover_background))
+                            .hover(move |style| style.bg(hover_background))
                             .child(icon(operation.icon())),
                     )
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.stage.on_hover_button = *hovered;
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        let _ = &button_id;
-                        this.perform(operation, paths.clone(), cx);
-                    }))
-            }))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.stage.hovered = Some(hover_id.clone());
-                } else if this.stage.hovered.as_ref() == Some(&hover_id) {
-                    this.stage.hovered = None;
-                    this.stage.on_hover_button = false;
-                }
-                cx.notify();
-            }))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.stage.selected = Some(row_id.clone());
-                if event.click_count() == 2 {
-                    match &row_id {
-                        NodeId::File(_, _, path) if is_file => cx.emit(OpenFile(this.absolute(path))),
-                        id => this.stage_toggle(&id.clone(), cx),
-                    }
-                }
-                cx.notify();
+                    // The button takes the press, so the row keeps its selection.
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                        let paths = paths.clone();
+                        view.update(cx, |this, cx| this.perform(operation, paths, cx)).ok();
+                    })
             }))
             .into_any_element()
     }
 
+    /// The changes view's toolbar (`ChangesViewToolbar`).
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let button = |id: &'static str, path: &'static str| {
-            div().flex_none().w(px(BUTTON_WIDTH)).h(px(BUTTON_HEIGHT)).flex().items_center().justify_center().child(ActionButton::new(id, path))
-        };
-        let separator = toolbar_separator(cx.theme());
         let this = cx.weak_entity();
-        let expand = this.clone();
-        div()
-            .flex_none()
-            .h(px(TOOLBAR_HEIGHT))
-            .px(px(TOOLBAR_INSET_X))
-            .py(px(5.))
-            .flex()
-            .child(button("changes-refresh", "expui/general/refresh.svg").on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                this.update(cx, |this, cx| this.refresh(cx)).ok();
-            }))
-            .child(button("changes-revert", "expui/vcs/revert.svg"))
-            .child(button("changes-diff", "expui/vcs/diff.svg"))
-            .child(button("changes-shelve", "expui/vcs/shelve.svg"))
+        let action = |handler: fn(&mut CommitView, &mut Context<CommitView>)| {
+            let this = this.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                this.update(cx, handler).ok();
+            }
+        };
+        ActionToolbar::new()
+            .button(ActionButton::new("changes-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx))))
+            .button(ActionButton::new("changes-revert", "expui/vcs/revert.svg"))
+            .button(ActionButton::new("changes-diff", "expui/vcs/diff.svg"))
+            .button(ActionButton::new("changes-shelve", "expui/vcs/shelve.svg"))
             // `ChangesView.ViewOptions`, a popup group: its button has the dropdown mark.
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(BUTTON_WIDTH))
-                    .h(px(BUTTON_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true)),
-            )
-            .child(separator)
-            .child(button("changes-locate", general::LOCATE))
-            .child(button("changes-expand", general::EXPAND_ALL).on_mouse_up(gpui::MouseButton::Left, {
-                let expand = expand.clone();
-                move |_, _, cx| {
-                    expand
-                        .update(cx, |this, cx| {
-                            this.expanded.extend([Node::Changes, Node::UnversionedFiles]);
-                            cx.notify();
-                        })
-                        .ok();
-                }
-            }))
-            .child(button("changes-collapse", general::COLLAPSE_ALL).on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                expand
-                    .update(cx, |this, cx| {
-                        this.expanded.clear();
-                        cx.notify();
-                    })
-                    .ok();
-            }))
-        .into_any_element()
+            .button(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true))
+            .separator()
+            .button(ActionButton::new("changes-locate", general::LOCATE))
+            .button(ActionButton::new("changes-expand", general::EXPAND_ALL).on_click(action(|view, cx| {
+                view.changes_tree.update(cx, |tree, cx| tree.expand_all(cx));
+            })))
+            .button(ActionButton::new("changes-collapse", general::COLLAPSE_ALL).on_click(action(|view, cx| {
+                view.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx));
+            })))
+            .into_any_element()
     }
 
-    fn render_row(&self, node: Node, depth: usize, index: usize, focused: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// A cell of the changes tree (`ChangesTreeCellRenderer`): the inclusion check box, then the
+    /// node as `ChangesBrowserNodeRenderer` draws it: a group's name and its count, a file's name
+    /// in its status color and the folder it is in.
+    fn change_cell(&self, node: &Node, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
         let grey = window_theme::info_foreground(theme);
-        let renderer_x = RENDERER_X + LEVEL_INDENT * (depth - 1) as f32;
-        let is_group = matches!(node, Node::Changes | Node::UnversionedFiles);
-        let selected = self.selected.as_ref() == Some(&node);
-        let selection = tree::selection_background(theme, focused);
         let thin_space = " \u{2009}";
-
-        // The text: a group's name and its count, a file's name in its status color and the
-        // folder it is in.
-        let (name, weight, color, suffix, file_icon_path) = match &node {
-            Node::Changes => {
-                let count = self.status.changes.len();
-                ("Changes".to_string(), FontWeight::SEMIBOLD, tree::foreground(theme), format!("{thin_space}{}", files_count(count)), None)
-            }
-            Node::UnversionedFiles => {
-                let count = self.status.unversioned.len();
-                ("Unversioned Files".to_string(), FontWeight::NORMAL, tree::foreground(theme), format!("{thin_space}{}", files_count(count)), None)
-            }
+        let cell = ColoredCell::new(state.row_height);
+        let cell = match node {
+            Node::Changes => cell
+                .append(Fragment::bold("Changes", tree::foreground(theme)))
+                .append(Fragment::new(format!("{thin_space}{}", files_count(self.status.changes.len())), grey)),
+            Node::UnversionedFiles => cell
+                .append(Fragment::new("Unversioned Files", tree::foreground(theme)))
+                .append(Fragment::new(format!("{thin_space}{}", files_count(self.status.unversioned.len())), grey)),
             Node::Change(path) | Node::Unversioned(path) => {
-                let status = match &node {
+                let status = match node {
                     Node::Change(_) => self.status.changes.iter().find(|change| &change.path == path).map(|change| change.status),
                     _ => None,
                 };
                 let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let parent = presentable_parent(&self.root, path);
-                (name.clone(), FontWeight::NORMAL, status_color(status, theme), format!("{thin_space}{parent}"), Some(file_icon_for(&self.absolute(path))))
+                cell.icon(file_icon_for(&self.absolute(path)))
+                    .append(Fragment::new(name, status_color(status, theme)))
+                    .append(Fragment::new(format!("{thin_space}{}", presentable_parent(&self.root, path)), grey))
             }
         };
-        let text_x = renderer_x + CHECKBOX_WIDTH + 2. + if file_icon_path.is_some() { 16. + 2. } else { 0. } + 1.;
-        let inclusion = self.inclusion(&node);
-        let checkbox_icon = match inclusion {
+        let checkbox_icon = match self.inclusion(node) {
             Some(true) => "dark/checkBoxSelected.svg",
             Some(false) => "dark/checkBox.svg",
             None => "dark/checkBoxIndeterminateSelected.svg",
         };
-        let expanded = self.expanded.contains(&node);
-        let row_node = node.clone();
         let check_node = node.clone();
-        let chevron_node = node.clone();
         div()
-            .id(("change-row", index))
             .relative()
-            .h(px(ROW_HEIGHT))
-            .w_full()
-            .when(selected, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(12.))
-                        .right(px(12.))
-                        .rounded(tree::selection_radius(theme))
-                        .bg(selection),
-                )
-            })
-            .when(is_group, |row| {
-                let path = if expanded { general::CHEVRON_DOWN } else { general::CHEVRON_RIGHT };
-                row.child(
-                    div()
-                        .id(("change-chevron", index))
-                        .absolute()
-                        .left(px(renderer_x - CONTROL_OFFSET))
-                        .top(px((ROW_HEIGHT - 16.) / 2.))
-                        .size(px(16.))
-                        .child(icon(path))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_expanded(&chevron_node, cx);
-                        })),
-                )
-            })
+            .size_full()
             .child(
+                // The check box takes the press (`CheckboxTreeHelper`), so the row keeps its
+                // selection.
                 div()
-                    .id(("change-check", index))
                     .absolute()
-                    .left(px(renderer_x))
-                    .top(px((ROW_HEIGHT - jolt_ui::checkbox::ICON_SIZE) / 2.))
+                    .left_0()
+                    .top(px((state.row_height - jolt_ui::checkbox::ICON_SIZE) / 2.))
                     .size(px(jolt_ui::checkbox::ICON_SIZE))
                     .child(icon(checkbox_icon).size(px(jolt_ui::checkbox::ICON_SIZE)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_inclusion(&check_node, cx);
-                    })),
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                        view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
+                    }),
             )
-            .children(file_icon_path.map(|path| {
-                div().absolute().left(px(renderer_x + CHECKBOX_WIDTH + 2.)).top(px((ROW_HEIGHT - 16.) / 2.)).child(icon(path))
-            }))
-            .child(
-                fragments(vec![(name, weight, color), (suffix, FontWeight::NORMAL, grey)], window, cx)
-                    .absolute()
-                    .left(px(text_x))
-                    .top(metrics.top_for_baseline(baseline))
-                    .line_height(metrics.line_height()),
-            )
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                this.selected = Some(row_node.clone());
-                if event.click_count() == 2 {
-                    match &row_node {
-                        Node::Change(path) | Node::Unversioned(path) => cx.emit(OpenFile(this.absolute(path))),
-                        group => this.toggle_expanded(&group.clone(), cx),
-                    }
-                }
-                cx.notify();
-            }))
-        .into_any_element()
+            .child(div().absolute().top_0().bottom_0().left(px(CHECKBOX_WIDTH)).right_0().child(cell))
+            .into_any_element()
     }
 
     /// The commit legend (`CommitLegendComponent`) at the status row's right: what the commit
@@ -867,15 +653,12 @@ impl CommitView {
         let mut texts = Vec::new();
         for (i, (value, label, compact_label, status)) in chunks.into_iter().enumerate() {
             if i > 0 {
-                texts.push((SEPARATOR.to_owned(), FontWeight::NORMAL, foreground));
+                texts.push(Fragment::new(SEPARATOR, foreground));
             }
             let text = if compact { format!("{compact_label}{value}") } else { format!("{value} {label}") };
-            texts.push((text, FontWeight::NORMAL, status_color(Some(status), theme)));
+            texts.push(Fragment::new(text, status_color(Some(status), theme)));
         }
-        let width: f32 = texts
-            .iter()
-            .map(|(text, ..)| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window)))
-            .sum();
+        let width = jolt_ui::colored_text::fragments_width(&texts, window, cx);
         // Right-aligned in the space the amend toolbar leaves, inside the panel's 12 pixel inset
         // and the component's 1 pixel border; clipped by that space when it is too narrow.
         Some(
@@ -944,8 +727,8 @@ impl CommitView {
                     )
                     .child(
                         div()
-                            .w(px(BUTTON_WIDTH))
-                            .h(px(BUTTON_HEIGHT))
+                            .w(px(jolt_ui::action_toolbar::BUTTON_WIDTH))
+                            .h(px(jolt_ui::action_toolbar::BUTTON_HEIGHT))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -980,8 +763,8 @@ impl CommitView {
                     .child(
                         div()
                             .mt(px(5.))
-                            .w(px(BUTTON_WIDTH))
-                            .h(px(BUTTON_HEIGHT))
+                            .w(px(jolt_ui::action_toolbar::BUTTON_WIDTH))
+                            .h(px(jolt_ui::action_toolbar::BUTTON_HEIGHT))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -995,42 +778,11 @@ impl CommitView {
 
 impl Render for CommitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let focused = self.focus_handle.contains_focused(window, cx);
-        let empty = if self.staging { self.stage.nodes.is_empty() } else { self.status.changes.is_empty() && self.status.unversioned.is_empty() };
-        let info = window_theme::info_foreground(theme);
-        let mut row_elements = Vec::new();
-        if self.staging {
-            let nodes = std::mem::take(&mut self.stage.nodes);
-            let expanded = |id: &NodeId| self.stage.expanded.contains(id);
-            let rows: Vec<(&stage_tree::Node, usize)> = stage_tree::rows(&nodes, &expanded);
-            for (index, (node, depth)) in rows.into_iter().enumerate() {
-                row_elements.push(self.render_stage_row(node, depth, index, focused, window, cx));
-            }
-            self.stage.nodes = nodes;
-        } else {
-            for (index, (node, depth)) in self.rows().into_iter().enumerate() {
-                row_elements.push(self.render_row(node, depth, index, focused, window, cx));
-            }
-        }
         let commit_panel = self.render_commit_panel(window, cx);
         let toolbar = if self.staging { self.render_stage_toolbar(cx) } else { self.render_toolbar(cx) };
         let theme = cx.theme();
-        let empty_text: SharedString = match &self.error {
-            Some(error) => error.clone(),
-            None if self.repository.is_none() => "No version control".into(),
-            // `stage.default.status`.
-            None if self.staging => "Nothing to commit, working tree is clean".into(),
-            None => "No changes".into(),
-        };
-        let changes = div()
-            .id("changes-tree")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pt(px(if self.staging { 4. } else { TREE_TOP }))
-            .when(empty, |tree| tree.flex().items_center().justify_center().text_color(info).child(empty_text))
-            .children(row_elements);
+        let tree = if self.staging { self.stage_tree.clone().into_any_element() } else { self.changes_tree.clone().into_any_element() };
+        let changes = div().id("changes-tree").flex_1().min_h_0().child(tree);
         let proportion = if self.staging { STAGE_PROPORTION } else { PROPORTION };
         let divider = theme.color_or("OnePixelDivider.background", 0x26282C);
         let this = cx.weak_entity();
@@ -1076,21 +828,6 @@ impl Render for CommitView {
     }
 }
 
-/// Text fragments as `SimpleColoredComponent` draws them: each where the one before ends, by its
-/// width with integer metrics.
-fn fragments(texts: Vec<(String, FontWeight, Hsla)>, window: &Window, cx: &App) -> gpui::Div {
-    let theme = cx.theme();
-    let mut x = 0.;
-    let mut row = div().relative().h_full();
-    for (text, weight, color) in texts.into_iter().filter(|(text, ..)| !text.is_empty()) {
-        let font = gpui::Font { weight, ..gpui::font(theme.ui_font_family.clone()) };
-        let width = f32::from(jolt_ui::text_metrics::java_string_width(&text, &font, theme.ui_font_size, window));
-        row = row.child(div().absolute().top_0().left(px(x)).whitespace_nowrap().font_weight(weight).text_color(color).child(text));
-        x += width;
-    }
-    row
-}
-
 /// The amend link's text for amending the last commit (`dropdown.link.amend`).
 const AMEND_LINK: &str = "last commit";
 
@@ -1110,10 +847,6 @@ fn format_int(count: usize) -> String {
     text
 }
 
-/// `changes.nodetitle.changecount`.
-fn files_count(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "file" } else { "files" })
-}
 
 /// Files sort by name, case-insensitively, then by path (`ChangesComparator`).
 fn file_sort_key(path: &Path) -> (String, String) {
