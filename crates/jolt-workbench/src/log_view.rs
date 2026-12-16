@@ -31,7 +31,7 @@ use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::icons::{general, nodes};
-use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
+use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, action_toolbar, icon};
 
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -57,6 +57,8 @@ const SELECTION_INSET: f32 = 4.;
 const ADDITIONAL_GAP: f32 = 8.;
 /// `VcsLogGraphTable.MAX_ROWS_TO_CALC_WIDTH` and `MAX_DEFAULT_DYNAMIC_COLUMN_WIDTH`.
 const MAX_ROWS_TO_CALC_WIDTH: usize = 1000;
+/// `GitRefManager.REMOTE_TABLE_SEPARATOR`.
+const REMOTE_TABLE_SEPARATOR: &str = " & ";
 const MAX_DYNAMIC_COLUMN_WIDTH: f32 = 300.;
 /// `DateFormatUtil`'s times take the narrow no-break space that the locale data puts before the
 /// day period ("10:51\u{202F}am").
@@ -112,9 +114,15 @@ pub struct GitLogView {
     repository: Option<Repository>,
     commits: Vec<Commit>,
     refs: Vec<Ref>,
+    /// The repository's remotes (`GitRepository.getRemotes`).
+    remotes: Vec<String>,
     head: Option<String>,
     current_branch: Option<String>,
-    me: Option<String>,
+    /// The current user (`VcsLogUserResolver.resolveCurrentUser`): name and email.
+    me: Option<(String, String)>,
+    /// Only the current user authored and committed here (`VcsLogData.isSingleUser`), so the log
+    /// doesn't bolden their commits.
+    single_user: bool,
     graph: Vec<GraphRow>,
     lanes: usize,
     /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
@@ -128,8 +136,10 @@ pub struct GitLogView {
     details_refs: commit_details::RefsState,
     details_scroll: ScrollHandle,
     details_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
+    table_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
     /// The details pane's width at the last layout, which its text wraps to.
     details_width: std::rc::Rc<std::cell::Cell<f32>>,
+    details_height: std::rc::Rc<std::cell::Cell<f32>>,
     /// The selected commit's changes, once read, grouped as the changes tree shows them.
     selected_changes: Option<Vec<stage_tree::Node>>,
     error: Option<SharedString>,
@@ -170,6 +180,7 @@ impl GitLogView {
         // which keeps a pixel at its top.
         let changes_layout = TreeLayout::from_theme(cx);
         let changes_tree = cx.new(|cx| {
+            let width_view = view.clone();
             let view = view.clone();
             let renderer = move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| {
                 let Some(view) = view.upgrade() else { return div().into_any_element() };
@@ -177,19 +188,23 @@ impl GitLogView {
                 let Some(node) = view.selected_changes.as_deref().and_then(|nodes| stage_tree::find(nodes, &row.id)) else {
                     return div().into_any_element();
                 };
-                // A commit's files may be gone: their icons are by name, plain text when unknown.
-                let file_icon = |path: &Path| {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let icon_path = crate::project_view::file_icon(&name);
-                    if icon_path == jolt_ui::icons::file_types::ANY_TYPE { jolt_ui::icons::file_types::TEXT } else { icon_path }
-                };
-                stage_tree::node_cell(node, file_icon, state.row_height, cx.theme()).into_any_element()
+                stage_tree::node_cell(node, commit_file_icon, state.row_height, cx.theme()).into_any_element()
             };
             let mut tree = Tree::new(changes_layout, renderer, cx);
+            // The rows' widths, which the tree scrolls sideways to show (`ChangesTree`).
+            tree.set_cell_width(move |row, window, cx| {
+                let Some(view) = width_view.upgrade() else { return 0. };
+                let view = view.read(cx);
+                view.selected_changes
+                    .as_deref()
+                    .and_then(|nodes| stage_tree::find(nodes, &row.id))
+                    .map_or(0., |node| stage_tree::node_cell(node, commit_file_icon, 0., cx.theme()).preferred_width(window, cx))
+            });
             tree.set_empty_text(Some("Select commit to view changes".into()), cx);
             tree
         });
         let details_scroll = ScrollHandle::new();
+        let table_scroll = ScrollHandle::new();
         let mut view = Self {
             root_name,
             module,
@@ -200,20 +215,24 @@ impl GitLogView {
             repository,
             commits: Vec::new(),
             refs: Vec::new(),
+            remotes: Vec::new(),
             head: None,
             current_branch: None,
             me: None,
+            single_user: false,
             graph: Vec::new(),
             lanes: 1,
             on_current_branch: HashSet::new(),
             selected: None,
             table_focus: cx.focus_handle(),
-            table_scroll: ScrollHandle::new(),
+            table_scroll: table_scroll.clone(),
+            table_scrollbar: jolt_ui::scrollbar::for_handle(&table_scroll, cx),
             details: None,
             details_refs: commit_details::RefsState::default(),
             details_scrollbar: jolt_ui::scrollbar::for_handle(&details_scroll, cx),
             details_scroll,
             details_width: std::rc::Rc::default(),
+            details_height: std::rc::Rc::default(),
             error: None,
         };
         view.refresh(cx);
@@ -226,17 +245,21 @@ impl GitLogView {
         let task = cx.background_spawn(async move {
             let commits = repository.log(1000)?;
             let refs = repository.refs()?;
-            Ok::<_, jolt_git::Error>((commits, refs, repository.head(), repository.current_branch(), repository.user_name()))
+            let remotes = repository.remotes()?;
+            let me = repository.user_name().zip(repository.user_email());
+            Ok::<_, jolt_git::Error>((commits, refs, remotes, repository.head(), repository.current_branch(), me))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok((commits, refs, head, branch, me)) => {
+                    Ok((commits, refs, remotes, head, branch, me)) => {
                         this.commits = commits;
                         this.refs = refs;
+                        this.remotes = remotes;
                         this.head = head;
                         this.current_branch = branch;
+                        this.single_user = this.me_is_everyone(&me);
                         this.me = me;
                         this.build_graph();
                         this.rebuild_branches(cx);
@@ -251,19 +274,31 @@ impl GitLogView {
         .detach();
     }
 
-    /// The references of a commit, in the order the log shows them: the current branch, other
-    /// local branches, remote branches, then tags.
-    /// The label of a commit's references (`groupForTable` with `SimpleRefGroup.buildGroups`,
-    /// compact): one group named after the current branch, or else the first reference when it
-    /// is a branch, holding them all with `HEAD` first.
+    /// The label of a commit's references (`GitRefManager.groupForTable` with
+    /// `SimpleRefGroup.buildGroups`, compact): one group holding them all with `HEAD` first,
+    /// named after the first of its groups. A local branch and the remote branch it tracks pair
+    /// up as "origin & master" (`createTrackedGroup`); the current branch, unless paired, comes
+    /// before the pairs; with neither, the first reference names it when it is a branch.
     fn ref_label(&self, hash: &str) -> Option<RefLabel> {
         let refs = self.refs_of(hash);
         let head = self.head.as_deref() == Some(hash);
         if refs.is_empty() && !head {
             return None;
         }
-        let name = match refs.first() {
-            Some(first) if first.kind != RefKind::Tag => first.name.clone(),
+        let tracked: Vec<(&str, String)> = refs
+            .iter()
+            .filter(|r| r.kind == RefKind::LocalBranch)
+            .filter_map(|local| self.tracked_group(local, &refs).map(|name| (local.name.as_str(), name)))
+            .collect();
+        let current = self
+            .current_branch
+            .as_deref()
+            .filter(|current| refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == *current))
+            .filter(|current| !tracked.iter().any(|(local, _)| local == current));
+        let name = match (current, tracked.first(), refs.first()) {
+            (Some(current), _, _) => current.to_owned(),
+            (None, Some((_, name)), _) => name.clone(),
+            (None, None, Some(first)) if first.kind != RefKind::Tag => first.name.clone(),
             _ => String::new(),
         };
         let mut types: Vec<RefColor> = Vec::new();
@@ -290,6 +325,28 @@ impl GitLogView {
         Some(RefLabel { name, colors })
     }
 
+    /// `createTrackedGroup`: "remote & local" when the remote branch `local` tracks points here
+    /// too, or else one of the remotes' branches named after it.
+    fn tracked_group(&self, local: &Ref, refs: &[&Ref]) -> Option<String> {
+        let remote_branch = |name: &str| refs.iter().any(|r| r.kind == RefKind::RemoteBranch && r.name == name);
+        if let Some((remote, upstream)) = &local.upstream
+            && remote_branch(upstream)
+        {
+            return Some(format!("{remote}{REMOTE_TABLE_SEPARATOR}{}", local.name));
+        }
+        self.remotes
+            .iter()
+            .find(|remote| remote_branch(&format!("{remote}/{}", local.name)))
+            .map(|remote| format!("{remote}{REMOTE_TABLE_SEPARATOR}{}", local.name))
+    }
+
+    /// `VcsLogData.isSingleUser`: every author and committer is the current user.
+    fn me_is_everyone(&self, me: &Option<(String, String)>) -> bool {
+        let Some((name, email)) = me else { return false };
+        let is_me = |n: &str, e: &str| n == name && e.eq_ignore_ascii_case(email);
+        self.commits.iter().all(|c| is_me(&c.author, &c.author_email) && is_me(&c.committer, &c.committer_email))
+    }
+
     fn refs_of(&self, hash: &str) -> Vec<&Ref> {
         let mut refs: Vec<&Ref> = self.refs.iter().filter(|r| r.target == hash).collect();
         let key = |r: &Ref| commit_details::LabelKey {
@@ -309,23 +366,27 @@ impl GitLogView {
             .iter()
             .map(|commit| commit.parents.iter().filter_map(|parent| rows.get(parent.as_str()).copied()).collect())
             .collect();
-        // The heads by importance: HEAD, then the branches and tags (`getBranchLayoutComparator`).
-        let mut heads: Vec<usize> = self.head.as_deref().and_then(|hash| rows.get(hash).copied()).into_iter().collect();
-        let mut refs: Vec<&Ref> = self.refs.iter().collect();
-        refs.sort_by_key(|r| (r.kind, r.name.clone()));
-        for r in refs {
-            if let Some(&row) = rows.get(r.target.as_str())
-                && !heads.contains(&row)
-            {
-                heads.push(row);
+        // Each head's best reference (`RefsModel.getRefForHeadCommit`: the first of its references,
+        // `HEAD` among them, by `getBranchLayoutComparator`), which colors its branch, and the
+        // heads in that order (`HeadCommitsComparator`).
+        let head_row = self.head.as_deref().and_then(|hash| rows.get(hash).copied());
+        let mut best: HashMap<usize, commit_details::LabelKey> = HashMap::new();
+        let keys = self
+            .refs
+            .iter()
+            .filter_map(|r| rows.get(r.target.as_str()).map(|&row| (row, commit_details::LabelKey { name: r.name.clone(), kind: r.kind, head: false, current: false })))
+            .chain(head_row.map(|row| (row, commit_details::LabelKey { name: "HEAD".into(), kind: RefKind::LocalBranch, head: true, current: false })));
+        for (row, key) in keys {
+            match best.get(&row) {
+                Some(current) if commit_details::layout_cmp(current, &key).is_le() => {}
+                _ => {
+                    best.insert(row, key);
+                }
             }
         }
-        let head_refs: HashMap<usize, String> = self
-            .commits
-            .iter()
-            .enumerate()
-            .filter_map(|(row, commit)| self.refs_of(&commit.hash).first().map(|r| (row, r.name.clone())))
-            .collect();
+        let mut heads: Vec<usize> = best.keys().copied().collect();
+        heads.sort_by(|a, b| commit_details::layout_cmp(&best[a], &best[b]));
+        let head_refs: HashMap<usize, String> = best.iter().map(|(row, key)| (*row, key.name.clone())).collect();
         self.graph = log_graph::layout(&parents, &heads, |row| head_refs.get(&row).cloned());
         self.lanes = self
             .graph
@@ -476,18 +537,22 @@ impl GitLogView {
 
     /// The branches panel's toolbar (`BranchesInGitLogUiFactoryProvider`: Hide Branches, then
     /// `BranchesDashboardTreeComponent.createActionGroup`), a vertical toolbar whose overflow hides
-    /// behind the expand icon at its bottom. The branch actions wait for a selected branch, and
-    /// Fetch for a remote.
+    /// behind the expand icon at its bottom. The branch actions wait for a selected branch; Update
+    /// Selected shows only with remotes, and Fetch waits for one.
     fn render_strip(&self) -> AnyElement {
         let toolbar = ActionToolbar::new("log-branches-toolbar")
             .vertical()
             .button(ActionButton::new("Git.Log.Hide.Branches", "expui/general/chevronLeft.svg"))
             .separator()
             .button(ActionButton::new("Git.New.Branch.In.Log", general::ADD).disabled(true))
+            .when(!self.remotes.is_empty(), |toolbar| {
+                // `UpdateSelectedBranchAction` (`AllIcons.Actions.CheckOut`).
+                toolbar.button(ActionButton::new("Git.Update.Selected", "expui/vcs/update.svg").disabled(true))
+            })
             .button(ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg").disabled(true))
             .button(ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg").disabled(true))
             .button(ActionButton::new("Git.Show.My.Branches", "expui/general/search.svg"))
-            .button(ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg").disabled(self.refs.iter().all(|r| r.kind != RefKind::RemoteBranch)))
+            .button(ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg").disabled(self.remotes.is_empty()))
             .button(ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg").disabled(true))
             .button(ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE).disabled(true))
             .separator()
@@ -521,8 +586,14 @@ impl GitLogView {
                 }
             }
             // `GitBranchesTreeIconProvider.forRef`: the current branch (a favorite, as `main` and
-            // `master` are by default), favorites, tags, then other branches.
-            let favorite = |name: &str| kind == RefKind::LocalBranch && matches!(name, "main" | "master");
+            // `master` are by default), favorites, tags, then other branches. The default
+            // favorites (`GitBranchManager.getDefaultBranchNames`) are master and main, and
+            // origin's.
+            let favorite = |name: &str| match kind {
+                RefKind::LocalBranch => matches!(name, "main" | "master"),
+                RefKind::RemoteBranch => matches!(name, "origin/master" | "origin/main"),
+                RefKind::Tag => false,
+            };
             let leaf_icon = |name: &str| {
                 let current = kind == RefKind::LocalBranch && self.current_branch.as_deref() == Some(name);
                 match kind {
@@ -545,6 +616,8 @@ impl GitLogView {
             for (folder, names) in folders {
                 let id = format!("{title}/{folder}");
                 cells.insert(id.clone(), (Some(nodes::FOLDER), folder.clone()));
+                let mut names = names;
+                names.sort_by_key(|child| !favorite(&format!("{folder}/{child}")));
                 let kids = names.into_iter().map(|child| leaf(&format!("{folder}/{child}"), child, &mut cells)).collect();
                 children.push(TreeNode::branch(id, kids));
             }
@@ -662,7 +735,11 @@ impl GitLogView {
         let size = theme.ui_font_size;
         let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), &font, size, window));
         let rows = || self.commits.iter().take(MAX_ROWS_TO_CALC_WIDTH);
-        let author = rows().filter(|commit| !commit.author.is_empty()).map(|commit| width(&commit.author)).fold(0., f32::max);
+        let author = rows()
+            .map(author_presentation)
+            .filter(|author| !author.is_empty())
+            .map(|author| width(&author))
+            .fold(0., f32::max);
         let date = rows().map(|commit| width(&pretty_date(commit.author_time, now))).fold(0., f32::max);
         (
             (author + CELL_PADDING).min(MAX_DYNAMIC_COLUMN_WIDTH),
@@ -711,7 +788,11 @@ impl GitLogView {
                 let row_background = if selected { selection } else { unselected_background };
                 let hover = hovered_background(hovered, unselected_background);
                 let group = SharedString::from(format!("log-row-{index}"));
-                let is_me = self.me.as_deref() == Some(commit.author.as_str());
+                // `VcsLogCommitsHighlighter`: the current user's commits, unless they are the
+                // only user.
+                let is_me = !self.single_user
+                    && self.me.as_ref().is_some_and(|(name, email)| *name == commit.author && *email == commit.author_email);
+                let author = author_presentation(commit);
                 let date = pretty_date(commit.author_time, &now);
                 div()
                     .id(("log-row", index))
@@ -778,7 +859,7 @@ impl GitLogView {
                                     .whitespace_nowrap()
                                     .text_color(row_foreground)
                                     .when(is_me, |text| text.font_weight(FontWeight::SEMIBOLD))
-                                    .child(commit.author.clone()),
+                                    .child(author),
                             ),
                     )
                     .child(
@@ -800,33 +881,39 @@ impl GitLogView {
                     .into_any_element()
             })
             .collect();
-        // `VcsLogUiUtil.installScrollingAndProgress`: a `ScrollableContentBorder` along the top,
-        // its line showing only while the table is scrolled.
+        // `VcsLogUiUtil.installScrollingAndProgress`: the table in a scroll pane with a
+        // `ScrollableContentBorder` along the top, its line showing only while the table is
+        // scrolled; an opaque scroll bar takes its width from the rows.
         let scrolled = self.table_scroll.offset().y < px(0.);
-        div()
+        let overflows = self.table_scroll.max_offset().y > px(0.);
+        let room = if overflows && self.table_scrollbar.read(cx).takes_space(cx) { jolt_ui::scrollbar::THICKNESS } else { px(0.) };
+        let table = div()
             .id("log-table")
             .track_focus(&self.table_focus)
             .track_scroll(&self.table_scroll)
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .size_full()
+            .pr(room)
+            .overflow_y_scroll()
+            .children(rows);
+        jolt_ui::scrollbar::vertical_pane(table, &self.table_scroll, &self.table_scrollbar, cx)
             .flex_1()
             .min_h_0()
             .border_t_1()
             .border_color(if scrolled { theme.color_or("Borders.color", 0x323232) } else { gpui::transparent_black() })
-            .overflow_y_scroll()
-            .children(rows)
             .into_any_element()
     }
 
     /// The commit details (`CommitDetailsListPanel`): the panel in a scroll pane, wrapped to the
     /// pane's width less a legacy scroll bar's, or the empty text with no commit selected.
     fn render_commit_details(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let info = window_theme::info_foreground(theme);
-        let measured = self.details_width.clone();
+        let (measured, measured_height) = (self.details_width.clone(), self.details_height.clone());
         let measure = canvas(
             move |bounds, window, _| {
-                if measured.get() != f32::from(bounds.size.width) {
-                    measured.set(f32::from(bounds.size.width));
+                let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                if measured.get() != width || measured_height.get() != height {
+                    measured.set(width);
+                    measured_height.set(height);
                     window.refresh();
                 }
             },
@@ -836,16 +923,34 @@ impl GitLogView {
         .top_0()
         .left_0()
         .size_full();
+        // `CommitDetailsListPanel`'s `StatusText`, shown above the center while no commit is shown:
+        // `vcs.log.changes.details.no.commits.selected.status` once the selection is empty
+        // (`VcsLogCommitSelectionListenerForDetails.onEmptySelection`).
         let Some(details) = &self.details else {
-            let empty = self.selected.is_none().then_some("Commit details");
-            return div().relative().size_full().flex().items_center().justify_center().text_color(info).children(empty).child(measure).into_any_element();
+            let owner = gpui::size(self.details_width.get(), self.details_height.get());
+            let empty = self
+                .selected
+                .is_none()
+                .then(|| jolt_ui::status_text::status_text("No commits selected".into(), owner, true, window, cx));
+            return div().relative().size_full().children(empty).child(measure).into_any_element();
         };
-        let width = self.details_width.get();
+        // `CommitDetailsPanel`'s toolbar, right of the panel and aligned to its top: a vertical
+        // toolbar without a border holding `Vcs.Log.MaximizeCommitMessage` (internal, shown with
+        // a selection) and the signature statuses; with nothing to show it takes no room.
+        let maximize = jolt_ui::is_internal() && self.selected.is_some();
+        let toolbar_width = if maximize { action_toolbar::BUTTON_HEIGHT } else { 0. };
+        let width = self.details_width.get() - toolbar_width;
         let (panel, height) = commit_details::render(details, &self.details_refs, width, window, cx);
         let overflows = self.details_scroll.max_offset().y > px(0.);
         let room = if overflows && self.details_scrollbar.read(cx).takes_space(cx) { f32::from(jolt_ui::scrollbar::THICKNESS) } else { 0. };
         let (panel, _) = if room > 0. { commit_details::render(details, &self.details_refs, width - room, window, cx) } else { (panel, height) };
-        let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel);
+        let toolbar = maximize.then(|| {
+            div().flex_none().w(px(toolbar_width)).h(px(action_toolbar::BUTTON_WIDTH)).flex().items_center().justify_center().child(
+                ActionButton::new("Vcs.Log.MaximizeCommitMessage", "expui/inline/expand.svg"),
+            )
+        });
+        let row = div().flex().items_start().child(panel).children(toolbar);
+        let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(row);
         jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx).size_full().child(measure).into_any_element()
     }
 
@@ -868,7 +973,12 @@ impl GitLogView {
             .height(36.)
             .button(ActionButton::new("log-diff", "expui/vcs/diff.svg").disabled(!(change_selected || has_changes)))
             .button(ActionButton::new("log-revert", "expui/vcs/revert.svg").disabled(!change_selected))
-            .button(ActionButton::new("log-history", "expui/general/history.svg").disabled(!change_selected))
+            // `TabbedShowHistoryForRevisionAction` shows only with a VCS for the browser: that of the
+            // shown changes' roots (`VcsLogChangesTreeComponents.getSelectedVcs`), so once a commit's
+            // changes are in.
+            .when(self.selected_changes.is_some(), |toolbar| {
+                toolbar.button(ActionButton::new("log-history", "expui/general/history.svg").disabled(!change_selected))
+            })
             // `ChangesBrowser.ViewOptions`, a popup group: its button has the dropdown mark.
             .button(ActionButton::new("log-view-options", "expui/general/show.svg").dropdown(true))
             .spacer()
@@ -1170,15 +1280,63 @@ fn hovered_background(hovered: Option<Hsla>, background: Hsla) -> Hsla {
 
 /// `DateFormatUtil.formatPrettyDateTime`: moments or minutes ago, today or yesterday with the
 /// time, else the date and time.
+/// A commit's file icon: by name, as its file may be gone; plain text when the type is unknown.
+fn commit_file_icon(path: &Path) -> &'static str {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let icon_path = crate::project_view::file_icon(&name);
+    if icon_path == jolt_ui::icons::file_types::ANY_TYPE { jolt_ui::icons::file_types::TEXT } else { icon_path }
+}
+
+/// `CommitPresentationUtil.getAuthorPresentation`: the author's name, with an asterisk when
+/// someone else committed it (`vcs.log.git.committers.robots`, empty by default, would exempt
+/// robots).
+fn author_presentation(commit: &jolt_git::Commit) -> String {
+    let author = user_name(&commit.author, &commit.author_email);
+    let same = name_in_standard_form(&author) == name_in_standard_form(&user_name(&commit.committer, &commit.committer_email));
+    if same { author } else { format!("{author}*") }
+}
+
+/// `VcsUserUtil.getUserName`: the name, or else the email's part before the `@`.
+fn user_name(name: &str, email: &str) -> String {
+    if !name.is_empty() {
+        return name.to_owned();
+    }
+    match email.find('@') {
+        Some(at) if at > 0 => email[..at].to_owned(),
+        _ => email.to_owned(),
+    }
+}
+
+/// `VcsUserUtil.getNameInStandardForm`: "first last" in lower case when the name is two words
+/// joined by punctuation or a space (`(\w+)[\p{Punct}\s](\w+)`), else lower case when it is
+/// printable ASCII.
+fn name_in_standard_form(name: &str) -> String {
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let split = name.char_indices().find_map(|(i, c)| {
+        (c.is_ascii_punctuation() || c.is_whitespace()).then(|| (&name[..i], &name[i + c.len_utf8()..])).filter(|(a, b)| word(a) && word(b))
+    });
+    match split {
+        Some((first, last)) => format!("{} {}", first.to_lowercase(), last.to_lowercase()),
+        None if name.chars().all(|c| (' '..='~').contains(&c)) => name.to_lowercase(),
+        None => name.to_owned(),
+    }
+}
+
 fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
     let Some(date) = Local.timestamp_opt(time, 0).single() else { return String::new() };
     let elapsed = now.timestamp() - time;
     let clock = date.format(TIME_FORMAT).to_string();
-    if (0..60).contains(&elapsed) {
-        "Moments ago".into()
-    } else if (60..3600).contains(&elapsed) {
-        let minutes = elapsed / 60;
-        format!("{minutes} {} ago", if minutes == 1 { "minute" } else { "minutes" })
+    // `DateFormatUtil.doFormatPretty`: up to an hour and a minute ago, the minutes rounded
+    // (`Math.rint`) through `date.format.minutes.ago`'s choice: Moments, A minute, N minutes,
+    // and from 60, 1 hour.
+    if (0..=3600 + 60).contains(&elapsed) {
+        let minutes = (elapsed as f64 / 60.).round_ties_even() as i64;
+        match minutes {
+            0 => "Moments ago".into(),
+            1 => "A minute ago".into(),
+            2..=59 => format!("{minutes} minutes ago"),
+            _ => "1 hour ago".into(),
+        }
     } else if date.date_naive() == now.date_naive() {
         format!("Today {clock}")
     } else if Some(date.date_naive()) == now.date_naive().pred_opt() {
@@ -1233,4 +1391,37 @@ fn filter_component(name: &'static str, cx: &App) -> AnyElement {
         .child(div().w(px(FILTER_ARROW_GAP)))
         .child(icon(general::CHEVRON_DOWN))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pretty_dates_follow_date_format_util() {
+        let now = Local.timestamp_opt(1_800_000_000, 0).unwrap();
+        let ago = |seconds: i64| pretty_date(now.timestamp() - seconds, &now);
+        assert_eq!(ago(20), "Moments ago");
+        assert_eq!(ago(80), "A minute ago");
+        assert_eq!(ago(150), "2 minutes ago");
+        assert_eq!(ago(3590), "1 hour ago");
+        assert_eq!(ago(3650), "1 hour ago");
+        assert!(ago(3700).starts_with("Today") || ago(3700).starts_with("Yesterday"));
+    }
+
+    #[test]
+    fn asterisk_marks_another_committer() {
+        let commit = |committer: &str| jolt_git::Commit {
+            hash: String::new(),
+            parents: Vec::new(),
+            author: "Chandler Newman".into(),
+            author_email: "a@example.com".into(),
+            author_time: 0,
+            committer: committer.into(),
+            committer_email: "c@example.com".into(),
+            subject: String::new(),
+        };
+        assert_eq!(author_presentation(&commit("GitHub")), "Chandler Newman*");
+        assert_eq!(author_presentation(&commit("chandler.newman")), "Chandler Newman");
+    }
 }

@@ -22,9 +22,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, UniformListScrollHandle, Window, actions, canvas, div, px, uniform_list,
+    Styled, Window, actions, canvas, div, px,
 };
 
+use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::current_theme::tree;
 use crate::icons::general;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
@@ -96,6 +97,8 @@ pub struct TreeRow<T> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TreeLayout {
     pub inset_left: f32,
+    /// The right inset, which the tree's preferred width includes past its widest row.
+    pub inset_right: f32,
     pub inset_top: f32,
     pub inset_bottom: f32,
     pub left_indent: i32,
@@ -119,6 +122,7 @@ impl TreeLayout {
         let insets = tree::insets(theme);
         Self {
             inset_left: f32::from(insets.left),
+            inset_right: f32::from(insets.right),
             inset_top: f32::from(insets.top),
             inset_bottom: f32::from(insets.bottom),
             left_indent: tree::left_child_indent(theme),
@@ -136,9 +140,9 @@ impl TreeLayout {
         extra.min((viewport - self.default_row_height).max(0.))
     }
 
-    /// The theme's tree with other insets (a component's own border).
+    /// The theme's tree with other insets (a component's own border), the same at both sides.
     pub fn with_insets(cx: &App, left: f32, top: f32, bottom: f32) -> Self {
-        Self { inset_left: left, inset_top: top, inset_bottom: bottom, ..Self::from_theme(cx) }
+        Self { inset_left: left, inset_right: left, inset_top: top, inset_bottom: bottom, ..Self::from_theme(cx) }
     }
 
     fn indents(&self) -> (i32, i32) {
@@ -326,11 +330,13 @@ impl<T: TreeId> Tree<T> {
             .iter()
             .enumerate()
             .map(|(index, row)| {
+                // `BasicTreeUI.getPreferredSize`: the rows' right edges (their renderer's x counts
+                // the left inset) and the right inset.
                 let start = match self.style {
                     TreeStyle::Default => self.layout.renderer_x(row.depth),
-                    TreeStyle::Wide => 0.,
+                    TreeStyle::Wide => self.layout.inset_left,
                 };
-                (index, start + width(row, window, cx) + self.layout.inset_left)
+                (index, start + width(row, window, cx) + self.layout.inset_right)
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }
@@ -508,7 +514,7 @@ impl<T: TreeId> Tree<T> {
         }
         self.selected = id.clone();
         if let Some(index) = self.selected_index() {
-            self.scroll_handle.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+            self.scroll_handle.scroll_to_item(index, ScrollStrategy::Nearest);
         }
         cx.emit(TreeEvent::SelectionChanged(id));
         cx.notify();
@@ -771,7 +777,14 @@ impl<T: TreeId> Render for Tree<T> {
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();
         let horizontal_scrollbar = self.horizontal_scrollbar.clone();
+        // Opaque scroll bars take their room from the viewport (`JBScrollPane.Layout`).
         let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+        let horizontal_room = if self.horizontal_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+        let shows = |bar: &Entity<Scrollbar>| {
+            let range = bar.read(cx).range().get();
+            range.content > range.viewport
+        };
+        let (vertical_shows, horizontal_shows) = (shows(&self.scrollbar), shows(&self.horizontal_scrollbar));
         let empty = self.rows.is_empty();
         let this = cx.weak_entity();
         let status = self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, self.size, true, window, cx));
@@ -812,7 +825,8 @@ impl<T: TreeId> Render for Tree<T> {
                 .pb(px(layout.inset_bottom + layout.additional_height(self.size.height)))
                 // An opaque scroll bar takes its width from the viewport.
                 .pr(bar_room)
-                .size_full(),
+                .w_full()
+                .h(px(self.size.height) - horizontal_room),
             )
             .child(
                 canvas(
@@ -829,9 +843,9 @@ impl<T: TreeId> Render for Tree<T> {
                     },
                     move |bounds, _, _, _| {
                         let base = handle.0.borrow().base_handle.clone();
-                        let viewport = bounds.size.height;
+                        let viewport = bounds.size.height - horizontal_room;
                         range.set(ScrollRange { content: viewport + base.max_offset().y, viewport, offset: -base.offset().y });
-                        let viewport = bounds.size.width;
+                        let viewport = bounds.size.width - bar_room;
                         let content = content_width.map_or(viewport, |width| viewport.max(px(width)));
                         horizontal_range.set(ScrollRange { content, viewport, offset: -base.offset().x });
                     },
@@ -843,8 +857,10 @@ impl<T: TreeId> Render for Tree<T> {
             )
             // `StatusText`, over the empty tree.
             .children(status)
-            .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false))
-            .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, false))
+            // While both bars show, the vertical one stops above the horizontal one, which
+            // leaves the corner between them.
+            .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false).bottom(if horizontal_shows { scrollbar::THICKNESS } else { px(0.) }))
+            .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, vertical_shows))
     }
 }
 
@@ -855,6 +871,7 @@ mod tests {
     fn layout(inset_left: f32) -> TreeLayout {
         TreeLayout {
             inset_left,
+            inset_right: inset_left,
             inset_top: 0.,
             inset_bottom: 0.,
             left_indent: 7,

@@ -70,6 +70,8 @@ pub struct Commit {
     pub author_email: String,
     /// Seconds since the epoch.
     pub author_time: i64,
+    pub committer: String,
+    pub committer_email: String,
     pub subject: String,
 }
 
@@ -109,6 +111,9 @@ pub struct Ref {
     pub name: String,
     pub kind: RefKind,
     pub target: String,
+    /// A local branch's upstream (`GitBranchTrackInfo`): its remote, and the remote branch's
+    /// name as the log shows it (`origin/master`).
+    pub upstream: Option<(String, String)>,
 }
 
 /// A failed git command, with what it printed.
@@ -425,7 +430,7 @@ impl Repository {
         let mut command = self.git();
         command.args(["log", "--branches", "--remotes", "--tags", "HEAD", "--date-order", "-z"]);
         command.arg(format!("--max-count={limit}"));
-        command.arg("--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s");
+        command.arg("--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%s");
         let output = match self.run(&mut command) {
             Ok(output) => output,
             // A repository without commits has no log.
@@ -438,13 +443,15 @@ impl Repository {
             .filter(|record| !record.trim().is_empty())
             .filter_map(|record| {
                 let fields: Vec<&str> = record.trim_start_matches('\n').split('\x1f').collect();
-                let [hash, parents, author, email, time, subject] = fields[..] else { return None };
+                let [hash, parents, author, email, time, committer, committer_email, subject] = fields[..] else { return None };
                 Some(Commit {
                     hash: hash.to_owned(),
                     parents: parents.split_whitespace().map(str::to_owned).collect(),
                     author: author.to_owned(),
                     author_email: email.to_owned(),
                     author_time: time.parse().unwrap_or(0),
+                    committer: committer.to_owned(),
+                    committer_email: committer_email.to_owned(),
                     subject: subject.to_owned(),
                 })
             })
@@ -468,12 +475,18 @@ impl Repository {
         })
     }
 
+    /// The configured remotes' names (`GitRepository.getRemotes`).
+    pub fn remotes(&self) -> Result<Vec<String>> {
+        let output = self.run(self.git().arg("remote"))?;
+        Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect())
+    }
+
     /// The branches and tags, with the commits they point to (a tag's own commit, not the tag
     /// object).
     pub fn refs(&self) -> Result<Vec<Ref>> {
         let output = self.run(self.git().args([
             "for-each-ref",
-            "--format=%(refname)%1f%(objectname)%1f%(*objectname)",
+            "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream:remotename)%1f%(upstream:short)",
             "refs/heads",
             "refs/remotes",
             "refs/tags",
@@ -484,6 +497,7 @@ impl Repository {
             .filter_map(|line| {
                 let mut fields = line.split('\x1f');
                 let (name, object, peeled) = (fields.next()?, fields.next()?, fields.next().unwrap_or(""));
+                let (remote, upstream) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
                 let target = if peeled.is_empty() { object } else { peeled }.to_owned();
                 let (kind, short) = if let Some(short) = name.strip_prefix("refs/heads/") {
                     (RefKind::LocalBranch, short)
@@ -495,7 +509,9 @@ impl Repository {
                 } else {
                     (RefKind::Tag, name.strip_prefix("refs/tags/")?)
                 };
-                Some(Ref { name: short.to_owned(), kind, target })
+                let upstream = (kind == RefKind::LocalBranch && !remote.is_empty() && !upstream.is_empty())
+                    .then(|| (remote.to_owned(), upstream.to_owned()));
+                Some(Ref { name: short.to_owned(), kind, target, upstream })
             })
             .collect();
         Ok(refs)
@@ -558,6 +574,13 @@ impl Repository {
     }
 
     /// `git config user.name`: who "me" is, whose commits the log shows in bold.
+    /// `git config user.email`.
+    pub fn user_email(&self) -> Option<String> {
+        let output = self.run(self.git().args(["config", "user.email"])).ok()?;
+        let email = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!email.is_empty()).then_some(email)
+    }
+
     pub fn user_name(&self) -> Option<String> {
         let output = self.run(self.git().args(["config", "user.name"])).ok()?;
         let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();

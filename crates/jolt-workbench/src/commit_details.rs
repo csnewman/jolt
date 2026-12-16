@@ -28,7 +28,8 @@ const EXTERNAL_BORDER: f32 = 14.;
 const H_GAP: f32 = 4.;
 /// `JBLabel.setIconTextGap(2)` in `ReferencesPanel.createLabel`.
 const ICON_TEXT_GAP: f32 = 2.;
-/// A text component's caret width, which its preferred width includes (`Caret.width`).
+/// A text component's caret width, which its preferred width includes (`Caret.width`), and which
+/// its text flows short of (`BasicTextUI.getVisibleEditorRect` takes the caret margin off).
 const CARET_WIDTH: f32 = 1.;
 
 /// A reference on the commit, as the details label it.
@@ -100,6 +101,13 @@ pub fn labels_cmp(a: &LabelKey, b: &LabelKey) -> Ordering {
     a.rank().cmp(&b.rank()).then_with(|| jolt_ui::strings::natural_compare(&a.name, &b.name))
 }
 
+/// `GitBranchLayoutComparator`: which reference of a head commit leads the graph's layout and
+/// colors its branch: origin's master or main, remote branches, master or main, local branches,
+/// tags, then `HEAD`; then by name.
+pub fn layout_cmp(a: &LabelKey, b: &LabelKey) -> Ordering {
+    a.layout_rank().cmp(&b.layout_rank()).then_with(|| jolt_ui::strings::natural_compare(&a.name, &b.name))
+}
+
 /// A reference as `GitLabelComparator` sees it.
 pub struct LabelKey {
     pub name: String,
@@ -109,6 +117,19 @@ pub struct LabelKey {
 }
 
 impl LabelKey {
+    fn layout_rank(&self) -> usize {
+        if self.head {
+            return 6;
+        }
+        match self.kind {
+            RefKind::RemoteBranch if self.name == "origin/master" || self.name == "origin/main" => 0,
+            RefKind::RemoteBranch => 1,
+            RefKind::LocalBranch if self.name == "master" || self.name == "main" => 2,
+            RefKind::LocalBranch => 3,
+            RefKind::Tag => 4,
+        }
+    }
+
     fn rank(&self) -> usize {
         if self.head {
             return 0;
@@ -192,7 +213,9 @@ pub fn render(details: &Details, refs: &RefsState, width: f32, window: &Window, 
 
     let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
     let label_height = metrics.height as f32;
-    let message_width = (width - SIDE_BORDER).max(0.);
+    // The message and the hash and author are `HtmlPanel`s: their text flows in the width less
+    // their left border and the caret's margin.
+    let message_width = (width - SIDE_BORDER - CARET_WIDTH).max(0.);
     let message_lines = wrapped_text::layout(&message_runs, message_width, editor_size, false, window, cx);
     let author_lines = wrapped_text::layout(&author_runs, message_width, size, true, window, cx);
 

@@ -19,3 +19,6 @@ Inter 3.019, in crates/jolt-ui/fonts/inter, is bundled unmodified, as the JetBra
 Copyright (c) 2016-2020 The Inter Project Authors (https://github.com/rsms/inter)
 It is licensed under the SIL Open Font License, Version 1.1 (see OFL.txt in that folder), not under
 the Apache License.
+
+crates/jolt-ui/src/uniform_list.rs is modified from gpui 0.3.0 (https://github.com/zed-industries/gpui),
+Copyright 2022 - 2025 Zed Industries, Inc., licensed under the Apache License, Version 2.0.

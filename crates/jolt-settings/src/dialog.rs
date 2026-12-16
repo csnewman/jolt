@@ -146,7 +146,7 @@ impl SettingsDialog {
         let tree_view = cx.new(|cx| {
             // The rows are `SettingsTree.rowHeight` tall from the tree's top, the selection fills
             // them, and the renderer draws the rest.
-            let layout = TreeLayout { inset_left: 0., inset_top: 0., inset_bottom: 0., row_height: ROW_HEIGHT, ..TreeLayout::from_theme(cx) };
+            let layout = TreeLayout { inset_left: 0., inset_right: 0., inset_top: 0., inset_bottom: 0., row_height: ROW_HEIGHT, ..TreeLayout::from_theme(cx) };
             Tree::new(layout, |_, _, _, _| div().into_any_element(), cx).style(TreeStyle::Wide).always_focused(true)
         });
         let page_scrollbar = scrollbar::for_handle(&page_scroll, cx);

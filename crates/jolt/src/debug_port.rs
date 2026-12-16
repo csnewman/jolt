@@ -208,6 +208,20 @@ impl State {
                     let size = window.viewport_size();
                     return Ok(format!("{}x{}", f32::from(size.width), f32::from(size.height)));
                 }
+                // textwidth TEXT: TEXT's width in the UI font as Java's integer metrics give it,
+                // with each character's rounded advance.
+                "textwidth" => {
+                    let text = line.split_once(' ').map_or("", |(_, text)| text).to_owned();
+                    let theme = jolt_ui::ActiveTheme::theme(cx);
+                    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+                    let size = theme.ui_font_size;
+                    let width = jolt_ui::text_metrics::java_string_width(&text, &font, size, window);
+                    let chars: Vec<String> = text
+                        .chars()
+                        .map(|ch| format!("U+{:04X}={}", ch as u32, f32::from(jolt_ui::text_metrics::java_string_width(&ch.to_string(), &font, size, window))))
+                        .collect();
+                    return Ok(format!("width={} {}", f32::from(width), chars.join(" ")));
+                }
                 // Brings the application and this window to the front, so that it draws as active.
                 "activate" => {
                     cx.activate(true);
