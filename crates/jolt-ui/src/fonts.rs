@@ -123,6 +123,31 @@ pub fn fractional_ui_font_features() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("calt".into(), 0), ("liga".into(), 0), ("kern".into(), 0)]))
 }
 
+/// The feature that marks a font's text as drawn into an image: a stylistic set left off, as it is
+/// anyway, so the glyphs don't change but the font gets an id of its own (gpui keys fonts by their
+/// features), which the text system rasterizes as an image's text (see `integer_metrics`).
+const IMAGE_TEXT_MARK: &str = "ss20";
+
+/// `font` for text Java2D draws into an image (a `BufferedImage`) rather than on screen, as the
+/// icons it generates from text: CoreGraphics smooths text only on screen (font smoothing, which
+/// thickens the glyphs), so an image's text is thinner.
+pub fn image_text_font(font: gpui::Font) -> gpui::Font {
+    let mut features = (*font.features.0).clone();
+    features.push((IMAGE_TEXT_MARK.into(), 0));
+    gpui::Font { features: gpui::FontFeatures(std::sync::Arc::new(features)), ..font }
+}
+
+/// Whether [`image_text_font`] marked the features, and the features without the mark.
+pub(crate) fn image_text_mark(features: &gpui::FontFeatures) -> (bool, gpui::FontFeatures) {
+    match features.0.last() {
+        Some((tag, 0)) if tag == IMAGE_TEXT_MARK => {
+            let unmarked = features.0[..features.0.len() - 1].to_vec();
+            (true, gpui::FontFeatures(std::sync::Arc::new(unmarked)))
+        }
+        _ => (false, features.clone()),
+    }
+}
+
 /// The UI font laid out with fractional metrics, as `GraphicsUtil.fontMetrics` measures it.
 pub fn fractional_ui_font(family: &gpui::SharedString) -> gpui::Font {
     gpui::Font { features: fractional_ui_font_features(), ..gpui::font(family.clone()) }

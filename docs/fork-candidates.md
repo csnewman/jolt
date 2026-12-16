@@ -161,3 +161,26 @@ be rediscovered.
   disabled until Apply.
 - **Jolt:** the toolbar cell in `pages/appearance.rs` reads `ThemeSync`.
 - **Fork:** enable the gear from the check box.
+
+### Log columns measured once
+
+- **IntelliJ:** `VcsLogGraphTable.getColumnWidthFromData` sizes the author and date columns from
+  their rows' texts once, when at least half of the first rows have loaded (`myInitializedColumns`).
+  Only changed filters or a column reset measure again. The texts are measured in the row's style,
+  so the width depends on whether `VcsLogCommitsHighlighter` already knew the current user and
+  bolded their names at that moment: a 1px difference between the first open of a repository and
+  later starts. The date column keeps the width of the relative dates ("9 minutes ago") it was
+  measured with, however they change after.
+- **Jolt:** `GitLogView::column_widths`, cached in `measured_columns`, measures once in the steady
+  state (the user known, their names bold).
+- **Fork:** size the columns from what they show, again when the dates' texts change.
+
+### Project icon initials
+
+- **IntelliJ:** `AvatarUtils.getNewUiFont` asks for JetBrains Mono with `TextAttribute.WEIGHT_DEMIBOLD`,
+  but a Java `Font` turns bold only from `WEIGHT_BOLD`, so the initials draw in the regular face.
+  `generateColoredAvatar` draws them into a `BufferedImage`, where macOS doesn't smooth text, so they
+  are also thinner than any text drawn on screen.
+- **Jolt:** `project_avatar` in `main_toolbar.rs` uses the regular face and `fonts::image_text_font`,
+  which rasterizes it without smoothing.
+- **Fork:** draw the initials in the demibold face it asks for, smoothed as the rest of the UI.

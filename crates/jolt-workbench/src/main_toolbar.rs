@@ -504,19 +504,26 @@ fn main_toolbar_button(id: &'static str, path: &'static str, theme: &Theme) -> D
 
 /// The project icon (`AvatarUtils.generateColoredAvatar`): a square with corners of 0.4 of its
 /// size, a diagonal gradient from the bottom left (the palette's end color) to the top right (its
-/// start color), and the initials in white demibold monospace at 13/20 of the size.
+/// start color), and the initials in white monospace at 13/20 of the size.
 fn project_avatar(name: &str, color: usize, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let start = theme.color_or(&format!("RecentProject.Color{color}.Avatar.Start"), 0xCE443C);
     let end = theme.color_or(&format!("RecentProject.Color{color}.Avatar.End"), 0xE77E41);
     let size = PROJECT_ICON_SIZE;
-    // `AvatarUtils.generateColoredAvatar`: JetBrains Mono demibold at 13/20 of the size
-    // (`getNewUiFont`), with fractional metrics (`applyQualityRenderingHints`), placed by
+    // `AvatarUtils.generateColoredAvatar`: JetBrains Mono at 13/20 of the size (`getNewUiFont`),
+    // with fractional metrics (`applyQualityRenderingHints`), placed by
     // `UIUtil.drawCenteredString`: its width less a pixel centered, the baseline two fifths of the
-    // ascent below the middle, each halved as an integer.
+    // ascent below the middle, each halved as an integer. `getNewUiFont` asks for
+    // `WEIGHT_DEMIBOLD`, but a Java `Font` is bold only from `WEIGHT_BOLD`, so the regular face
+    // draws it.
     let font_size = px((13. * size / 20.).floor());
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::fractional_ui_font(&theme.editor_font_family) };
-    let metrics = jolt_ui::FontMetrics::new(&theme.editor_font_family, font_size, FontWeight::SEMIBOLD, cx);
+    // Drawn into the avatar's image (a `BufferedImage`), so without the font smoothing of text on
+    // screen.
+    let font = jolt_ui::fonts::image_text_font(gpui::Font {
+        weight: FontWeight::NORMAL,
+        ..jolt_ui::fonts::fractional_ui_font(&theme.editor_font_family)
+    });
+    let metrics = jolt_ui::FontMetrics::new(&theme.editor_font_family, font_size, FontWeight::NORMAL, cx);
     let text = initials(name);
     let text_width = f32::from(jolt_ui::text_metrics::fractional_string_width(&text, &font, font_size, window)) as i32 - 1;
     let x = ((size as i32 - text_width) / 2).max(0);

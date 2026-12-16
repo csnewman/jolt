@@ -151,6 +151,10 @@ pub struct GitLogView {
     branch_cells: HashMap<String, (Option<&'static str>, String)>,
     /// The selected commit's changes (`VcsLogChangesBrowser`'s tree).
     changes_tree: Entity<Tree<NodeId>>,
+    /// The author and date columns' widths, measured once from the first rows to load
+    /// (`VcsLogGraphTable.myInitializedColumns`), and the UI font they were measured in. The log
+    /// reloading leaves them; only changed filters measure again, as would a new font here.
+    measured_columns: std::cell::RefCell<Option<((SharedString, Pixels), (f32, f32))>>,
 }
 
 impl GitLogView {
@@ -211,6 +215,7 @@ impl GitLogView {
             branches_tree,
             branch_cells: HashMap::new(),
             changes_tree,
+            measured_columns: Default::default(),
             selected_changes: None,
             repository,
             commits: Vec::new(),
@@ -725,24 +730,30 @@ impl GitLogView {
             .into_any_element()
     }
 
+    /// `VcsLogCommitsHighlighter.getStyle`: the current user's commits in bold, unless they are
+    /// the only user; in the New UI, with the author column shown, only in that column.
+    fn highlights_author(&self, commit: &jolt_git::Commit) -> bool {
+        !self.single_user && self.me.as_ref().is_some_and(|(name, email)| *name == commit.author && *email == commit.author_email)
+    }
+
     /// The author and date columns' widths (`VcsLogGraphTable.getColumnWidthFromData`): each the
-    /// widest of its first rows' texts with a "*" after it (`VcsLogStringCellRenderer`), plus the
-    /// cell's padding; the date column, the last, also takes the New UI's gap
-    /// (`VcsLogNewUiTableCellRenderer.getAdjustedWidth`). The table measures them once, as the
-    /// first rows arrive and before `VcsLogCommitsHighlighter.update` turns on the current user's
-    /// bold, so in the plain style.
+    /// widest of its first rows' texts with a "*" after it, in the row's style
+    /// (`VcsLogStringCellRenderer`), plus the cell's padding; the date column, the last, also
+    /// takes the New UI's gap (`VcsLogNewUiTableCellRenderer.getAdjustedWidth`).
     fn column_widths(&self, now: &chrono::DateTime<Local>, window: &Window, cx: &App) -> (f32, f32) {
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        // `Font.BOLD` of the table font, as the cells draw it.
+        let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
         let size = theme.ui_font_size;
-        let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), &font, size, window));
+        let width = |text: &str, font: &gpui::Font| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), font, size, window));
         let rows = || self.commits.iter().take(MAX_ROWS_TO_CALC_WIDTH);
         let author = rows()
-            .map(author_presentation)
-            .filter(|author| !author.is_empty())
-            .map(|author| width(&author))
+            .map(|commit| (author_presentation(commit), if self.highlights_author(commit) { &bold } else { &font }))
+            .filter(|(author, _)| !author.is_empty())
+            .map(|(author, font)| width(&author, font))
             .fold(0., f32::max);
-        let date = rows().map(|commit| width(&pretty_date(commit.author_time, now))).fold(0., f32::max);
+        let date = rows().map(|commit| width(&pretty_date(commit.author_time, now), &font)).fold(0., f32::max);
         (
             (author + CELL_PADDING).min(MAX_DYNAMIC_COLUMN_WIDTH),
             (date + CELL_PADDING + ADDITIONAL_GAP).min(MAX_DYNAMIC_COLUMN_WIDTH),
@@ -774,7 +785,18 @@ impl GitLogView {
         // `GraphCommitCellUtil.getGraphWidth`: the lanes' and the gap's widths, each truncated.
         let text_x = ADDITIONAL_GAP + (self.lanes as f32 * ELEMENT_WIDTH).floor() + GRAPH_TEXT_GAP.floor();
         let now = Local::now();
-        let (author_width, date_width) = self.column_widths(&now, window, cx);
+        let font_key = (theme.ui_font_family.clone(), theme.ui_font_size);
+        let measured = self.measured_columns.borrow().clone().filter(|(key, _)| *key == font_key).map(|(_, widths)| widths);
+        let (author_width, date_width) = match measured {
+            Some(widths) => widths,
+            None => {
+                let widths = self.column_widths(&now, window, cx);
+                if !self.commits.is_empty() {
+                    *self.measured_columns.borrow_mut() = Some((font_key, widths));
+                }
+                widths
+            }
+        };
         let rows: Vec<AnyElement> = self
             .commits
             .iter()
@@ -790,10 +812,7 @@ impl GitLogView {
                 let row_background = if selected { selection } else { unselected_background };
                 let hover = hovered_background(hovered, unselected_background);
                 let group = SharedString::from(format!("log-row-{index}"));
-                // `VcsLogCommitsHighlighter`: the current user's commits, unless they are the
-                // only user.
-                let is_me = !self.single_user
-                    && self.me.as_ref().is_some_and(|(name, email)| *name == commit.author && *email == commit.author_email);
+                let is_me = self.highlights_author(commit);
                 let author = author_presentation(commit);
                 let date = pretty_date(commit.author_time, &now);
                 div()

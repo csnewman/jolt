@@ -825,9 +825,9 @@ impl<T: TreeId> Render for Tree<T> {
                 })
                 .pt(px(layout.inset_top))
                 .pb(px(layout.inset_bottom + layout.additional_height(self.size.height)))
-                // An opaque scroll bar takes its width from the viewport.
-                .pr(bar_room)
-                .w_full()
+                // An opaque scroll bar takes its width from the viewport, which clips the rows
+                // (`JBScrollPane.Layout`): a margin, as padding would still show rows under it.
+                .mr(bar_room)
                 .flex_1()
                 .min_h_0(),
             )

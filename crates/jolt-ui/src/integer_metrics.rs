@@ -9,9 +9,12 @@
 //! on exact ones, fallback glyphs in that text included. Either way without kerning: Java2D lays
 //! UI text out without it, and CoreText kerns a line even when its features turn `kern` off.
 //! Other text, the editor's, keeps the platform's layout.
+//!
+//! It also rasterizes the text of fonts marked with `fonts::image_text_font` as Java2D draws text
+//! into an image: without the font smoothing (glyph dilation) of text on screen.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
@@ -20,7 +23,7 @@ use gpui::{
     PlatformTextSystem, RenderGlyphParams, ShapedGlyphs, Size, TextRenderingMode, px,
 };
 
-use crate::fonts::{fractional_ui_font_features, ui_font_features};
+use crate::fonts::{fractional_ui_font_features, image_text_mark, ui_font_features};
 
 /// How Java2D advances the glyphs of a UI font.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,12 +38,14 @@ pub struct IntegerMetricsTextSystem {
     inner: Arc<dyn PlatformTextSystem>,
     /// The fonts of UI text, laid out from their advances.
     ui_fonts: RwLock<HashMap<FontId, Metrics>>,
+    /// The fonts of text drawn as into an image, unsmoothed.
+    image_fonts: RwLock<HashSet<FontId>>,
     units_per_em: RwLock<HashMap<FontId, f32>>,
 }
 
 impl IntegerMetricsTextSystem {
     pub fn new(inner: Arc<dyn PlatformTextSystem>) -> Self {
-        Self { inner, ui_fonts: RwLock::default(), units_per_em: RwLock::default() }
+        Self { inner, ui_fonts: RwLock::default(), image_fonts: RwLock::default(), units_per_em: RwLock::default() }
     }
 
     fn units_per_em(&self, font_id: FontId) -> f32 {
@@ -50,6 +55,15 @@ impl IntegerMetricsTextSystem {
         let units = self.inner.font_metrics(font_id).units_per_em as f32;
         self.units_per_em.write().unwrap().insert(font_id, units);
         units
+    }
+
+    /// The glyph's parameters, unsmoothed (no dilation) for a font of image text.
+    fn smoothing(&self, params: &RenderGlyphParams) -> RenderGlyphParams {
+        let mut params = params.clone();
+        if self.image_fonts.read().unwrap().contains(&params.font_id) {
+            params.dilation = 0;
+        }
+        params
     }
 
     /// A glyph's advance at `font_size`, rounded to whole pixels for integer metrics as
@@ -79,9 +93,13 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
 
     fn font_id(&self, descriptor: &Font) -> Result<FontId> {
         let id = self.inner.font_id(descriptor)?;
-        let metrics = if descriptor.features == ui_font_features() {
+        let (image_text, features) = image_text_mark(&descriptor.features);
+        if image_text {
+            self.image_fonts.write().unwrap().insert(id);
+        }
+        let metrics = if features == ui_font_features() {
             Some(Metrics::Integer)
-        } else if descriptor.features == fractional_ui_font_features() {
+        } else if features == fractional_ui_font_features() {
             Some(Metrics::Fractional)
         } else {
             None
@@ -113,7 +131,7 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
     }
 
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        self.inner.glyph_raster_bounds(params)
+        self.inner.glyph_raster_bounds(&self.smoothing(params))
     }
 
     fn rasterize_glyph(
@@ -121,7 +139,7 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
         params: &RenderGlyphParams,
         raster_bounds: Bounds<DevicePixels>,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
-        self.inner.rasterize_glyph(params, raster_bounds)
+        self.inner.rasterize_glyph(&self.smoothing(params), raster_bounds)
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
