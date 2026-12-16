@@ -49,6 +49,8 @@ pub struct TextField {
     undo: Vec<(String, usize)>,
     /// The text ends at the right edge (`JTextField.RIGHT`), as a spinner's does.
     align_right: bool,
+    /// The placeholder is a `JBTextField`'s empty text, see [`Self::set_empty_text`].
+    empty_text: bool,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -74,6 +76,7 @@ impl TextField {
             dragging: false,
             undo: Vec::new(),
             align_right: false,
+            empty_text: false,
         }
     }
 
@@ -99,6 +102,15 @@ impl TextField {
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();
+    }
+
+    /// Shows `text` while the field is empty as a `JBTextField` does (`TextComponentEmptyText`): a
+    /// `SimpleColoredComponent` laid over the field inside its margin less the component's ipad,
+    /// which puts the text a pixel right of where typed text starts and, inside Darcula's 2 pixel
+    /// margin, a line centered a pixel lower in a box 2 pixels shorter.
+    pub fn set_empty_text(&mut self, text: impl Into<SharedString>) {
+        self.placeholder = text.into();
+        self.empty_text = true;
     }
 
     pub fn set_align_right(&mut self, align_right: bool) {
@@ -276,6 +288,9 @@ impl Render for TextField {
         let (start_byte, end_byte, caret_byte) = (self.byte(start), self.byte(end), self.byte(self.caret));
         let scroll_x = self.scroll_x;
         let align_right = self.align_right;
+        let empty_text = self.empty_text;
+        // `StatusText.DEFAULT_ATTRIBUTES`: grayed (`NamedColorUtil.getInactiveTextColor`).
+        let empty_text_color = theme.color_or("Component.infoForeground", 0x73767C);
         let focus_handle = self.focus_handle.clone();
         div()
             .id("text-field")
@@ -302,7 +317,11 @@ impl Render for TextField {
                         } else {
                             String::new()
                         };
-                        let color = if text.is_empty() { style.placeholder_color } else { style.color };
+                        let color = match (text.is_empty(), empty_text) {
+                            (false, _) => style.color,
+                            (true, true) => empty_text_color,
+                            (true, false) => style.placeholder_color,
+                        };
                         let run = TextRun {
                             len: shown.len(),
                             font: style.font.clone(),
@@ -325,7 +344,15 @@ impl Render for TextField {
                                 style.selection,
                             ));
                         }
-                        shaped.paint(point(x, top), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                        if empty_text && text.is_empty() && !style.top_aligned {
+                            // Darcula's margin (2) less the colored component's ipad (1) on each
+                            // side, and the colored component's 1 pixel text border.
+                            let baseline = 1 + metrics.colored_component_baseline(height - 2);
+                            let origin = point(x + px(1.), bounds.origin.y + metrics.top_for_baseline(baseline));
+                            shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                        } else {
+                            shaped.paint(point(x, top), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                        }
                         if focused {
                             let caret_x = if text.is_empty() { px(0.) } else { shaped.x_for_index(caret_byte) };
                             window.paint_quad(fill(

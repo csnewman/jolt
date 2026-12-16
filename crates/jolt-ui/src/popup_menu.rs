@@ -594,6 +594,37 @@ impl ContextMenu {
         cx.notify();
     }
 
+    /// Shows a popup asking for a name (`NewItemPopupUtil.createNewItemPopup`), centered in the
+    /// window; `on_apply` runs with the name its validator accepts.
+    pub fn show_input<V: 'static>(
+        view: &mut V,
+        menu: fn(&mut V) -> &mut ContextMenu,
+        popup: gpui::Entity<crate::input_popup::InputPopup>,
+        on_apply: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        use crate::input_popup::InputPopupEvent;
+        let subscription = cx.subscribe_in(&popup, window, move |view, _, event, window, cx| {
+            let applied = match event {
+                InputPopupEvent::Applied(name) => Some(SharedString::from(name.clone())),
+                InputPopupEvent::Dismissed => None,
+            };
+            Self::closed(view, menu, applied, &on_apply, window, cx);
+        });
+        let dismiss = popup.clone();
+        let open = OpenPopup {
+            view: popup.clone().into(),
+            dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(InputPopupEvent::Dismissed))),
+            mouse_out: None,
+            previous: window.focused(cx),
+            _subscription: subscription,
+        };
+        window.focus(&popup.focus_handle(cx), cx);
+        menu(view).open = Some(open);
+        cx.notify();
+    }
+
     fn closed<V: 'static>(
         view: &mut V,
         menu: fn(&mut V) -> &mut ContextMenu,

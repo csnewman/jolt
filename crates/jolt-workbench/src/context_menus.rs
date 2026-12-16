@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from the update methods of these actions in intellij-community:
 // - platform/lang-impl/src/com/intellij/ide/actions/WeighingNewActionGroup.java
 // - platform/lang-impl/src/com/intellij/ide/actions/CopyReferencePopup.java
+// - platform/lang-impl/src/com/intellij/ide/actions/FileNameState.kt (checkFileNameInput)
+// - platform/lang-impl/src/com/intellij/ide/actions/CreateDirectoryOrPackageHandler.java (checkInput)
 // - platform/platform-impl/src/com/intellij/ide/actions/RevealFileAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/OpenInAssociatedApplicationAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/VcsGroupsWrapper.java
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
+use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem, present};
 
 /// The selection a popup menu acts on (`CommonDataKeys.VIRTUAL_FILE`) and what the IDE knows about
@@ -95,11 +98,14 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "New".into();
             item.submenu = Some(new_group.to_vec());
         }
-        "NewFile" => {}
+        "NewFile" => item.enabled = true,
         // `action.NewScratchFile.text.with.new`, and `CreateDirectoryOrPackageAction` outside
         // source roots.
         "NewScratchFile" => item.text = "New Scratch File".into(),
-        "NewDir" => item.text = "Directory".into(),
+        "NewDir" => {
+            item.text = "Directory".into();
+            item.enabled = true;
+        }
         "$Cut" | "$Copy" | "FindUsages" | "RenameElement" | "ReformatCode" | "OptimizeImports" | "SynchronizeCurrentFile" => {}
         // `CopyReferencePopup` performs itself: it lists the paths in a popup of its own.
         "CopyReferencePopupGroup" => {
@@ -414,6 +420,58 @@ pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jol
         .collect()
 }
 
+/// What is wrong with creating `input` in `directory`, if anything: `checkFileNameInput` for a file,
+/// `CreateDirectoryOrPackageHandler.checkInput` for a directory. The input may be a path: its
+/// parts go down (`..` up, `~` to the home folder at its start), and none of them may be a file
+/// already, nor the last one a folder. An ignored name is an error for a file and a warning for
+/// a directory.
+pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool) -> Option<InputMessage> {
+    let error = |text: String| Some(InputMessage::Error(text.into()));
+    let tokens: Vec<&str> = input.split(['/', '\\']).filter(|token| !token.is_empty()).collect();
+    // `CreateFileAction.getFileName`: the part after the last separator.
+    let file_name = input.rsplit(['/', '\\']).next().unwrap_or(input);
+    let mut folder = Some(directory.to_path_buf());
+    for (index, token) in tokens.iter().enumerate() {
+        let last = index + 1 == tokens.len();
+        if (*token == "." || *token == "..") && last {
+            let kind = if is_directory { "directory" } else { "file" };
+            return error(format!("'{token}' is an invalid {kind} name"));
+        }
+        if let Some(current) = folder.clone() {
+            if index == 0 && *token == "~" {
+                folder = std::env::var_os("HOME").map(PathBuf::from);
+                if folder.is_none() {
+                    return error("User home directory not found".into());
+                }
+            } else if *token == ".." {
+                folder = current.parent().map(Path::to_path_buf);
+                if folder.is_none() {
+                    return error(format!("Invalid directory: '{}{}..'", current.display(), std::path::MAIN_SEPARATOR));
+                }
+            } else if *token != "." {
+                let child = current.join(token);
+                if child.is_file() {
+                    return error(format!("A file with the name '{token}' already exists"));
+                }
+                if child.is_dir() && last {
+                    return error(format!("A directory with the name '{token}' already exists"));
+                }
+                folder = child.exists().then_some(child);
+            }
+        }
+        if !is_directory && crate::project_view::is_ignored(file_name) {
+            return error(format!(
+                "Trying to create a directory with an ignored name ('{token}'); the result will not be visible"
+            ));
+        }
+    }
+    // `checkForWarnings`.
+    let ignored = tokens.iter().find(|token| is_directory && crate::project_view::is_ignored(token))?;
+    Some(InputMessage::Warning(
+        format!("Trying to create a directory with an ignored name ('{ignored}'); the result will not be visible").into(),
+    ))
+}
+
 /// What a copy action of `CopyReferencePopup` copies for a file.
 pub(crate) fn copy_reference(id: &str, context: &FileContext, project_root: &Path) -> Option<String> {
     let path = &context.path;
@@ -477,6 +535,33 @@ pub(crate) fn open_in_associated_application(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn message(input: &str, directory: &Path, is_directory: bool) -> Option<String> {
+        check_new_name(input, directory, is_directory).map(|message| match message {
+            InputMessage::Error(text) => format!("error: {text}"),
+            InputMessage::Warning(text) => format!("warning: {text}"),
+        })
+    }
+
+    #[test]
+    fn checks_new_names() {
+        let dir = std::env::temp_dir().join(format!("jolt-new-name-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        assert_eq!(message("b.txt", &dir, false), None);
+        assert_eq!(message("sub/b.txt", &dir, false), None);
+        assert_eq!(message("a.txt", &dir, false).as_deref(), Some("error: A file with the name 'a.txt' already exists"));
+        assert_eq!(message("sub", &dir, false).as_deref(), Some("error: A directory with the name 'sub' already exists"));
+        assert_eq!(message("a.txt/c", &dir, true).as_deref(), Some("error: A file with the name 'a.txt' already exists"));
+        assert_eq!(message("sub/..", &dir, false).as_deref(), Some("error: '..' is an invalid file name"));
+        assert_eq!(message("sub/..", &dir, true).as_deref(), Some("error: '..' is an invalid directory name"));
+        assert_eq!(message("sub/new", &dir, true), None);
+        assert_eq!(message("", &dir, false), None);
+        let ignored = "Trying to create a directory with an ignored name ('.git'); the result will not be visible";
+        assert_eq!(message(".git", &dir, false), Some(format!("error: {ignored}")));
+        assert_eq!(message(".git", &dir, true), Some(format!("warning: {ignored}")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn copies_a_files_paths() {

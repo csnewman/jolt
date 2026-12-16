@@ -16,6 +16,7 @@ use gpui::{
     Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 
+use crate::title_panel::TitlePanel;
 use crate::popup_menu::{fit, popup_frame};
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics, icon};
@@ -34,10 +35,6 @@ const ICON_GAP: f32 = 6. - 2.;
 const SEPARATOR_HEIGHT: f32 = 9.;
 const SEPARATOR_INSET_Y: f32 = 4.;
 const SEPARATOR_INSET_X: f32 = 8.;
-/// `Popup.Header.insets` (12, 10, 10, 10) around the title.
-const HEADER_TOP: f32 = 12.;
-const HEADER_BOTTOM: f32 = 10.;
-const HEADER_SIDE: f32 = 10.;
 /// `Popup.Body.bottomInsetNoAd`.
 const BOTTOM_INSET: f32 = 8.;
 
@@ -151,9 +148,7 @@ impl ListPopup {
     fn size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let bold = gpui::Font { weight: FontWeight::BOLD, ..font.clone() };
         let size = theme.ui_font_size;
-        let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
         let width_of = |text: &str, font: &gpui::Font| f32::from(java_string_width(text, font, size, window));
         let rows = self
             .entries
@@ -168,8 +163,8 @@ impl ListPopup {
                 ListEntry::Separator => None,
             })
             .fold(0., f32::max);
-        let title = self.title.as_ref().map_or(0., |title| 2. * HEADER_SIDE + width_of(title, &bold));
-        let header = if self.title.is_some() { HEADER_TOP + metrics.height as f32 + HEADER_BOTTOM } else { BOTTOM_INSET };
+        let title = self.title.as_ref().map_or(0., |title| TitlePanel::new(title.clone(), false).preferred_width(window, cx));
+        let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
         let list: f32 =
             self.entries.iter().map(|entry| if matches!(entry, ListEntry::Separator) { SEPARATOR_HEIGHT } else { ROW_HEIGHT }).sum();
         gpui::size(rows.max(title).ceil(), header + list + BOTTOM_INSET)
@@ -192,7 +187,6 @@ impl Render for ListPopup {
         let selection = theme.color_or("List.selectionBackground", 0x2A4371);
         let shortcut_color = theme.color_or("MenuItem.acceleratorForeground", 0x73767C);
         let separator = theme.color_or("Popup.separatorColor", 0x33353B);
-        let title_color = theme.color_or("Label.foreground", 0xD1D3D9);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
@@ -274,26 +268,7 @@ impl Render for ListPopup {
             .collect();
         // The platform draws the window's border over the content's outer pixels.
         let (frame, border) = popup_frame(background, cx);
-        let header = self.title.clone().map(|title| {
-            // `TitlePanel`: the title in bold, centered, under the header's top inset.
-            div()
-                .h(px(HEADER_TOP + metrics.height as f32 + HEADER_BOTTOM))
-                .w(px(width))
-                .relative()
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(metrics.top_for_baseline(HEADER_TOP as i32 + metrics.ascent))
-                        .line_height(metrics.line_height())
-                        .flex()
-                        .justify_center()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(title_color)
-                        .child(title),
-                )
-        });
+        let header = self.title.clone().map(|title| TitlePanel::new(title, false).render(width, window, cx));
         div()
             .track_focus(&self.focus_handle)
             .key_context("ListPopup")

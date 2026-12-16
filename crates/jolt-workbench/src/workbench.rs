@@ -274,6 +274,42 @@ impl Workbench {
                     self.show_rollback(vcs.repository.clone(), paths, window, cx);
                 }
             }
+            // `CreateFileAction` and `CreateDirectoryOrPackageAction`: a name, then the new file
+            // (opened) or folder, in the selected folder or the selected file's.
+            "NewFile" | "NewDir" => {
+                let directory = if context.is_directory { context.path.clone() } else { context.path.parent().map(Path::to_path_buf).unwrap_or_default() };
+                let file = id == "NewFile";
+                let check = directory.clone();
+                let title = if file { "New File" } else { "New Directory" };
+                // `CreateDirectoryOrPackagePopup` checks the name as it is typed.
+                let popup = cx.new(|cx| {
+                    jolt_ui::input_popup::InputPopup::new(title, !file, move |name| context_menus::check_new_name(name, &check, !file), cx)
+                });
+                jolt_ui::popup_menu::ContextMenu::show_input(
+                    self,
+                    |this| &mut this.context_menu,
+                    popup,
+                    move |this, name, window, cx| {
+                        let path = normalize(&directory.join(name.as_ref()));
+                        let result = if file {
+                            path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::File::create_new(&path).map(|_| ()))
+                        } else {
+                            std::fs::create_dir_all(&path)
+                        };
+                        match result {
+                            Ok(()) => {
+                                this.project_view.update(cx, |view, cx| view.select(&path, cx));
+                                if file {
+                                    this.editors.update(cx, |editors, cx| editors.open(path, window, cx));
+                                }
+                            }
+                            Err(error) => log::error!("cannot create {}: {error}", path.display()),
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            }
             // `DeleteHandler`: the safe delete dialog, then the file to the trash.
             "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
             "RevealIn" => context_menus::reveal(&context.path),
@@ -921,6 +957,21 @@ fn fit_splitter(first: Pixels, last: Pixels, total: Pixels) -> (Pixels, Pixels) 
     (shrink(first, ratio), shrink(last, 1. - ratio))
 }
 
+/// `path` with its `.` and `..` parts resolved, as the virtual file system resolves a typed path.
+fn normalize(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
 #[cfg(test)]
 mod splitter_tests {
     use super::*;
@@ -937,3 +988,4 @@ mod splitter_tests {
         assert_eq!((left, right), (px(344.), px(0.)));
     }
 }
+

@@ -10,6 +10,7 @@ pub mod checkbox;
 pub mod colored_text;
 pub mod combo_box;
 pub mod form;
+pub mod input_popup;
 pub mod list_popup;
 pub mod popup_menu;
 pub mod current_theme;
@@ -20,6 +21,7 @@ pub mod scrollbar;
 pub mod status_text;
 pub mod text_field;
 pub mod text_metrics;
+pub mod title_panel;
 pub mod tree;
 mod theme;
 

@@ -94,6 +94,15 @@ impl ProjectView {
         self.tree.read(cx).popup_location()
     }
 
+    /// Reads the folders again and selects `path`, its folders expanded (`ProjectView.selectPsiElement`).
+    pub fn select(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let folders: Vec<PathBuf> =
+            path.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.root)).map(Path::to_path_buf).collect();
+        self.tree.update(cx, |tree, cx| tree.expand_all_of(folders, cx));
+        self.rebuild(cx);
+        self.tree.update(cx, |tree, cx| tree.select(Some(path.to_path_buf()), cx));
+    }
+
     /// Reads the folders again (`ProjectView.refresh`).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.rebuild(cx);
@@ -132,7 +141,7 @@ const IGNORED: &[&str] = &[
     ".ruff_cache", ".svn", "CVS", "__pycache__", "_svn", "vssver.scc", "vssver2.scc",
 ];
 
-fn is_ignored(name: &str) -> bool {
+pub(crate) fn is_ignored(name: &str) -> bool {
     IGNORED.iter().any(|pattern| match pattern.strip_prefix('*') {
         Some(suffix) => name.ends_with(suffix),
         None => name == *pattern,
