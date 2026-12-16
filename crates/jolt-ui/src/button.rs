@@ -33,12 +33,15 @@ pub struct Button {
     min_width: f32,
     default: bool,
     enabled: bool,
+    /// Colors set on the button (`JButton.backgroundColor`, `JButton.borderColor` and
+    /// `JButton.textColor`), in place of the theme's.
+    custom: Option<Colors>,
     on_click: Option<ClickHandler>,
 }
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), icon: None, min_width: 0., default: false, enabled: true, on_click: None }
+        Self { id: id.into(), label: label.into(), icon: None, min_width: 0., default: false, enabled: true, custom: None, on_click: None }
     }
 
     /// A square button with an icon (`FixedSizeButton`, as a browse button: `General.Ellipsis`).
@@ -55,6 +58,14 @@ impl Button {
     /// At least `width` wide (`setPreferredSize` on a wider button).
     pub fn min_width(mut self, width: f32) -> Self {
         self.min_width = width;
+        self
+    }
+
+    /// Paints the body in `background` within a `border` ring and the text in `foreground`, as the
+    /// client properties `DarculaButtonUI` and `DarculaButtonPainter` read (`JButton.backgroundColor`,
+    /// `JButton.borderColor`, `JButton.textColor`).
+    pub fn colors(mut self, background: gpui::Hsla, border: gpui::Hsla, foreground: gpui::Hsla) -> Self {
+        self.custom = Some(Colors { border, fill: Some(background), text: foreground });
         self
     }
 
@@ -77,6 +88,7 @@ impl Button {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Colors {
     border: gpui::Hsla,
     fill: Option<gpui::Hsla>,
@@ -111,7 +123,10 @@ impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let width = if self.icon.is_some() { HEIGHT } else { Self::width(&self.label, window, cx).max(self.min_width) };
         let theme = cx.theme();
-        let colors = colors(theme, self.default, self.enabled);
+        let colors = match self.custom {
+            Some(custom) if self.enabled => custom,
+            _ => colors(theme, self.default, self.enabled),
+        };
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);

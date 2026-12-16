@@ -21,7 +21,7 @@ use gpui::{
 
 pub use dialog::SettingsDialog;
 pub use pages::GitOptions;
-pub use storage::{save, saved_theme};
+pub use storage::{DoNotAsk, ProjectProperties, save, saved_theme};
 
 /// The open Settings window, if any: `ShowSettings` brings it forward rather than opening another.
 #[derive(Default)]
@@ -47,6 +47,22 @@ pub fn init(cx: &mut App) {
     storage::load(cx);
     theme_sync::sync(cx);
     theme_sync::watch(cx);
+}
+
+/// Opens the Settings dialog at a page (`ShowSettingsUtil.showSettingsDialog` with a configurable
+/// id), or selects it in the open one.
+pub fn open_at(project: Option<(SharedString, PathBuf)>, page: &'static str, cx: &mut App) {
+    if let Some(handle) = cx.default_global::<OpenDialog>().0
+        && handle.update(cx, |dialog, window, cx| {
+            dialog.select(page, cx);
+            window.activate_window();
+        })
+        .is_ok()
+    {
+        return;
+    }
+    cx.set_global(dialog::LastPage(page));
+    open(project, cx);
 }
 
 /// `ShowSettingsAction`: opens the Settings dialog centered over the active window, or brings the

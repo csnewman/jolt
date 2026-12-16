@@ -1,0 +1,958 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/notification/impl/NotificationsManagerImpl.java
+// - platform/platform-impl/src/com/intellij/ui/BalloonLayoutConfiguration.java
+// - platform/platform-impl/src/com/intellij/ui/NotificationBalloonRoundShadowBorderProvider.kt
+// - platform/platform-impl/src/com/intellij/ui/ShadowJava2DPainter.kt
+// - platform/platform-impl/src/com/intellij/ui/NotificationBalloonActionProvider.java
+// - platform/platform-impl/src/com/intellij/ui/ActionCenterBalloonLayout.kt
+// - platform/platform-impl/src/com/intellij/ui/BalloonLayoutImpl.kt
+// - platform/platform-impl/src/com/intellij/ui/BalloonImpl.java (fade-out timing)
+
+//! Notification balloons (`NotificationsManagerImpl.createBalloon`), stacked at the bottom right
+//! of the tool window pane (`ActionCenterBalloonLayout`): a card with a soft shadow holding the
+//! type's icon, the title, the wrapped content and the actions (a suggestion's first as a
+//! button, the rest as links), with close and "more" buttons at its top right while the mouse is
+//! over it. A balloon fades out ten seconds after the next input (`BalloonImpl`), the mouse over
+//! it pausing that.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, Bounds, Context, Div, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point, px,
+    rgba,
+};
+
+use crate::button::Button;
+use crate::link_label::LinkLabel;
+use crate::list_popup::{ListEntry, ListItem};
+use crate::popup_menu::ContextMenu;
+use crate::text_metrics::java_string_width;
+use crate::wrapped_text::{self, Run};
+use crate::{ActiveTheme, FontMetrics, Theme};
+
+/// `NotificationType`, which picks the icon (`NotificationsUtil.getIcon`, as the New UI maps
+/// `General.BalloonInformation` and the others).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationType {
+    Information,
+    Warning,
+    Error,
+}
+
+impl NotificationType {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Information => "expui/status/info.svg",
+            Self::Warning => "expui/status/warning.svg",
+            Self::Error => "expui/status/error.svg",
+        }
+    }
+}
+
+/// An action of a notification, which a link or the button runs.
+#[derive(Clone)]
+pub struct NotificationAction {
+    pub text: SharedString,
+    pub run: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// `NotificationAction.createSimpleExpiring`: running it expires the notification.
+    pub expire: bool,
+}
+
+impl NotificationAction {
+    /// `NotificationAction.createSimpleExpiring`.
+    pub fn expiring(text: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { text: text.into(), run: Rc::new(run), expire: true }
+    }
+}
+
+/// A notification (`Notification`) as its balloon shows it.
+#[derive(Clone)]
+pub struct Notification {
+    /// The group it belongs to (`getGroupId`), and the id that identifies it (`getDisplayId`):
+    /// "Don't Show Again" suppresses this id, or the group's without one.
+    pub group_id: SharedString,
+    pub display_id: Option<SharedString>,
+    pub kind: NotificationType,
+    pub title: SharedString,
+    /// The content; a newline breaks the line (`<br>`).
+    pub content: SharedString,
+    pub actions: Vec<NotificationAction>,
+    /// `isSuggestionType`: the first action shows as a button.
+    pub suggestion: bool,
+}
+
+impl Notification {
+    pub fn new(group_id: impl Into<SharedString>, title: impl Into<SharedString>, content: impl Into<SharedString>, kind: NotificationType) -> Self {
+        Self {
+            group_id: group_id.into(),
+            display_id: None,
+            kind,
+            title: title.into(),
+            content: content.into(),
+            actions: Vec::new(),
+            suggestion: false,
+        }
+    }
+
+    /// The id "Don't Show Again" stores (`getDoNotAskId`).
+    pub fn do_not_ask_id(&self) -> SharedString {
+        self.display_id.clone().unwrap_or_else(|| self.group_id.clone())
+    }
+
+    fn has_title(&self) -> bool {
+        !self.title.trim().is_empty()
+    }
+
+    fn has_content(&self) -> bool {
+        !self.content.trim().is_empty()
+    }
+}
+
+/// What the balloons ask their owner to do.
+pub enum BalloonEvent {
+    /// "Settings…": the notification settings, at the group.
+    ShowSettings(SharedString),
+    /// "Don't Show Again" (for the project when `project`), for the notification's id.
+    DoNotAsk { id: SharedString, project: bool },
+}
+
+/// `BalloonLayoutConfiguration.FixedWidth`: 360 and the shadow icons' widths (10 each) beside it.
+const FIXED_WIDTH: f32 = 380.;
+/// `BalloonLayoutConfiguration.MaxWidth`: wider content wraps at `MaxWidthStyle`.
+const MAX_WIDTH: f32 = FIXED_WIDTH - 60.;
+/// `MaxWidthStyle`'s "width:240px", in the pixels of Swing's HTML, whose CSS `px` are 1.3 pixels
+/// without W3C length units (as `NotificationsUtil.configureHtmlEditorKit` leaves them).
+const MAX_WIDTH_STYLE: f32 = 240. * 1.3;
+/// `Notification.Shadow.borderInsets`, the shadow around the card.
+const SHADOW: f32 = 5.;
+/// `ShadowJava2DPainter`'s arc for notifications.
+const SHADOW_ARC: f32 = 6.;
+/// The content panel's border (`Notification.borderInsets`, the New UI's default 4, 4, 6, 0).
+const BORDER_TOP: f32 = 4.;
+const BORDER_LEFT: f32 = 4.;
+const BORDER_BOTTOM: f32 = 6.;
+/// The icon column (`iconPanelWidth`) and the New UI's gap after it (`BorderLayout`'s hgap).
+const ICON_PANEL_WIDTH: f32 = 32.;
+const ICON_GAP: f32 = 2.;
+/// `actionGap`: between actions, and left of the action panel's right end.
+const ACTION_GAP: f32 = 16.;
+/// `rightActionsOffset` (the New UI's 9, 9), `beforeCloseSpace`, `afterGearSpace` and
+/// `beforeGearSpace`.
+const RIGHT_ACTIONS_OFFSET: f32 = 9.;
+const BEFORE_CLOSE_SPACE: f32 = 5.;
+const AFTER_GEAR_SPACE: f32 = 7.;
+const BEFORE_GEAR_SPACE: f32 = 15.;
+const ICON_SIZE: f32 = 16.;
+/// `closeOffset`: the title's room taken by the close button.
+const CLOSE_OFFSET: f32 = BEFORE_CLOSE_SPACE + ICON_SIZE + RIGHT_ACTIONS_OFFSET;
+/// `allActionsOffset`: the room of both buttons.
+const ALL_ACTIONS_OFFSET: f32 = CLOSE_OFFSET + AFTER_GEAR_SPACE + ICON_SIZE;
+/// `NotificationBalloonActionProvider.CloseHoverBounds`: a button's area around its icon (its
+/// icon's offset, and what it adds to the icon's size).
+const HOVER_BOUNDS: (f32, f32, f32, f32) = (5., 5., 12., 10.);
+/// The distance of the visible card from the pane's sides (`ActionCenterBalloonLayout`'s 10).
+const LAYOUT_GAP: f32 = 10.;
+/// `NotificationsManagerImpl`: how long a balloon stays (`BALLOON`), after the next input.
+const DELAY: Duration = Duration::from_millis(10_000);
+/// `BalloonImpl`'s fade-out: the animation cycle in eight frames.
+const FADE_FRAMES: u32 = 8;
+const FADE_CYCLE: Duration = Duration::from_millis(200);
+/// `ActionCenterBalloonLayout`: balloons shown at once.
+const MAX_VISIBLE: usize = 3;
+
+/// `BalloonLayoutConfiguration`: the spaces of a balloon of two lines or of three.
+#[derive(Clone, Copy)]
+struct Configuration {
+    icon_offset: (f32, f32),
+    top: f32,
+    title_content: f32,
+    content_actions: f32,
+    title_actions: f32,
+    bottom: f32,
+}
+
+impl Configuration {
+    fn two_lines() -> Self {
+        Self { icon_offset: (10., 11.), top: 11., title_content: 5., content_actions: 5., title_actions: 5., bottom: 14. }
+    }
+
+    fn tree_lines() -> Self {
+        Self { icon_offset: (10., 7.), top: 7., title_content: 3., content_actions: 7., title_actions: 0., bottom: 8. }
+    }
+}
+
+/// An action as the action panel shows it.
+#[derive(Clone)]
+enum ActionItem {
+    Button(usize),
+    Link(usize),
+    /// The "More" drop-down link holding these actions.
+    More(Vec<usize>),
+}
+
+/// Where everything of a balloon goes, in the card's coordinates.
+struct Geometry {
+    config: Configuration,
+    card_height: f32,
+    title_y: f32,
+    title_height: f32,
+    content: Option<ContentGeometry>,
+    actions: Vec<(ActionItem, f32, f32, f32, f32)>,
+    /// The expand or collapse link, when the content is longer than the balloon shows.
+    expand: Option<(f32, f32)>,
+}
+
+struct ContentGeometry {
+    y: f32,
+    lines: Vec<wrapped_text::Line>,
+    /// The height shown: the lines' or, collapsed, as many lines as fit.
+    height: f32,
+    /// Where "..." goes after the last line shown, when collapsed.
+    ellipsis: Option<(f32, f32)>,
+}
+
+fn label_font(theme: &Theme) -> gpui::Font {
+    crate::fonts::ui_font(&theme.ui_font_family)
+}
+
+/// `calculateContentHeight`: the height of `lines` lines of content.
+fn content_height(lines: usize, theme: &Theme, cx: &App) -> f32 {
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+    (lines * metrics.height as usize) as f32
+}
+
+/// `createBalloon` and `CenteredLayoutWithActions.layoutContainer`: the balloon's layout.
+fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App) -> Geometry {
+    let theme = cx.theme();
+    let size = theme.ui_font_size;
+    let font = label_font(theme);
+    let bold = gpui::Font { weight: gpui::FontWeight::SEMIBOLD, ..font.clone() };
+    let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+    let measure = |text: &str, font: &gpui::Font| f32::from(java_string_width(text, font, size, window));
+    let has_title = notification.has_title();
+    let has_content = notification.has_content();
+    let has_actions = !notification.actions.is_empty();
+    // `NotificationsUtil.buildHtml`: a title in bold above content.
+    let title_font = if has_content { &bold } else { &font };
+    let center_width = FIXED_WIDTH - 2. * SHADOW - BORDER_LEFT - ICON_PANEL_WIDTH - ICON_GAP;
+
+    // The content wraps at `MaxWidthStyle` when the notification, as one label, is wider than
+    // `MaxWidth`; otherwise at the pane's width.
+    let mut content = None;
+    let mut full_height = 0.;
+    if has_content {
+        let natural = notification
+            .content
+            .lines()
+            .map(|line| measure(line, &font))
+            .chain(has_title.then(|| measure(&notification.title, title_font)))
+            .fold(0., f32::max);
+        let wrap = if natural > MAX_WIDTH { MAX_WIDTH_STYLE } else { center_width };
+        let color = foreground(theme);
+        let lines = wrapped_text::layout(&[Run::new(notification.content.clone(), font.clone(), color)], wrap, size, true, window, cx);
+        full_height = wrapped_text::height(&lines);
+        content = Some(lines);
+    }
+    let config = if has_title && has_content && has_actions
+        || has_content && content_height(if has_title || has_actions { 1 } else { 2 }, theme, cx) < full_height
+    {
+        Configuration::tree_lines()
+    } else {
+        Configuration::two_lines()
+    };
+    // Collapsed to the lines left by the title and the actions, with an expand link.
+    let collapse_lines = 4 - has_title as usize - has_actions as usize;
+    let two_line_height = content_height(collapse_lines, theme, cx);
+    let collapsible = full_height > two_line_height;
+    let collapsed = collapsible && !expanded;
+    let max_scroll_height = full_height.min(content_height(10, theme, cx));
+
+    let title_height = if has_title { metrics.height as f32 } else { 0. };
+    let content_shown = if !has_content {
+        0.
+    } else if collapsed {
+        two_line_height
+    } else {
+        max_scroll_height
+    };
+
+    // The action panel (`createActionPanel`), a row of the actions with the "More" link
+    // collapsing those that don't fit (`KEEP_LEFTMOST`).
+    let expand_width = if collapsible && !collapsed { ICON_SIZE } else { 0. };
+    let actions_width = center_width - ACTION_GAP - expand_width;
+    let button_width = |index: usize| Button::width(&notification.actions[index].text, window, cx);
+    let link_size = |text: &str, dropdown: bool| LinkLabel::size(text, dropdown, window, cx);
+    let more_text = "More";
+    let mut items: Vec<ActionItem> = Vec::new();
+    if has_actions {
+        let count = notification.actions.len();
+        if notification.suggestion {
+            items.push(ActionItem::Button(0));
+            match count {
+                1 => {}
+                2 => items.push(ActionItem::Link(1)),
+                _ => items.push(ActionItem::More((1..count).collect())),
+            }
+        } else {
+            items.extend((0..count).map(ActionItem::Link));
+            if count > 1 {
+                let width = |items: &[ActionItem]| -> f32 {
+                    let widths: Vec<f32> = items
+                        .iter()
+                        .map(|item| match item {
+                            ActionItem::Button(index) => button_width(*index),
+                            ActionItem::Link(index) => link_size(&notification.actions[*index].text, false).0,
+                            ActionItem::More(_) => link_size(more_text, true).0,
+                        })
+                        .collect();
+                    widths.iter().sum::<f32>() + ACTION_GAP * widths.len().saturating_sub(1) as f32
+                };
+                let mut hidden = Vec::new();
+                while width(&items) > actions_width && items.iter().filter(|item| matches!(item, ActionItem::Link(_))).count() > 0 {
+                    // The rightmost link goes into "More", which sits last.
+                    let last_link = items.iter().rposition(|item| matches!(item, ActionItem::Link(_))).expect("a link");
+                    if let ActionItem::Link(index) = items.remove(last_link) {
+                        hidden.insert(0, index);
+                    }
+                    items.retain(|item| !matches!(item, ActionItem::More(_)));
+                    items.push(ActionItem::More(hidden.clone()));
+                }
+            }
+        }
+    }
+    let item_sizes: Vec<(f32, f32)> = items
+        .iter()
+        .map(|item| match item {
+            ActionItem::Button(index) => (button_width(*index), crate::button::HEIGHT),
+            ActionItem::Link(index) => link_size(&notification.actions[*index].text, false),
+            ActionItem::More(_) => link_size(more_text, true),
+        })
+        .collect();
+    let actions_height = item_sizes.iter().map(|&(_, height)| height).fold(0., f32::max);
+    let expand_height = if collapsible && !collapsed { ICON_SIZE } else { 0. };
+
+    // `CenteredLayoutWithActions.layoutSize`.
+    let mut center_height = config.top + title_height + content_shown + actions_height.max(expand_height) + config.bottom;
+    if title_height > 0. && content_shown > 0. {
+        center_height += config.title_content;
+    }
+    if content_shown > 0. && actions_height > 0. {
+        center_height += config.content_actions;
+    }
+    if title_height > 0. && actions_height > 0. {
+        center_height += config.title_actions;
+    }
+    let icon_height = 2. * config.icon_offset.1 + ICON_SIZE;
+    let card_height = center_height.max(icon_height) + BORDER_TOP + BORDER_BOTTOM;
+
+    // `layoutContainer`, in the center panel, then moved into the card.
+    let center_x = BORDER_LEFT + ICON_PANEL_WIDTH + ICON_GAP;
+    let mut top = config.top;
+    let title_y = top;
+    if has_title {
+        top += title_height;
+        if has_content {
+            top += config.title_content;
+        } else if !items.is_empty() {
+            top += config.title_actions;
+        }
+    }
+    let content = content.map(|lines| {
+        // "..." after the last line shown (`getCollapsedTextEndLocation`).
+        let ellipsis = collapsed
+            .then(|| {
+                let line = lines.iter().take_while(|line| line.top + line.height <= two_line_height).last()?;
+                let end = line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text, &piece.font));
+                Some((center_x + end, BORDER_TOP + top + line.top))
+            })
+            .flatten();
+        ContentGeometry { y: BORDER_TOP + top, lines, height: content_shown, ellipsis }
+    });
+    let expand = collapsible.then(|| {
+        let x = center_x + center_width - ICON_SIZE - RIGHT_ACTIONS_OFFSET;
+        let y = if collapsed {
+            // Beside the last line shown.
+            content.as_ref().and_then(|content| content.ellipsis.map(|(_, y)| y)).unwrap_or(BORDER_TOP + top)
+        } else {
+            BORDER_TOP + center_height - ICON_SIZE - config.bottom
+        };
+        (x, y)
+    });
+    let panel_y = BORDER_TOP + center_height - actions_height - config.bottom;
+    let mut x = center_x;
+    let actions = items
+        .into_iter()
+        .zip(item_sizes)
+        .map(|(item, (width, height))| {
+            // `HorizontalLayout(CENTER)`: each centered in the row's height.
+            let placed = (item, x, panel_y + ((actions_height - height) / 2.).floor(), width, height);
+            x += width + ACTION_GAP;
+            placed
+        })
+        .collect();
+    Geometry { config, card_height, title_y: BORDER_TOP + title_y, title_height, content, actions, expand }
+}
+
+fn foreground(theme: &Theme) -> Hsla {
+    theme.color_or("Notification.foreground", 0xD1D3D9)
+}
+
+fn fill(theme: &Theme) -> Hsla {
+    theme.color_or("Notification.background", 0x33353B)
+}
+
+/// `ShadowJava2DPainter.Type.NOTIFICATION.getColor`: a side's color at its outer (0) or inner (1)
+/// end, gray 200 at an alpha of 50 when the theme has none.
+fn shadow_color(theme: &Theme, side: &str, end: u8) -> Hsla {
+    theme.color_opt(&format!("Notification.Shadow.{side}{end}Color")).unwrap_or_else(|| rgba(0xC8C8C832).into())
+}
+
+/// A rectangle filled with `GradientPaint` from `from` (at `p0`) to `to` (at `p1`), both in the
+/// rectangle's coordinates: before `p0` the first color, after `p1` the second, as gpui's linear
+/// gradient along the same direction draws it with its stops where the points fall.
+fn gradient_rect(bounds: (f32, f32, f32, f32), p0: (f32, f32), from: Hsla, p1: (f32, f32), to: Hsla) -> Div {
+    let (x, y, width, height) = bounds;
+    let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    let direction = (dx / length, dy / length);
+    // CSS angles: 0 toward the top, clockwise.
+    let angle = direction.0.atan2(-direction.1).to_degrees();
+    // The gradient line runs through the center, as long as the box spans along it.
+    let span = width * direction.0.abs() + height * direction.1.abs();
+    let start = (width / 2. - direction.0 * span / 2., height / 2. - direction.1 * span / 2.);
+    let at = |p: (f32, f32)| ((p.0 - start.0) * direction.0 + (p.1 - start.1) * direction.1) / span;
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(width))
+        .h(px(height))
+        .bg(linear_gradient(angle, linear_color_stop(from, at(p0)), linear_color_stop(to, at(p1))))
+}
+
+/// `ShadowJava2DPainter.paintShadow` around a card in a `width` by `height` component.
+fn shadow(width: f32, height: f32, theme: &Theme) -> Vec<Div> {
+    let s = SHADOW;
+    let arc = SHADOW_ARC;
+    let color = |side: &str, end: u8| shadow_color(theme, side, end);
+    let (right, bottom) = (width - s, height - s);
+    let (inner_width, inner_height) = (width - 2. * s, height - 2. * s);
+    let half = (s as i32 / 2) as f32;
+    let square = |x: f32, y: f32, side: &str| div().absolute().left(px(x)).top(px(y)).w(px(arc)).h(px(arc)).bg(color(side, 1));
+    vec![
+        square(s, s, "topLeft"),
+        square(right - arc, s, "topRight"),
+        square(right - arc, bottom - arc, "bottomRight"),
+        square(s, bottom - arc, "bottomLeft"),
+        gradient_rect((s, 0., inner_width, s), (0., 0.), color("top", 0), (0., s), color("top", 1)),
+        gradient_rect((s, bottom, inner_width, s), (0., 0.), color("bottom", 1), (0., s), color("bottom", 0)),
+        gradient_rect((0., s, s, inner_height), (0., 0.), color("left", 0), (s, 0.), color("left", 1)),
+        gradient_rect((right, s, s, inner_height), (0., 0.), color("right", 1), (s, 0.), color("right", 0)),
+        // The corners, each from the middle of its square to the card's corner.
+        gradient_rect((0., 0., s, s), (half, half), color("topLeft", 0), (s, s), color("topLeft", 1)),
+        gradient_rect((right, 0., s, s), (half, half), color("topRight", 0), (0., s), color("topRight", 1)),
+        gradient_rect((right, bottom, s, s), (half, half), color("bottomRight", 0), (0., 0.), color("bottomRight", 1)),
+        gradient_rect((0., bottom, s, s), (half, half), color("bottomLeft", 0), (s, 0.), color("bottomLeft", 1)),
+    ]
+}
+
+/// A balloon's timer (`BalloonImpl.startSmartFadeoutTimer`).
+#[derive(Clone, Copy)]
+enum Timer {
+    /// Waiting for the next input to count this much down.
+    Waiting(Duration),
+    Running(Instant),
+    /// Paused with this much left, the mouse over the balloon.
+    Paused(Duration),
+    Fading,
+}
+
+struct Balloon {
+    id: u64,
+    notification: Notification,
+    expanded: bool,
+    hovered: bool,
+    timer: Timer,
+    /// Each change of the timer outdates the tasks of the one before.
+    generation: u64,
+    opacity: f32,
+    /// The balloon's bounds in the window, for the "more" popup.
+    bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+}
+
+/// The balloons of a window (`ActionCenterBalloonLayout`): the oldest at the bottom, each newer
+/// one right above it.
+pub struct NotificationBalloons {
+    balloons: Vec<Balloon>,
+    next_id: u64,
+    menu: ContextMenu,
+}
+
+impl EventEmitter<BalloonEvent> for NotificationBalloons {}
+
+impl NotificationBalloons {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The timers stop while the window is inactive, until the next input after it is
+        // active again (`BalloonImpl`'s activation listener).
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                for balloon in &mut this.balloons {
+                    if let Timer::Running(deadline) = balloon.timer {
+                        balloon.timer = Timer::Waiting(deadline.saturating_duration_since(Instant::now()));
+                        balloon.generation += 1;
+                    }
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+        Self { balloons: Vec::new(), next_id: 0, menu: ContextMenu::default() }
+    }
+
+    /// Shows a balloon for the notification (`NotificationsManagerImpl.showNotification`).
+    pub fn notify(&mut self, notification: Notification, cx: &mut Context<Self>) {
+        self.next_id += 1;
+        self.balloons.push(Balloon {
+            id: self.next_id,
+            notification,
+            expanded: false,
+            hovered: false,
+            timer: Timer::Waiting(DELAY),
+            generation: 0,
+            opacity: 1.,
+            bounds: Rc::default(),
+        });
+        // Older balloons beyond those shown give way (`ActionCenterBalloonLayout` folds them into
+        // a "more notifications" balloon, not ported).
+        while self.balloons.len() > MAX_VISIBLE {
+            self.balloons.remove(0);
+        }
+        cx.notify();
+    }
+
+    /// An input event in the window: waiting timers start (`BalloonImpl`'s AWT event listener).
+    pub fn input_event(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
+        let waiting: Vec<u64> = self.balloons.iter().filter(|b| matches!(b.timer, Timer::Waiting(_)) && !b.hovered).map(|b| b.id).collect();
+        for id in waiting {
+            if let Some(Timer::Waiting(left)) = self.balloon(id).map(|b| b.timer) {
+                self.run_timer(id, left, cx);
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.balloons.is_empty()
+    }
+
+    fn balloon(&mut self, id: u64) -> Option<&mut Balloon> {
+        self.balloons.iter_mut().find(|balloon| balloon.id == id)
+    }
+
+    fn run_timer(&mut self, id: u64, left: Duration, cx: &mut Context<Self>) {
+        let Some(balloon) = self.balloon(id) else { return };
+        balloon.timer = Timer::Running(Instant::now() + left);
+        balloon.generation += 1;
+        let generation = balloon.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(left).await;
+            this.update(cx, |this, cx| {
+                if this.balloon(id).is_some_and(|balloon| balloon.generation == generation) {
+                    this.fade_out(id, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `BalloonImpl.hide` with the animation on: the balloon fades out over the cycle, then goes.
+    fn fade_out(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(balloon) = self.balloon(id) else { return };
+        balloon.timer = Timer::Fading;
+        balloon.generation += 1;
+        let generation = balloon.generation;
+        cx.spawn(async move |this, cx| {
+            for frame in (0..FADE_FRAMES).rev() {
+                cx.background_executor().timer(FADE_CYCLE / FADE_FRAMES).await;
+                let going = this
+                    .update(cx, |this, cx| {
+                        let Some(balloon) = this.balloon(id).filter(|balloon| balloon.generation == generation) else { return false };
+                        balloon.opacity = frame as f32 / FADE_FRAMES as f32;
+                        if frame == 0 {
+                            this.remove(id, cx);
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !going {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Hides the balloon at once (its close button, or an expiring action).
+    fn remove(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.balloons.retain(|balloon| balloon.id != id);
+        cx.notify();
+    }
+
+    /// The mouse entered or left a balloon: its timer pauses, keeping what is left, or runs on
+    /// (`BalloonImpl`'s mouse listener).
+    fn hover(&mut self, id: u64, hovered: bool, cx: &mut Context<Self>) {
+        let Some(balloon) = self.balloon(id) else { return };
+        balloon.hovered = hovered;
+        match (hovered, balloon.timer) {
+            (true, Timer::Running(deadline)) => {
+                balloon.timer = Timer::Paused(deadline.saturating_duration_since(Instant::now()));
+                balloon.generation += 1;
+            }
+            (false, Timer::Paused(left)) => self.run_timer(id, left, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// `NotificationBalloonActionProvider.showMorePopup`, under the "more" button.
+    fn show_more(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(balloon) = self.balloons.iter().find(|balloon| balloon.id == id) else { return };
+        let bounds = balloon.bounds.get();
+        let (x, y, _, height) = more_button_bounds();
+        let position = point(bounds.origin.x + px(SHADOW + x), bounds.origin.y + px(SHADOW + y + height));
+        let entries = vec![
+            ListEntry::Item(ListItem::new("settings", "Settings\u{2026}")),
+            ListEntry::Separator,
+            ListEntry::Item(ListItem::new("project", "Don\u{2019}t Show Again For This Project")),
+            ListEntry::Item(ListItem::new("app", "Don\u{2019}t Show Again")),
+        ];
+        ContextMenu::show_list(
+            self,
+            |this| &mut this.menu,
+            None,
+            entries,
+            position,
+            move |this, chosen, _, cx| {
+                let Some(balloon) = this.balloons.iter().find(|balloon| balloon.id == id) else { return };
+                let notification = &balloon.notification;
+                match chosen.as_ref() {
+                    "settings" => cx.emit(BalloonEvent::ShowSettings(notification.group_id.clone())),
+                    // `handleDoNotAsk`: the id is suppressed and the notification expires.
+                    "project" | "app" => {
+                        cx.emit(BalloonEvent::DoNotAsk { id: notification.do_not_ask_id(), project: chosen.as_ref() == "project" });
+                        this.remove(id, cx);
+                    }
+                    _ => {}
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn render_balloon(&self, balloon: &Balloon, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let notification = &balloon.notification;
+        let geometry = layout(notification, balloon.expanded, window, cx);
+        let width = FIXED_WIDTH;
+        let height = geometry.card_height + 2. * SHADOW;
+        let card_width = width - 2. * SHADOW;
+        let fill = fill(theme);
+        let text_color = foreground(theme);
+        let size = theme.ui_font_size;
+        let font = label_font(theme);
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        let id = balloon.id;
+        let center_x = BORDER_LEFT + ICON_PANEL_WIDTH + ICON_GAP;
+        let center_width = card_width - BORDER_LEFT - ICON_PANEL_WIDTH - ICON_GAP;
+        let arc = theme.int("Notification.arc", 12) as f32 / 2.;
+
+        let mut card = div()
+            .absolute()
+            .left(px(SHADOW))
+            .top(px(SHADOW))
+            .w(px(card_width))
+            .h(px(geometry.card_height))
+            .rounded(px(arc))
+            .bg(fill)
+            // The ring (`paintBorder`'s stroke half a pixel in), under the children.
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(arc))
+                    .border_1()
+                    .border_color(theme.color_or("Notification.borderColor", 0x33353B)),
+            );
+        // The type's icon (`iconComponent`).
+        card = card.child(
+            div()
+                .absolute()
+                .left(px(BORDER_LEFT + geometry.config.icon_offset.0))
+                .top(px(BORDER_TOP + geometry.config.icon_offset.1))
+                .child(crate::icon(notification.kind.icon())),
+        );
+        if geometry.title_height > 0. {
+            let title_font = if notification.has_content() { gpui::Font { weight: gpui::FontWeight::SEMIBOLD, ..font.clone() } } else { font.clone() };
+            let baseline = metrics.label_baseline(0, geometry.title_height as i32);
+            card = card.child(
+                div()
+                    .absolute()
+                    .left(px(center_x))
+                    .top(px(geometry.title_y))
+                    .w(px(center_width - CLOSE_OFFSET))
+                    .h(px(geometry.title_height))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(metrics.top_for_baseline(baseline))
+                            .line_height(metrics.line_height())
+                            .whitespace_nowrap()
+                            .font(title_font)
+                            .text_size(size)
+                            .text_color(text_color)
+                            .child(notification.title.clone()),
+                    ),
+            );
+        }
+        if let Some(content) = &geometry.content {
+            let mut text = div().absolute().left(px(center_x)).top(px(content.y)).w(px(center_width)).h(px(content.height)).overflow_hidden();
+            for line in &content.lines {
+                for piece in &line.pieces {
+                    let baseline = (line.top + line.ascent) as i32;
+                    text = text.child(
+                        div()
+                            .absolute()
+                            .left(px(piece.x))
+                            .top(metrics.top_for_baseline(baseline))
+                            .line_height(metrics.line_height())
+                            .whitespace_nowrap()
+                            .font(piece.font.clone())
+                            .text_size(size)
+                            .text_color(piece.color)
+                            .child(piece.text.clone()),
+                    );
+                }
+            }
+            card = card.child(text);
+            if let Some((x, y)) = content.ellipsis {
+                card = card.child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y) + metrics.top_for_baseline(metrics.ascent))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .font(font.clone())
+                        .text_size(size)
+                        .text_color(text_color)
+                        .child("..."),
+                );
+            }
+        }
+        if let Some((x, y)) = geometry.expand {
+            let icon = if balloon.expanded { "expui/general/chevronUp.svg" } else { "expui/general/chevronDown.svg" };
+            card = card.child(
+                div()
+                    .id(("balloon-expand", id))
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .size(px(ICON_SIZE))
+                    .cursor_pointer()
+                    .child(crate::icon(icon))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(balloon) = this.balloon(id) {
+                            balloon.expanded = !balloon.expanded;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let link_color = theme.color_or("Notification.linkForeground", 0x71A1FE);
+        for (item, x, y, _, _) in &geometry.actions {
+            let element: AnyElement = match item {
+                ActionItem::Button(index) => {
+                    let action = notification.actions[*index].clone();
+                    Button::new(("balloon-button", id), action.text.clone())
+                        .colors(
+                            theme.color_or("Notification.Button.background", 0x33353B),
+                            theme.color_opt("Notification.Button.borderColor").unwrap_or_else(|| rgba(0xFFFFFF3B).into()),
+                            theme.color_or("Notification.Button.foreground", 0xD1D3D9),
+                        )
+                        .on_click(self.action_handler(id, action, cx))
+                        .into_any_element()
+                }
+                ActionItem::Link(index) => {
+                    let action = notification.actions[*index].clone();
+                    LinkLabel::new(("balloon-link", id * 100 + *index as u64), action.text.clone())
+                        .color(link_color)
+                        .on_click(self.action_handler(id, action, cx))
+                        .into_any_element()
+                }
+                ActionItem::More(hidden) => {
+                    let actions: Vec<NotificationAction> = hidden.iter().map(|&index| notification.actions[index].clone()).collect();
+                    LinkLabel::new(("balloon-more-link", id), "More")
+                        .color(link_color)
+                        .icon_after("expui/general/chevronDown.svg")
+                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.show_more_actions(id, actions.clone(), event.position(), window, cx)
+                        }))
+                        .into_any_element()
+                }
+            };
+            card = card.child(div().absolute().left(px(*x)).top(px(*y)).child(element));
+        }
+        if balloon.hovered {
+            card = card.children(self.render_buttons(&geometry, center_x, card_width, fill, id, cx));
+        }
+
+        let bounds = balloon.bounds.clone();
+        div()
+            .id(("balloon", id))
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .opacity(balloon.opacity)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover(id, *hovered, cx)))
+            // A middle click hides it (`BalloonImpl`'s `isCloseByMouse`).
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.remove(id, cx)))
+            .children(shadow(width, height, theme))
+            .child(card)
+            .child(
+                canvas(move |element_bounds, _, _| bounds.set(element_bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .into_any_element()
+    }
+
+    /// The close and "more" buttons at the top right, over a mask that hides the title under them
+    /// (`NotificationCenterPanel.paintChildren`).
+    fn render_buttons(&self, geometry: &Geometry, center_x: f32, card_width: f32, fill: Hsla, id: u64, cx: &Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let mut elements = Vec::new();
+        let center_width = card_width - center_x;
+        let mask_height = if geometry.title_height > 0. {
+            geometry.title_height
+        } else {
+            geometry.content.as_ref().and_then(|content| content.lines.first().map(|line| line.height)).unwrap_or(0.)
+        };
+        let mask_x = center_x + center_width - ALL_ACTIONS_OFFSET - 5.;
+        let mask_y = BORDER_TOP + geometry.config.top;
+        elements.push(div().absolute().left(px(mask_x)).top(px(mask_y)).w(px(ALL_ACTIONS_OFFSET)).h(px(mask_height)).bg(fill).into_any_element());
+        let faded = Hsla { a: fill.a * 0.2, ..fill };
+        elements.push(
+            gradient_rect((mask_x - BEFORE_GEAR_SPACE, mask_y, BEFORE_GEAR_SPACE, mask_height), (0., 0.), faded, (BEFORE_GEAR_SPACE, 0.), fill)
+                .into_any_element(),
+        );
+        let hover = theme.color_opt("Notification.iconHoverBackground").unwrap_or_else(|| rgba(0xFFFFFF17).into());
+        let button = |name: &'static str, icon: &'static str, (x, y, w, h): (f32, f32, f32, f32)| {
+            let group = SharedString::from(format!("{name}-{id}"));
+            div()
+                .id((name, id))
+                .group(group.clone())
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                // The hover: a rounded square two pixels around the icon.
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(HOVER_BOUNDS.0 - 2.))
+                        .top(px(HOVER_BOUNDS.1 - 2.))
+                        .size(px(ICON_SIZE + 4.))
+                        .rounded(px(4.))
+                        .bg(hover)
+                        .opacity(0.)
+                        .group_hover(group, |style| style.opacity(1.)),
+                )
+                .child(div().absolute().left(px(HOVER_BOUNDS.0)).top(px(HOVER_BOUNDS.1)).child(crate::icon(icon)))
+        };
+        elements.push(
+            button("balloon-close", "expui/general/close.svg", close_button_bounds())
+                .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)))
+                .into_any_element(),
+        );
+        elements.push(
+            button("balloon-gear", "expui/general/moreVertical.svg", more_button_bounds())
+                .on_click(cx.listener(move |this, _, window, cx| this.show_more(id, window, cx)))
+                .into_any_element(),
+        );
+        elements
+    }
+
+    /// Runs an action, then expires the notification when the action does.
+    fn action_handler(&self, id: u64, action: NotificationAction, cx: &Context<Self>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+        let this = cx.weak_entity();
+        move |_, window, cx| {
+            (action.run)(window, cx);
+            if action.expire {
+                this.update(cx, |this, cx| this.remove(id, cx)).ok();
+            }
+        }
+    }
+
+    /// The "More" link's popup of the actions it holds (`DropDownAction`).
+    fn show_more_actions(&mut self, id: u64, actions: Vec<NotificationAction>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = actions.iter().enumerate().map(|(index, action)| ListEntry::Item(ListItem::new(index.to_string(), action.text.clone()))).collect();
+        ContextMenu::show_list(
+            self,
+            |this| &mut this.menu,
+            None,
+            entries,
+            position,
+            move |this, chosen, window, cx| {
+                let Some(action) = chosen.parse::<usize>().ok().and_then(|index| actions.get(index)) else { return };
+                (action.run)(window, cx);
+                if action.expire {
+                    this.remove(id, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+}
+
+/// The close button's area in the card (`NotificationBalloonActionProvider.layout`): its icon
+/// `rightActionsOffset` in from the top right, within `CloseHoverBounds` around it.
+fn close_button_bounds() -> (f32, f32, f32, f32) {
+    let card_width = FIXED_WIDTH - 2. * SHADOW;
+    let icon_x = card_width - ICON_SIZE - RIGHT_ACTIONS_OFFSET;
+    let (left, top, width, height) = HOVER_BOUNDS;
+    (icon_x - left, RIGHT_ACTIONS_OFFSET - top, ICON_SIZE + width, ICON_SIZE + height)
+}
+
+/// The "more" button's area: its icon `gearCloseSpace` left of the close icon.
+fn more_button_bounds() -> (f32, f32, f32, f32) {
+    let (x, y, width, height) = close_button_bounds();
+    (x - ICON_SIZE - AFTER_GEAR_SPACE - BEFORE_CLOSE_SPACE, y, width, height)
+}
+
+impl Render for NotificationBalloons {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Newest on top: the column lists them newest first, its bottom on the pane's.
+        let balloons: Vec<AnyElement> = self.balloons.iter().rev().map(|balloon| self.render_balloon(balloon, window, cx)).collect();
+        div()
+            .absolute()
+            .right(px(LAYOUT_GAP - SHADOW))
+            .bottom(px(LAYOUT_GAP - SHADOW))
+            .flex()
+            .flex_col()
+            .children(balloons)
+            .children(self.menu.render(window))
+    }
+}

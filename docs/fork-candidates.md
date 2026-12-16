@@ -184,3 +184,18 @@ be rediscovered.
 - **Jolt:** `project_avatar` in `main_toolbar.rs` uses the regular face and `fonts::image_text_font`,
   which rasterizes it without smoothing.
 - **Fork:** draw the initials in the demibold face it asks for, smoothed as the rest of the UI.
+
+### Notification content wraps at 312 pixels
+
+- **IntelliJ:** `NotificationsManagerImpl.createBalloon` wraps content wider than `MaxWidth` in a
+  `<div style="width:240px">`, but its editor kit leaves Swing's CSS without W3C length units, so
+  a `px` is 1.3 pixels and the text wraps at 312.
+- **Jolt:** `MAX_WIDTH_STYLE` in `jolt-ui/src/notification_balloon.rs` is 240 × 1.3.
+- **Fork:** pick the wrap width on purpose.
+
+### Pruned branches on one line
+
+- **IntelliJ:** `GitFetchSupportImpl.RepoResult.prunedRefs` joins one remote's pruned branches with
+  newlines, which the notification's HTML shows as spaces, so they run together on one line.
+- **Jolt:** `fetch_message` in `jolt-workbench/src/git_operations.rs` joins them with spaces.
+- **Fork:** one branch a line.

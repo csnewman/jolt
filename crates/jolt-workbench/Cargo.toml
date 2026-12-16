@@ -13,6 +13,7 @@ gpui.workspace = true
 jolt-editor.workspace = true
 jolt-git.workspace = true
 jolt-icons.workspace = true
+jolt-settings.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
 trash.workspace = true

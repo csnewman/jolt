@@ -80,7 +80,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// The page the dialog showed last, which it opens on next time.
-struct LastPage(&'static str);
+pub(crate) struct LastPage(pub(crate) &'static str);
 
 impl gpui::Global for LastPage {}
 

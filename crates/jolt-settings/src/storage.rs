@@ -129,6 +129,65 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
     }
+    if let Some(Value::Array(ids)) = options.get("doNotAsk") {
+        cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
+    }
+}
+
+/// The notifications the user chose not to see again in any project (`DoNotAskAppManager`), by
+/// their "do not ask" id (a notification's display id, or its group's).
+#[derive(Clone, Debug, Default)]
+pub struct DoNotAsk(pub std::collections::BTreeSet<String>);
+
+impl gpui::Global for DoNotAsk {}
+
+impl DoNotAsk {
+    pub fn contains(id: &str, cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|ids| ids.0.contains(id))
+    }
+}
+
+/// A project's properties (`PropertiesComponent.getInstance(project)`), which IntelliJ keeps in
+/// the project's `.idea/workspace.xml`: Jolt keeps them in its configuration directory, one JSON
+/// file a project, so as not to write the project's own files.
+pub struct ProjectProperties;
+
+impl ProjectProperties {
+    fn path(root: &std::path::Path) -> Option<PathBuf> {
+        // The folder's name and an FNV-1a hash of its path, stable from run to run.
+        let text = root.to_string_lossy();
+        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3));
+        let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        Some(config_dir()?.join("projects").join(format!("{name}.{hash:016x}.json")))
+    }
+
+    fn read(root: &std::path::Path) -> Map<String, Value> {
+        let Some(path) = Self::path(root) else { return Map::new() };
+        match std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        }
+    }
+
+    pub fn get(root: &std::path::Path, key: &str) -> Option<Value> {
+        Self::read(root).remove(key)
+    }
+
+    /// `getInt`.
+    pub fn get_int(root: &std::path::Path, key: &str, default: i64) -> i64 {
+        Self::get(root, key).and_then(|value| value.as_i64()).unwrap_or(default)
+    }
+
+    pub fn set(root: &std::path::Path, key: &str, value: Value) {
+        let Some(path) = Self::path(root) else { return };
+        let mut map = Self::read(root);
+        map.insert(key.to_owned(), value);
+        let text = serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_default();
+        let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text));
+        if let Err(error) = result {
+            log::error!("cannot save the project's properties to {}: {error}", path.display());
+        }
+    }
 }
 
 /// Writes the applied settings.
@@ -174,6 +233,9 @@ pub fn save(cx: &App) {
     options.insert("editor".into(), Value::Object(editor));
     if let Some(git) = cx.try_global::<GitOptions>() {
         options.insert("git".into(), Value::Object(git.to_json()));
+    }
+    if let Some(ids) = cx.try_global::<DoNotAsk>().filter(|ids| !ids.0.is_empty()) {
+        options.insert("doNotAsk".into(), json!(ids.0.iter().collect::<Vec<_>>()));
     }
 
     let Some(path) = options_path() else { return };

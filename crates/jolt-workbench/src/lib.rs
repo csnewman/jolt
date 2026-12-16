@@ -8,6 +8,7 @@ mod commit_view;
 mod context_menus;
 mod dialogs;
 mod editor_area;
+mod git_operations;
 mod island;
 mod log_graph;
 mod log_view;

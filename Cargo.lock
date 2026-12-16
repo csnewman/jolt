@@ -2859,6 +2859,7 @@ dependencies = [
  "jolt-editor",
  "jolt-git",
  "jolt-icons",
+ "jolt-settings",
  "jolt-ui",
  "log",
  "trash",

@@ -116,6 +116,62 @@ pub struct Ref {
     pub upstream: Option<(String, String)>,
 }
 
+/// `GitFetchTagsMode`: which tags `git fetch` brings, as the Git settings choose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FetchTagsMode {
+    /// Git's own default: tags pointing into the fetched history.
+    #[default]
+    Default,
+    PruneTags,
+    AllTags,
+    NoTags,
+}
+
+impl FetchTagsMode {
+    /// The mode by its index in the settings' list.
+    pub fn from_index(index: usize) -> Self {
+        [Self::Default, Self::PruneTags, Self::AllTags, Self::NoTags].get(index).copied().unwrap_or_default()
+    }
+
+    /// The `git fetch` option it adds.
+    pub fn param(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::PruneTags => Some("--prune-tags"),
+            Self::AllTags => Some("--tags"),
+            Self::NoTags => Some("--no-tags"),
+        }
+    }
+}
+
+/// What fetching one remote did (`GitFetchSupportImpl.SingleRemoteResult`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchResult {
+    pub remote: String,
+    /// The error git reported, when the fetch failed.
+    pub error: Option<String>,
+    /// The remote branches the fetch deleted.
+    pub pruned: Vec<String>,
+}
+
+/// `PRUNE_PATTERN` (`\s*x\s*\[deleted\].*->\s*(\S*)`): the branch a "x [deleted] (none) ->
+/// origin/branch" line deleted.
+fn pruned_ref(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('x')?.trim_start().strip_prefix("[deleted]")?;
+    let (_, after) = rest.rsplit_once("->")?;
+    after.split_whitespace().next()
+}
+
+/// Git's progress lines ("Receiving objects: 50% (1/2)", or ending in a carriage return).
+fn is_progress_line(line: &str) -> bool {
+    line.contains('\r') || line.trim().is_empty() || {
+        let text = line.trim_start_matches("remote: ");
+        ["Counting objects", "Compressing objects", "Receiving objects", "Resolving deltas", "Enumerating objects", "Total "]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+    }
+}
+
 /// A failed git command, with what it printed.
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -473,6 +529,33 @@ impl Repository {
             commit_time: time.trim().parse().unwrap_or(0),
             message: message.trim_end().to_owned(),
         })
+    }
+
+    /// `GitImpl.fetch` of `remote` with `GitFetchSpec.asParams`: no submodules, the tags as the
+    /// settings choose, progress, and branches deleted on the remote pruned.
+    pub fn fetch(&self, remote: &str, tags: FetchTagsMode) -> FetchResult {
+        let mut command = self.git();
+        command.args(["fetch", remote, "--recurse-submodules=no"]);
+        if let Some(param) = tags.param() {
+            command.arg(param);
+        }
+        command.args(["--progress", "--prune"]);
+        let (error, stdout) = match command.output() {
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+                // `errorOutputAsJoinedString`: the error lines, without the progress git reports.
+                let error = (!output.status.success()).then(|| {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let lines: Vec<&str> = stderr.lines().map(str::trim_end).filter(|line| !is_progress_line(line)).collect();
+                    lines.join("\n")
+                });
+                (error, stdout)
+            }
+            Err(error) => (Some(format!("cannot run git: {error}")), String::new()),
+        };
+        // `GitFetchSupportImpl.getPrunedRef` reads the command's output (not its error stream).
+        let pruned = stdout.lines().filter_map(pruned_ref).map(str::to_owned).collect();
+        FetchResult { remote: remote.to_owned(), error, pruned }
     }
 
     /// The configured remotes' names (`GitRepository.getRemotes`).
@@ -954,5 +1037,22 @@ mod tests {
         assert_eq!(records[0].path, Path::new("a.txt"));
         assert_eq!(repository.last_commit_message().unwrap(), "second");
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::*;
+
+    #[test]
+    fn pruned_lines_name_the_deleted_branch() {
+        assert_eq!(pruned_ref(" x [deleted]         (none)     -> origin/feature"), Some("origin/feature"));
+        assert_eq!(pruned_ref("   abc..def  master -> origin/master"), None);
+    }
+
+    #[test]
+    fn tags_modes_add_their_option() {
+        assert_eq!(FetchTagsMode::from_index(0).param(), None);
+        assert_eq!(FetchTagsMode::from_index(3).param(), Some("--no-tags"));
     }
 }

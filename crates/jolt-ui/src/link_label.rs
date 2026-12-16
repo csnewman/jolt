@@ -1,0 +1,116 @@
+// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/platform-api/src/com/intellij/ui/components/labels/LinkLabel.java.
+
+//! A link (`LinkLabel`): a label in the link color that runs its action when clicked, with the
+//! hand cursor over it and, while hovered, its text underlined a pixel below the baseline
+//! (`getUnderlineShift`), from the text's left to a pixel past its right (`drawLine`).
+
+use gpui::{
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
+};
+
+use crate::text_metrics::java_string_width;
+use crate::{ActiveTheme, FontMetrics};
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// The gap between the text and an icon after it (`DropDownLink`'s `iconTextGap`).
+const ICON_GAP: f32 = 1.;
+
+#[derive(IntoElement)]
+pub struct LinkLabel {
+    id: ElementId,
+    text: SharedString,
+    color: Option<Hsla>,
+    /// An icon after the text, a pixel lower (a drop-down link's chevron).
+    icon_after: Option<SharedString>,
+    on_click: Option<ClickHandler>,
+}
+
+impl LinkLabel {
+    pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), text: text.into(), color: None, icon_after: None, on_click: None }
+    }
+
+    /// The text's color, in place of the theme's link color (`getTextColor` overridden).
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// An icon after the text, as a drop-down link shows its chevron.
+    pub fn icon_after(mut self, icon: impl Into<SharedString>) -> Self {
+        self.icon_after = Some(icon.into());
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    /// The link's preferred size (`JLabel`'s): its text, and the icon after it, as tall as the
+    /// font's height or the icon.
+    pub fn size(text: &str, icon_after: bool, window: &Window, cx: &App) -> (f32, f32) {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let width = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        if icon_after { (width + ICON_GAP + 16., (metrics.height as f32).max(16.)) } else { (width, metrics.height as f32) }
+    }
+}
+
+impl RenderOnce for LinkLabel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (width, height) = Self::size(&self.text, self.icon_after.is_some(), window, cx);
+        let theme = cx.theme();
+        let color = self.color.unwrap_or_else(|| theme.color_or("Link.activeForeground", 0x548AF7));
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        let text_width = f32::from(java_string_width(&self.text, &font, size, window));
+        let baseline = metrics.label_baseline(0, height as i32);
+        let group = SharedString::from(format!("link-{:?}", self.id));
+        let mut link = div()
+            .id(self.id)
+            .group(group.clone())
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .cursor_pointer()
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(metrics.top_for_baseline(baseline))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .font(font)
+                    .text_size(size)
+                    .text_color(color)
+                    .child(self.text),
+            )
+            // The underline, shown while hovered.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px((baseline + 1) as f32))
+                    .w(px(text_width + 1.))
+                    .h(px(1.))
+                    .bg(color)
+                    .opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.)),
+            )
+            .children(self.icon_after.map(|icon| {
+                div().absolute().left(px(text_width + ICON_GAP)).top(px(((height - 16.) / 2.).floor() + 1.)).child(crate::icon(icon))
+            }));
+        link = link.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        if let Some(handler) = self.on_click {
+            link = link.on_click(handler);
+        }
+        link
+    }
+}

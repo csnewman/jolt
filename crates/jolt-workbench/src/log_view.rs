@@ -155,6 +155,8 @@ pub struct GitLogView {
     /// (`VcsLogGraphTable.myInitializedColumns`), and the UI font they were measured in. The log
     /// reloading leaves them; only changed filters measure again, as would a new font here.
     measured_columns: std::cell::RefCell<Option<((SharedString, Pixels), (f32, f32))>>,
+    /// A fetch runs, which disables Fetch (`GitFetch.update`).
+    fetching: bool,
 }
 
 impl GitLogView {
@@ -216,6 +218,7 @@ impl GitLogView {
             branch_cells: HashMap::new(),
             changes_tree,
             measured_columns: Default::default(),
+            fetching: false,
             selected_changes: None,
             repository,
             commits: Vec::new(),
@@ -242,6 +245,16 @@ impl GitLogView {
         };
         view.refresh(cx);
         view
+    }
+
+    /// Whether the repository has remotes to fetch from.
+    pub fn has_remotes(&self) -> bool {
+        !self.remotes.is_empty()
+    }
+
+    pub fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
+        self.fetching = fetching;
+        cx.notify();
     }
 
     /// Reads the log again, off the main thread.
@@ -557,7 +570,11 @@ impl GitLogView {
             .button(ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg").disabled(true))
             .button(ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg").disabled(true))
             .button(ActionButton::new("Git.Show.My.Branches", "expui/general/search.svg"))
-            .button(ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg").disabled(self.remotes.is_empty()))
+            .button(
+                ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg")
+                    .disabled(self.remotes.is_empty() || self.fetching)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id: "Git.Fetch".into() }), cx)),
+            )
             .button(ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg").disabled(true))
             .button(ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE).disabled(true))
             .separator()

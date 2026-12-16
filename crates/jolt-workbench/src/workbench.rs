@@ -40,6 +40,7 @@ use crate::commit_view::{ShowChangesMenu, ShowStageMenu};
 use crate::context_menus::{self, ChangesContext, ChangesNode, FileContext, StageContext};
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
+use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
 
 pub struct Workbench {
     root: PathBuf,
@@ -63,6 +64,10 @@ pub struct Workbench {
     context_menu: jolt_ui::popup_menu::ContextMenu,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
     hovered_tool_window: Option<&'static str>,
+    /// The window's notification balloons.
+    notifications: Entity<NotificationBalloons>,
+    /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
+    fetching: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,6 +94,35 @@ impl Workbench {
             .into();
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), cx));
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
+        let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
+        cx.default_global::<WindowBalloons>().0.insert(window_id, (notifications.downgrade(), root.clone()));
+        cx.on_release(move |_, cx| {
+            cx.default_global::<WindowBalloons>().0.remove(&window_id);
+        })
+        .detach();
+        let balloon_root = root.clone();
+        let balloon_events = cx.subscribe_in(&notifications, window, move |this, _, event: &BalloonEvent, _, cx| match event {
+            // `NotificationsConfigurable`, in the Settings dialog.
+            BalloonEvent::ShowSettings(_) => {
+                jolt_settings::open_at(Some((this.toolbar.project_name.clone(), this.root.clone())), NOTIFICATIONS_PAGE, cx)
+            }
+            BalloonEvent::DoNotAsk { id, project } => {
+                if *project {
+                    let mut ids = project_do_not_ask(&balloon_root);
+                    ids.push(id.to_string());
+                    jolt_settings::ProjectProperties::set(&balloon_root, DO_NOT_ASK_PROPERTY, ids.into());
+                } else {
+                    let mut ids = cx.try_global::<jolt_settings::DoNotAsk>().cloned().unwrap_or_default();
+                    ids.0.insert(id.to_string());
+                    cx.set_global(ids);
+                    jolt_settings::save(cx);
+                }
+            }
+        });
+        // A key starts the balloons' timers, as the mouse does (`BalloonImpl`'s AWT event listener).
+        let balloon_keys = cx.observe_keystrokes(|this, _, window, cx| {
+            this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx));
+        });
 
         let subscription = cx.subscribe_in(&project_view, window, |this, _, event: &OpenFile, window, cx| {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
@@ -143,8 +177,74 @@ impl Workbench {
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
             hovered_tool_window: None,
-            _subscriptions: vec![subscription, project_menu, editors_changed, commit_open, changes_menu, stage_menu, tab_menu],
+            notifications,
+            fetching: false,
+            _subscriptions: vec![
+                subscription,
+                project_menu,
+                editors_changed,
+                commit_open,
+                changes_menu,
+                stage_menu,
+                tab_menu,
+                balloon_events,
+                balloon_keys,
+            ],
         }
+    }
+
+    /// `GitFetch.update`: Fetch is enabled with remotes, while no fetch runs.
+    fn present_fetch(&self, entries: &mut [jolt_ui::popup_menu::MenuEntry], cx: &App) {
+        let enabled = !self.fetching && self.log_view.read(cx).has_remotes();
+        fn walk(entries: &mut [jolt_ui::popup_menu::MenuEntry], enabled: bool) {
+            for entry in entries {
+                if let jolt_ui::popup_menu::MenuEntry::Item(item) = entry {
+                    if item.id.as_ref() == "Git.Fetch" {
+                        item.enabled = enabled;
+                    }
+                    if let Some(submenu) = &mut item.submenu {
+                        walk(submenu, enabled);
+                    }
+                }
+            }
+        }
+        walk(entries, enabled);
+    }
+
+    /// `GitFetch.actionPerformed`: fetches every remote in the background
+    /// (`GitFetchSupportImpl.fetchAllRemotes`), then reloads the log and reports the result.
+    fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fetching {
+            return;
+        }
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let options = cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default();
+        let tags = jolt_git::FetchTagsMode::from_index(options.fetch_tags);
+        self.set_fetching(true, cx);
+        let task = cx.background_spawn(async move {
+            let remotes = repository.remotes().unwrap_or_default();
+            let results: Vec<jolt_git::FetchResult> = remotes.iter().map(|remote| repository.fetch(remote, tags)).collect();
+            (remotes, results)
+        });
+        let root = self.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (remotes, results) = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.set_fetching(false, cx);
+                // The repository changed: the log reloads (`GitRepository.update`).
+                this.log_view.update(cx, |log, cx| log.refresh(cx));
+                let auto_fetch = cx.try_global::<jolt_settings::GitOptions>().is_some_and(|options| options.auto_fetch);
+                notify(window, crate::git_operations::fetch_notification(&root, &remotes, &results, auto_fetch), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
+        self.fetching = fetching;
+        self.log_view.update(cx, |log, cx| log.set_fetching(fetching, cx));
+        cx.notify();
     }
 
     /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
@@ -153,7 +253,8 @@ impl Workbench {
         let annotated = self.editors.read(cx).is_annotated(&path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
         let context = FileContext::read(&path, annotated, staging);
-        let entries = context_menus::project_view_menu(&context, cx);
+        let mut entries = context_menus::project_view_menu(&context, cx);
+        self.present_fetch(&mut entries, cx);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
             |this| &mut this.context_menu,
@@ -336,6 +437,7 @@ impl Workbench {
     /// Runs a file action from a popup menu.
     fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
         match id {
+            "Git.Fetch" => self.fetch(window, cx),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {
@@ -1158,6 +1260,17 @@ impl Render for Workbench {
             .flex_col()
             .bg(background)
             .on_drag_move(cx.listener(Self::drag_divider))
+            // The mouse starts the balloons' timers (`BalloonImpl`'s AWT event listener).
+            .on_mouse_move(cx.listener(|this, _, window, cx| this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx))))
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx))))
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| match action.id.as_ref() {
+                "Git.Fetch" => {
+                    if this.log_view.read(cx).has_remotes() {
+                        this.fetch(window, cx);
+                    }
+                }
+                _ => cx.propagate(),
+            }))
             .children(gradient)
             .font_family(font_family)
             .font_features(jolt_ui::fonts::ui_font_features())
@@ -1172,6 +1285,7 @@ impl Render for Workbench {
                     .child(self.render_stripe(Anchor::Left, window, cx))
                     .child(
                         div()
+                            .relative()
                             .flex()
                             .flex_col()
                             .flex_1()
@@ -1188,13 +1302,48 @@ impl Render for Workbench {
                                     .children(right),
                             )
                             .children(bottom_divider)
-                            .children(bottom),
+                            .children(bottom)
+                            // The balloons, at the bottom right of the tool window pane.
+                            .child(self.notifications.clone()),
                     )
                     .child(self.render_stripe(Anchor::Right, window, cx)),
             )
             .child(self.render_status_bar(cx))
             .children(self.context_menu.render(window))
     }
+}
+
+/// The Settings page of notifications (`NotificationsConfigurable`).
+const NOTIFICATIONS_PAGE: &str = "reference.settings.ide.settings.notifications";
+/// The project property listing the notifications not to show in the project again
+/// (`DoNotAskProjectManager`).
+const DO_NOT_ASK_PROPERTY: &str = "notifications.doNotAsk";
+
+fn project_do_not_ask(root: &Path) -> Vec<String> {
+    jolt_settings::ProjectProperties::get(root, DO_NOT_ASK_PROPERTY)
+        .and_then(|value| value.as_array().map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect()))
+        .unwrap_or_default()
+}
+
+/// The balloons of each project window and its project's folder, for notifications from anywhere
+/// in the window.
+#[derive(Default)]
+struct WindowBalloons(HashMap<gpui::WindowId, (gpui::WeakEntity<NotificationBalloons>, PathBuf)>);
+
+impl gpui::Global for WindowBalloons {}
+
+/// `Notification.notify(project)`: shows the notification in the window's balloons, unless the
+/// user chose not to see it again (`Notification.canShowFor`).
+pub(crate) fn notify(window: &Window, notification: Notification, cx: &mut App) {
+    let window_id = window.window_handle().window_id();
+    let Some((balloons, root)) = cx.try_global::<WindowBalloons>().and_then(|windows| windows.0.get(&window_id).cloned()) else {
+        return;
+    };
+    let id = notification.do_not_ask_id();
+    if jolt_settings::DoNotAsk::contains(&id, cx) || project_do_not_ask(&root).iter().any(|ignored| *ignored == *id) {
+        return;
+    }
+    balloons.update(cx, |balloons, cx| balloons.notify(notification, cx)).ok();
 }
 
 /// The checked-out branch, read from `.git/HEAD`.
