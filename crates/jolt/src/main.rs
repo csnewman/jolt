@@ -19,7 +19,11 @@ fn main() {
     let files: Vec<PathBuf> = args.map(|file| if file.is_absolute() { file } else { root.join(file) }).collect();
 
     application().run(move |cx: &mut App| {
-        let theme = std::env::var("JOLT_THEME").unwrap_or_else(|_| jolt_theme::default_theme_id(true).to_owned());
+        // `JOLT_THEME` overrides the theme saved in the settings.
+        let theme = std::env::var("JOLT_THEME")
+            .ok()
+            .or_else(jolt_settings::saved_theme)
+            .unwrap_or_else(|| jolt_theme::default_theme_id(true).to_owned());
         if let Err(error) = jolt_ui::init(&theme, cx) {
             log::error!("cannot load theme {theme:?}: {error}");
             jolt_ui::init(jolt_theme::default_theme_id(true), cx).expect("the default theme loads");

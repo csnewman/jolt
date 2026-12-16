@@ -4,6 +4,7 @@ mod dialog;
 mod form;
 mod pages;
 pub mod registry;
+mod storage;
 mod text;
 
 use gpui::{
@@ -11,6 +12,7 @@ use gpui::{
 };
 
 pub use dialog::SettingsDialog;
+pub use storage::saved_theme;
 
 /// The open Settings window, if any: `ShowSettings` brings it forward rather than opening another.
 #[derive(Default)]
@@ -23,9 +25,11 @@ pub(crate) struct DialogTitle(pub SharedString);
 
 impl Global for DialogTitle {}
 
-/// Registers the dialog's key bindings. Call once at startup.
+/// Registers the dialog's key bindings and applies the saved settings (the theme is read before,
+/// with [`saved_theme`]). Call once at startup, after the theme is set.
 pub fn init(cx: &mut App) {
     dialog::bind_keys(cx);
+    storage::load(cx);
 }
 
 /// `ShowSettingsAction`: opens the Settings dialog centered over the active window, or brings the

@@ -252,6 +252,7 @@ impl SettingsDialog {
                 page.apply(cx);
             }
         }
+        crate::storage::save(cx);
         cx.notify();
     }
 

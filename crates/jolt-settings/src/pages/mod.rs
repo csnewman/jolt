@@ -7,7 +7,7 @@ use gpui::{AnyView, App, AppContext as _, Context, Entity};
 
 use crate::SettingsDialog;
 
-pub use appearance::AppearancePage;
+pub use appearance::{AppearanceOptions, AppearancePage};
 pub use font::FontPage;
 
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog

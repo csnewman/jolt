@@ -19,6 +19,8 @@ use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::context_help;
 use jolt_ui::{ActiveTheme, Theme};
 
+use serde_json::{Map, Value};
+
 use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::text::message;
 
@@ -85,6 +87,91 @@ impl Default for AppearanceOptions {
 }
 
 impl Global for AppearanceOptions {}
+
+impl AppearanceOptions {
+    pub fn to_json(&self) -> Map<String, Value> {
+        let mut map = Map::new();
+        map.insert("different_tool_window_background".into(), Value::Bool(self.different_tool_window_background));
+        map.insert("compact_mode".into(), Value::Bool(self.compact_mode));
+        map.insert("full_path_in_title".into(), Value::Bool(self.full_path_in_title));
+        map.insert("project_colors_in_toolbar".into(), Value::Bool(self.project_colors_in_toolbar));
+        map.insert("keep_popups_for_toggles".into(), Value::Bool(self.keep_popups_for_toggles));
+        map.insert("dnd_with_alt".into(), Value::Bool(self.dnd_with_alt));
+        map.insert("smooth_scrolling".into(), Value::Bool(self.smooth_scrolling));
+        map.insert("mnemonics_in_controls".into(), Value::Bool(self.mnemonics_in_controls));
+        map.insert("mnemonics_in_menu".into(), Value::Bool(self.mnemonics_in_menu));
+        map.insert("icons_in_menus".into(), Value::Bool(self.icons_in_menus));
+        map.insert("indent_guides".into(), Value::Bool(self.indent_guides));
+        map.insert("smaller_indents".into(), Value::Bool(self.smaller_indents));
+        map.insert("tool_window_bars".into(), Value::Bool(self.tool_window_bars));
+        map.insert("tool_window_names".into(), Value::Bool(self.tool_window_names));
+        map.insert("left_layout".into(), Value::Bool(self.left_layout));
+        map.insert("right_layout".into(), Value::Bool(self.right_layout));
+        map.insert("widescreen_layout".into(), Value::Bool(self.widescreen_layout));
+        map.insert("remember_sizes".into(), Value::Bool(self.remember_sizes));
+        map
+    }
+
+    /// The options in `map`, IntelliJ's defaults for those missing.
+    pub fn from_json(map: &Map<String, Value>) -> Self {
+        let mut options = Self::default();
+        if let Some(value) = map.get("different_tool_window_background").and_then(Value::as_bool) {
+            options.different_tool_window_background = value;
+        }
+        if let Some(value) = map.get("compact_mode").and_then(Value::as_bool) {
+            options.compact_mode = value;
+        }
+        if let Some(value) = map.get("full_path_in_title").and_then(Value::as_bool) {
+            options.full_path_in_title = value;
+        }
+        if let Some(value) = map.get("project_colors_in_toolbar").and_then(Value::as_bool) {
+            options.project_colors_in_toolbar = value;
+        }
+        if let Some(value) = map.get("keep_popups_for_toggles").and_then(Value::as_bool) {
+            options.keep_popups_for_toggles = value;
+        }
+        if let Some(value) = map.get("dnd_with_alt").and_then(Value::as_bool) {
+            options.dnd_with_alt = value;
+        }
+        if let Some(value) = map.get("smooth_scrolling").and_then(Value::as_bool) {
+            options.smooth_scrolling = value;
+        }
+        if let Some(value) = map.get("mnemonics_in_controls").and_then(Value::as_bool) {
+            options.mnemonics_in_controls = value;
+        }
+        if let Some(value) = map.get("mnemonics_in_menu").and_then(Value::as_bool) {
+            options.mnemonics_in_menu = value;
+        }
+        if let Some(value) = map.get("icons_in_menus").and_then(Value::as_bool) {
+            options.icons_in_menus = value;
+        }
+        if let Some(value) = map.get("indent_guides").and_then(Value::as_bool) {
+            options.indent_guides = value;
+        }
+        if let Some(value) = map.get("smaller_indents").and_then(Value::as_bool) {
+            options.smaller_indents = value;
+        }
+        if let Some(value) = map.get("tool_window_bars").and_then(Value::as_bool) {
+            options.tool_window_bars = value;
+        }
+        if let Some(value) = map.get("tool_window_names").and_then(Value::as_bool) {
+            options.tool_window_names = value;
+        }
+        if let Some(value) = map.get("left_layout").and_then(Value::as_bool) {
+            options.left_layout = value;
+        }
+        if let Some(value) = map.get("right_layout").and_then(Value::as_bool) {
+            options.right_layout = value;
+        }
+        if let Some(value) = map.get("widescreen_layout").and_then(Value::as_bool) {
+            options.widescreen_layout = value;
+        }
+        if let Some(value) = map.get("remember_sizes").and_then(Value::as_bool) {
+            options.remember_sizes = value;
+        }
+        options
+    }
+}
 
 /// The custom UI font (`overrideLafFonts`, `fontFace`, `fontSize`).
 #[derive(Clone, PartialEq)]

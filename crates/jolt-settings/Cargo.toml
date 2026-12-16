@@ -13,3 +13,4 @@ jolt-editor.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
 rust-embed.workspace = true
+serde_json.workspace = true
