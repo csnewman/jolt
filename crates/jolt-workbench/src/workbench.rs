@@ -382,7 +382,8 @@ impl Workbench {
         }
         // The editor widgets: caret position, line separator, encoding, indent.
         let widgets = if active_path.is_some() {
-            ["1:1", "LF", "UTF-8", "4 spaces"].into_iter().map(SharedString::from).collect()
+            let position = self.editors.read(cx).position_text(cx).unwrap_or_default();
+            [position.as_str(), "LF", "UTF-8", "4 spaces"].into_iter().map(|text| SharedString::from(text.to_owned())).collect()
         } else {
             Vec::new()
         };

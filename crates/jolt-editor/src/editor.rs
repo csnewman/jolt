@@ -330,6 +330,27 @@ impl Editor {
         cx.notify();
     }
 
+    /// The caret position widget's text (`PositionPanel.getPositionText`): the line and the column
+    /// counting tabs as expanded, then the selected characters and line breaks.
+    pub fn position_text(&self) -> String {
+        let line_text = self.document.line_slice(self.caret.line, 0, self.caret.column);
+        let mut column = 0;
+        for ch in line_text.chars() {
+            column = if ch == '\t' { column + TAB_SIZE - column % TAB_SIZE } else { column + 1 };
+        }
+        let mut text = format!("{}:{}", self.caret.line + 1, column + 1);
+        if let Some((start, end)) = self.selection() {
+            let chars = self.char_index(end) - self.char_index(start);
+            text.push_str(&format!(" ({chars} {}", if chars == 1 { "char" } else { "chars" }));
+            let breaks = end.line - start.line;
+            if breaks > 0 {
+                text.push_str(&format!(", {breaks} line {}", if breaks == 1 { "break" } else { "breaks" }));
+            }
+            text.push(')');
+        }
+        text
+    }
+
     /// The selected range, start before end, if anything is selected.
     pub fn selection(&self) -> Option<(Position, Position)> {
         let anchor = self.anchor?;

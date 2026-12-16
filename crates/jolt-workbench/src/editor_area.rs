@@ -60,7 +60,12 @@ impl EditorArea {
             None => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let content = match jolt_editor::document::open(&path) {
-                    Opened::Text(document) => TabContent::Editor(cx.new(|cx| Editor::new(document, window, cx))),
+                    Opened::Text(document) => {
+                        let editor = cx.new(|cx| Editor::new(document, window, cx));
+                        // The status bar shows the caret position.
+                        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+                        TabContent::Editor(editor)
+                    }
                     Opened::TooLarge { size } => TabContent::Notice(
                         format!("The file is too large to open in the editor ({:.1} MB)", size as f64 / (1024. * 1024.)).into(),
                     ),
@@ -97,6 +102,14 @@ impl EditorArea {
             None => None,
         };
         cx.notify();
+    }
+
+    /// The caret position widget's text for the active editor.
+    pub fn position_text(&self, cx: &App) -> Option<String> {
+        match &self.tabs.get(self.active?)?.content {
+            TabContent::Editor(editor) => Some(editor.read(cx).position_text()),
+            TabContent::Notice(_) => None,
+        }
     }
 
     /// The open file's path relative to the project root, for the status bar breadcrumbs.
