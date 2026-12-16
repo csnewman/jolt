@@ -116,38 +116,61 @@ impl ActionButton {
 impl RenderOnce for ActionButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let size = self.size.unwrap_or_else(|| action_button::size(theme));
         let radius = self.radius.unwrap_or_else(|| action_button::radius(theme));
         let hover = self.hover_background.unwrap_or_else(|| action_button::hover_background(theme));
         let pressed = self.pressed_background.unwrap_or_else(|| action_button::pressed_background(theme));
+        // A toolbar's button (`ActionToolbarImpl`): the minimum button size and its insets, 26 by
+        // 24, with the look's background and border inside the insets (`ActionButtonLook`). A
+        // button given its own size (a stripe's, the main toolbar's) fills it.
+        let (width, height, inset_x, inset_y) = match self.size {
+            Some(size) => (size, size, px(0.), px(0.)),
+            None => (
+                px(crate::action_toolbar::BUTTON_WIDTH),
+                px(crate::action_toolbar::BUTTON_HEIGHT),
+                px(crate::action_toolbar::BUTTON_INSET_X),
+                px(crate::action_toolbar::BUTTON_INSET_Y),
+            ),
+        };
 
         let mut icon = icon(self.icon).size(self.icon_size);
         if let Some(color) = self.stroke {
             icon = icon.stroke(color);
         }
+        let group = SharedString::from(format!("action-button-{}", self.id));
+        let mut look = div()
+            .id(SharedString::from(format!("{group}-look")))
+            .absolute()
+            .left(inset_x)
+            .right(inset_x)
+            .top(inset_y)
+            .bottom(inset_y)
+            .rounded(radius);
         let mut button = div()
             .id(self.id)
+            .group(group.clone())
+            .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .size(size)
-            .rounded(radius);
+            .w(width)
+            .h(height);
         if self.disabled {
             return button.child(icon.disabled(true));
         }
         match (self.selected, self.pushed) {
             (Some((background, foreground)), _) => {
-                button = button.bg(background);
+                look = look.bg(background);
                 icon = icon.stroke(foreground);
             }
             (None, Some((background, border))) => {
-                button = button.bg(background).border_1().border_color(border);
+                look = look.bg(background).border_1().border_color(border);
             }
             (None, None) => {
-                button = button.hover(move |style| style.bg(hover)).active(move |style| style.bg(pressed));
+                look = look.group_hover(group.clone(), move |style| style.bg(hover)).group_active(group, move |style| style.bg(pressed));
             }
         }
+        button = button.child(look);
         button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));

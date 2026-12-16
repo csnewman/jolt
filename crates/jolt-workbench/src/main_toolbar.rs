@@ -98,7 +98,7 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
         .child(combo_cell(
             "project-widget",
             theme,
-            Some(project_avatar(&model.project_name, model.color_index(), theme).into_any_element()),
+            Some(project_avatar(&model.project_name, model.color_index(), window, cx).into_any_element()),
             texts.project.clone(),
         ))
         .children(
@@ -505,23 +505,40 @@ fn main_toolbar_button(id: &'static str, path: &'static str, theme: &Theme) -> D
 /// The project icon (`AvatarUtils.generateColoredAvatar`): a square with corners of 0.4 of its
 /// size, a diagonal gradient from the bottom left (the palette's end color) to the top right (its
 /// start color), and the initials in white demibold monospace at 13/20 of the size.
-fn project_avatar(name: &str, color: usize, theme: &Theme) -> impl IntoElement + use<> {
+fn project_avatar(name: &str, color: usize, window: &Window, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
     let start = theme.color_or(&format!("RecentProject.Color{color}.Avatar.Start"), 0xCE443C);
     let end = theme.color_or(&format!("RecentProject.Color{color}.Avatar.End"), 0xE77E41);
     let size = PROJECT_ICON_SIZE;
+    // `AvatarUtils.generateColoredAvatar`: JetBrains Mono demibold at 13/20 of the size
+    // (`getNewUiFont`), with fractional metrics (`applyQualityRenderingHints`), placed by
+    // `UIUtil.drawCenteredString`: its width less a pixel centered, the baseline two fifths of the
+    // ascent below the middle, each halved as an integer.
+    let font_size = px((13. * size / 20.).floor());
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::fractional_ui_font(&theme.editor_font_family) };
+    let metrics = jolt_ui::FontMetrics::new(&theme.editor_font_family, font_size, FontWeight::SEMIBOLD, cx);
+    let text = initials(name);
+    let text_width = f32::from(jolt_ui::text_metrics::fractional_string_width(&text, &font, font_size, window)) as i32 - 1;
+    let x = ((size as i32 - text_width) / 2).max(0);
+    let baseline = (size as i32 / 2 + metrics.ascent * 2 / 5).max(0);
     div()
         .size(px(size))
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
+        .relative()
         .rounded(px(size * 0.4 / 2.))
         .bg(linear_gradient(45., linear_color_stop(end, 0.), linear_color_stop(start, 1.)))
-        .text_color(gpui::white())
-        .font_family(theme.editor_font_family.clone())
-        .text_size(px((13. * size / 20.).floor()))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(initials(name))
+        .child(
+            div()
+                .absolute()
+                .left(px(x as f32))
+                .top(metrics.top_for_baseline(baseline))
+                .line_height(metrics.line_height())
+                .whitespace_nowrap()
+                .text_color(gpui::white())
+                .font(font)
+                .text_size(font_size)
+                .child(text),
+        )
 }
 
 /// Port of `AvatarUtils.initials`: two camel-case initials (`MyProject` is `MP`), else the first

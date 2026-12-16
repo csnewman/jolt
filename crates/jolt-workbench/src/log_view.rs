@@ -611,7 +611,8 @@ impl GitLogView {
         }
         let main_width = 2. * jolt_ui::action_toolbar::INSET_X + toolbar_items_width(&["Branch", "User", "Date", "Paths"], &font, font_size, window)
             + jolt_ui::action_toolbar::BUTTON_WIDTH;
-        let toolbar = toolbar.button(ActionButton::new("log-cherry-pick", "new/cherryPick.svg").disabled(true));
+        // `VcsCherryPickAction`: with commits selected that Git can pick.
+        let toolbar = toolbar.button(ActionButton::new("log-cherry-pick", "new/cherryPick.svg").disabled(self.selected.is_none()));
 
         // `Vcs.Log.Toolbar.RightCorner` (Resume Indexing shows only while indexing is paused).
         let mut corner = ActionToolbar::new("log-corner");
@@ -623,7 +624,8 @@ impl GitLogView {
             let jolt_ui::popup_menu::MenuIcon::Path(path) = item.icon.clone() else { continue };
             let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path)
                 .dropdown(item.submenu.is_some())
-                .disabled(item.id == "Vcs.CherryPick");
+                                // `VcsCherryPickAction`: with commits selected.
+                .disabled(item.id == "Vcs.CherryPick" && self.selected.is_none());
             corner = corner.button(button);
         }
 

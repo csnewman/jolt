@@ -410,7 +410,7 @@ impl EditorArea {
         let active = window.is_window_active() && self.focus_handle.contains_focused(window, cx);
         let row_height = editor_tabs::row_height(theme);
         let actions = editor_tabs::actions_insets(theme);
-        let button = jolt_ui::current_theme::action_button::size(theme);
+        let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.render_tab(index, active, window, cx)).collect();
         div()
             .id("editor-tabs")

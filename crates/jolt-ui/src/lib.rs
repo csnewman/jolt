@@ -62,11 +62,10 @@ pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> 
     Theme::set(theme_id, cx)
 }
 
-/// A toolbar separator (`ActionToolbarImpl.MySeparator`): 7px wide with a line 3px in, from 2px
-/// below the top of a toolbar button to 3px above its bottom, for the tool window headers' buttons.
+/// A toolbar separator (`ActionToolbarImpl.MySeparator`) among buttons outside an
+/// [`action_toolbar::ActionToolbar`], such as a tool window header's.
 pub fn toolbar_separator(theme: &Theme) -> impl IntoElement {
-    let height = current_theme::action_button::size(theme);
-    separator_line(height, height - gpui::px(5.), theme)
+    toolbar_separator_sized(gpui::px(action_toolbar::BUTTON_HEIGHT), theme)
 }
 
 /// The separator of an [`action_toolbar::ActionToolbar`], laid out like a button `height` tall:

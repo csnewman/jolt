@@ -124,6 +124,8 @@ pub struct CommitView {
     width: f32,
     height: f32,
     focus_handle: gpui::FocusHandle,
+    /// The file of the last active editor (`LAST_ACTIVE_FILE_EDITOR`), for locating it.
+    last_active_file: Option<PathBuf>,
 }
 
 impl EventEmitter<OpenFile> for CommitView {}
@@ -221,6 +223,7 @@ impl CommitView {
             width: 0.,
             height: 0.,
             focus_handle: cx.focus_handle(),
+            last_active_file: None,
         };
         view.refresh(cx);
         view
@@ -277,6 +280,23 @@ impl CommitView {
     }
 
     /// A path from the repository root as an absolute path.
+    /// Tells the view the last active editor's file.
+    pub fn set_last_active_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.last_active_file != file {
+            self.last_active_file = file;
+            cx.notify();
+        }
+    }
+
+    /// The changes tree's node of the last active editor's file, if it has one.
+    fn locatable(&self) -> Option<Node> {
+        let relative = self.last_active_file.as_ref()?.strip_prefix(&self.root).ok()?;
+        if self.status.changes.iter().any(|change| change.path == relative) {
+            return Some(Node::Change(relative.to_path_buf()));
+        }
+        self.status.unversioned.iter().any(|path| path == relative).then(|| Node::Unversioned(relative.to_path_buf()))
+    }
+
     fn absolute(&self, path: &Path) -> PathBuf {
         match &self.repository {
             Some(repository) => repository.root().join(path),
@@ -648,7 +668,12 @@ impl CommitView {
             // `ChangesView.ViewOptions`, a popup group: its button has the dropdown mark.
             .button(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true))
             .separator()
-            .button(ActionButton::new("changes-locate", general::LOCATE))
+            // `SelectInChangesViewAction`: the last active editor's file, when the tree has it.
+            .button(ActionButton::new("changes-locate", general::LOCATE).disabled(self.locatable().is_none()).on_click(action(|view, cx| {
+                if let Some(node) = view.locatable() {
+                    view.changes_tree.update(cx, |tree, cx| tree.select(Some(node), cx));
+                }
+            })))
             .button(ActionButton::new("changes-expand", general::EXPAND_ALL).on_click(action(|view, cx| {
                 view.changes_tree.update(cx, |tree, cx| tree.expand_all(cx));
             })))
@@ -742,6 +767,7 @@ impl CommitView {
         let theme = cx.theme();
         let font = gpui::font(theme.ui_font_family.clone());
         let link_width = f32::from(jolt_ui::text_metrics::java_string_width(AMEND_LINK, &font, theme.ui_font_size, window));
+        let link_metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let ring = theme.color_or("Component.borderColor", 0x40434A);
         let amend_link = theme.color_or("Link.activeForeground", 0x71A1FE);
         let amend = CheckBox::new("amend", "Amend", self.amend).on_toggle({
@@ -760,35 +786,50 @@ impl CommitView {
                     .relative()
                     .flex_none()
                     .h(px(STATUS_HEIGHT))
-                    // `CommitStatusPanel`'s 1 pixel inset and the toolbar's 7.
-                    .pl(px(1. + 7.))
-                    .pt(px(2.))
+                    // `CommitStatusPanel`'s 1 pixel inset, then the toolbar's insets (5, 7): its
+                    // components, each 24 pixels tall, 5 down.
+                    .pl(px(1. + jolt_ui::action_toolbar::INSET_X))
+                    .pt(px(jolt_ui::action_toolbar::INSET_Y))
                     .flex()
-                    .items_center()
-                    // The check box and the link each with a 4 pixel right inset.
-                    .child(div().h(px(24.)).flex().items_center().child(amend))
-                    .child(
-                        // `AmendCommitModeDropDownLink`: 1 pixel borders, the arrow 1 pixel after
-                        // the text.
+                    .items_start()
+                    // The check box (its icon at its top) and the link, each with a 4 pixel right
+                    // inset.
+                    .child(amend)
+                    .child({
+                        // `AmendCommitModeDropDownLink`, an `ActionLink` 24 pixels tall: 1 pixel
+                        // borders, the text on the label's baseline, the arrow centered 1 pixel
+                        // after it (`setDropDownLinkIcon`'s icon text gap).
+                        const BORDER: f32 = 1.;
+                        const ICON_TEXT_GAP: f32 = 1.;
+                        let height = jolt_ui::action_toolbar::BUTTON_HEIGHT;
                         div()
                             .ml(px(4.))
                             .mr(px(4.))
-                            .px(px(1.))
-                            .flex()
-                            .items_center()
+                            .flex_none()
+                            .relative()
+                            .w(px(BORDER + link_width + ICON_TEXT_GAP + 16. + BORDER))
+                            .h(px(height))
                             .text_color(amend_link)
-                            .child(div().flex_none().w(px(link_width)).whitespace_nowrap().child(AMEND_LINK))
-                            .child(div().ml(px(1.)).child(icon(general::CHEVRON_DOWN))),
-                    )
-                    .child(
-                        div()
-                            .w(px(jolt_ui::action_toolbar::BUTTON_WIDTH))
-                            .h(px(jolt_ui::action_toolbar::BUTTON_HEIGHT))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(ActionButton::new("message-history", "expui/general/history.svg")),
-                    )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(BORDER))
+                                    .top(link_metrics.top_for_baseline(link_metrics.label_baseline(0, height as i32)))
+                                    .line_height(link_metrics.line_height())
+                                    .whitespace_nowrap()
+                                    .child(AMEND_LINK),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(BORDER + link_width + ICON_TEXT_GAP))
+                                    .top(px(((height - 16.) / 2.).floor()))
+                                    .child(icon(general::CHEVRON_DOWN)),
+                            )
+                    })
+                    // `ShowMessageHistoryAction`: enabled with recent messages
+                    // (`VcsConfiguration.recentMessages`), which Jolt does not keep yet.
+                    .child(ActionButton::new("message-history", "expui/general/history.svg").disabled(true))
                     .children(legend),
             )
             // The message, in its insets.

@@ -25,8 +25,10 @@ pub const INSET_X: f32 = 7.;
 pub const INSET_Y: f32 = 5.;
 /// A button's cell: `DEFAULT_MINIMUM_BUTTON_SIZE` (22) with the button's insets, 2 along the
 /// toolbar and 1 across it (`ActionToolbarImpl.getToolbarButtonInsets`): 26 along, 24 across.
-pub const BUTTON_WIDTH: f32 = 22. + 2. * 2.;
-pub const BUTTON_HEIGHT: f32 = 22. + 2. * 1.;
+pub const BUTTON_INSET_X: f32 = 2.;
+pub const BUTTON_INSET_Y: f32 = 1.;
+pub const BUTTON_WIDTH: f32 = 22. + 2. * BUTTON_INSET_X;
+pub const BUTTON_HEIGHT: f32 = 22. + 2. * BUTTON_INSET_Y;
 /// A vertical toolbar's preferred width.
 pub const VERTICAL_WIDTH: f32 = BUTTON_HEIGHT + 2. * INSET_X;
 /// The toolbar's preferred height.

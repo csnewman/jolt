@@ -726,8 +726,10 @@ impl Workbench {
 
         let cell = tool_window::stripe::button_size(theme);
         let mut stripe = div()
-            // The stripe's border toward the content: 1px, transparent in Islands.
+            // The stripe's border toward the content: 1px, transparent in Islands; the right
+            // stripe's is at its left (`ToolWindowRightToolbar`'s `customLineLeft`).
             .w(cell.width + px(1.))
+            .when(!left, |d| d.pl(px(1.)))
             .flex_none()
             .h_full()
             .flex()
@@ -785,7 +787,7 @@ impl Workbench {
         let group = SharedString::from(format!("tool-window-{}", tw.id));
         let label_insets = tool_window::header_label_insets(theme);
         let header_height = tool_window::header_height(theme);
-        let button_size = jolt_ui::current_theme::action_button::size(theme);
+        let button_size = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let id = tw.id;
         let is_project = id == layout::PROJECT;
         // `InternalDecoratorImpl.updateActiveAndHoverState`: the header's toolbar and the tab
@@ -1123,6 +1125,8 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
+        let active_file = self.editors.read(cx).active_path().map(Path::to_path_buf);
+        self.commit_view.update(cx, |view, cx| view.set_last_active_file(active_file, cx));
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
