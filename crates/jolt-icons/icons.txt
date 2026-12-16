@@ -74,3 +74,6 @@ platform/icons/src/expui/fileTypes/properties.svg
 platform/icons/src/expui/fileTypes/image.svg
 platform/icons/src/expui/fileTypes/archive.svg
 platform/icons/src/expui/fileTypes/config.svg
+
+# Editor inspection widget (TrafficLightRenderer)
+platform/icons/src/expui/general/inspections/inspectionsOK.svg

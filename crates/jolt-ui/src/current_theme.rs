@@ -15,7 +15,7 @@ use jolt_theme::{Insets, Size};
 use crate::{Theme, edges};
 
 /// IntelliJ's `arc` values are corner diameters; gpui wants radii.
-fn radius(arc: i32) -> Pixels {
+pub fn radius(arc: i32) -> Pixels {
     px(arc as f32 / 2.0)
 }
 

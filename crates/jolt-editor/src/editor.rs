@@ -19,11 +19,12 @@ use gpui::{
     SharedString, ShapedLine, Styled, TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
 };
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
-use gpui::{ElementInputHandler, EntityInputHandler, UTF16Selection};
+use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
+use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
 use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
 use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
@@ -42,9 +43,12 @@ const LINE_NUMBER_FONT_SIZE_DELTA: f32 = -1.;
 const VIRTUAL_LINES: f32 = 5.;
 /// `EditorSettingsState.myAdditionalColumnsCount`: columns it can scroll past the widest line.
 const ADDITIONAL_COLUMNS: f32 = 3.;
-/// The room `EditorMarkupModelImpl` keeps above the error stripe for the inspection widget
-/// (`statusIconSize`), which is not ported yet.
-const STATUS_PANEL_HEIGHT: Pixels = px(18.);
+/// The inspection widget's panel above the error stripe (`EditorMarkupModelImpl.statusPanel`):
+/// the toolbar's 2px border around a traffic light button whose 2px insets hold the 18px
+/// `statusIconSize` label.
+const STATUS_PANEL_SIZE: Pixels = px(26.);
+const STATUS_TOOLBAR_BORDER: Pixels = px(2.);
+const STATUS_BUTTON_INSETS: Pixels = px(2.);
 /// Lines longer than this are shaped only where they are visible, treating each character as
 /// one column; a minified file's single line can be megabytes long.
 const LONG_LINE: usize = 4096;
@@ -119,6 +123,16 @@ pub struct Editor {
     marked: Option<(usize, usize)>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    /// The find bar's search over this editor.
+    search: Option<SearchState>,
+}
+
+/// A search over the editor (`SearchResults`): its matches as character ranges and the current
+/// one, which is selected.
+struct SearchState {
+    search: Search,
+    matches: Vec<(usize, usize)>,
+    current: Option<usize>,
 }
 
 /// One undoable change: `removed` at `start` was replaced by `inserted`.
@@ -160,6 +174,9 @@ struct Colors {
     right_margin: Option<Hsla>,
     selection: Hsla,
     selection_inactive: Hsla,
+    status_hover: Hsla,
+    status_pressed: Hsla,
+    status_button_radius: Pixels,
 }
 
 impl Colors {
@@ -176,6 +193,13 @@ impl Colors {
             // `SelectionModelImpl.getTextAttributes`: the inactive color while unfocused.
             selection: theme.scheme_color("SELECTION_BACKGROUND").unwrap_or(gpui::hsla(0.6, 0.6, 0.32, 1.)),
             selection_inactive: theme.scheme_color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
+            status_hover: theme
+                .scheme_color("ActionButton.hoverBackground")
+                .unwrap_or_else(|| jolt_ui::current_theme::action_button::hover_background(theme)),
+            status_pressed: theme
+                .scheme_color("ActionButton.pressedBackground")
+                .unwrap_or_else(|| jolt_ui::current_theme::action_button::pressed_background(theme)),
+            status_button_radius: jolt_ui::current_theme::radius(theme.int("Button.arc", 6)),
         }
     }
 }
@@ -257,6 +281,7 @@ impl Editor {
             marked: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            search: None,
         }
     }
 
@@ -336,6 +361,106 @@ impl Editor {
         self.scroll.y -= delta.y;
         self.clamp_scroll(cx);
         cx.notify();
+    }
+
+    /// Starts or updates a search: finds the matches and selects the first one from the start of
+    /// the selection or the caret. Returns the result count, or an error for a bad regex.
+    pub fn set_search(&mut self, query: &str, options: SearchOptions, cx: &mut Context<Self>) -> Result<usize, String> {
+        let Some(search) = Search::new(query, options) else {
+            self.search = None;
+            cx.notify();
+            return Ok(0);
+        };
+        let search = search?;
+        let matches = search.find_all(&self.document, MATCHES_LIMIT);
+        let from = self.char_index(self.selection().map_or(self.caret, |(start, _)| start));
+        let current = first_from(&matches, from);
+        let count = matches.len();
+        self.search = Some(SearchState { search, matches, current });
+        self.select_current_match(cx);
+        Ok(count)
+    }
+
+    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search = None;
+        cx.notify();
+    }
+
+    /// The current match's number (1-based) and the match count.
+    pub fn search_position(&self) -> Option<(usize, usize)> {
+        let state = self.search.as_ref()?;
+        Some((state.current.map_or(0, |index| index + 1), state.matches.len()))
+    }
+
+    /// Moves to the next or previous match, wrapping around.
+    pub fn search_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(state) = self.search.as_mut() else { return };
+        if state.matches.is_empty() {
+            return;
+        }
+        let len = state.matches.len();
+        state.current = Some(match state.current {
+            Some(index) if forward => (index + 1) % len,
+            Some(index) => (index + len - 1) % len,
+            None => 0,
+        });
+        self.select_current_match(cx);
+    }
+
+    fn select_current_match(&mut self, cx: &mut Context<Self>) {
+        let Some((start, end)) = self.search.as_ref().and_then(|state| state.matches.get(state.current?).copied()) else {
+            cx.notify();
+            return;
+        };
+        self.anchor = Some(self.position_of(start));
+        let end = self.position_of(end);
+        self.move_caret(end, cx);
+    }
+
+    /// Replaces the current match and moves to the next one.
+    pub fn replace_current(&mut self, replace: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.search.as_ref() else { return };
+        let Some((start, end)) = state.current.and_then(|index| state.matches.get(index).copied()) else { return };
+        let text = state.search.replacement(&self.document, start, end, replace);
+        self.edit(start, end, &text, false, cx);
+        self.refresh_search(cx);
+    }
+
+    /// Replaces every match, from the last so earlier ranges stay valid, as one undo step.
+    pub fn replace_all(&mut self, replace: &str, cx: &mut Context<Self>) -> usize {
+        let Some(state) = self.search.as_ref() else { return 0 };
+        let replacements: Vec<(usize, usize, String)> = state
+            .matches
+            .iter()
+            .map(|&(start, end)| (start, end, state.search.replacement(&self.document, start, end, replace)))
+            .collect();
+        let (Some(&(first, _, _)), Some(&(_, last, _))) = (replacements.first(), replacements.last()) else { return 0 };
+        let original = self.document.text(first, last);
+        let mut replaced = original.clone();
+        let base = first;
+        for (start, end, text) in replacements.iter().rev() {
+            let (from, to) = (char_byte(&replaced, start - base), char_byte(&replaced, end - base));
+            replaced.replace_range(from..to, text);
+        }
+        self.edit(first, last, &replaced, false, cx);
+        self.refresh_search(cx);
+        replacements.len()
+    }
+
+    fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.search.as_mut() else { return };
+        state.matches = state.search.find_all(&self.document, MATCHES_LIMIT);
+        let from = self.document.char_index(self.caret.line, self.caret.column);
+        state.current = first_from(&state.matches, from);
+        self.select_current_match(cx);
+    }
+
+    /// The search matches between two character indexes, and the current one, for painting.
+    fn visible_matches(&self, from: usize, to: usize) -> (Vec<(usize, usize)>, Option<(usize, usize)>) {
+        let Some(state) = &self.search else { return (Vec::new(), None) };
+        let first = state.matches.partition_point(|&(_, end)| end < from);
+        let visible = state.matches[first..].iter().take_while(|&&(start, _)| start <= to).copied().collect();
+        (visible, state.current.and_then(|index| state.matches.get(index).copied()))
     }
 
     /// The caret position widget's text (`PositionPanel.getPositionText`): the line and the column
@@ -784,6 +909,8 @@ impl Render for Editor {
         let (stripe, horizontal) = (self.stripe.clone(), self.horizontal.clone());
         let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
+        let (status_hover, status_pressed, status_radius) =
+            (frame.colors.status_hover, frame.colors.status_pressed, frame.colors.status_button_radius);
         div()
             .id("editor")
             .track_focus(&self.focus_handle)
@@ -814,10 +941,41 @@ impl Render for Editor {
                 div()
                     .absolute()
                     .right_0()
-                    .top(STATUS_PANEL_HEIGHT)
+                    .top(STATUS_PANEL_SIZE)
                     .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
                     .w(error_stripe::WIDTH)
                     .child(self.stripe.clone()),
+            )
+            // The inspection widget (`TrafficLightButton`) at the top of the stripe's column. With
+            // no analysis to wait for, it shows `InspectionsOK`, analysis finished without
+            // problems. Its hover is the editor toolbar look (`EditorToolbarButtonLook`): the
+            // scheme's action button colors in a `Button.arc` rounded rectangle inside the insets.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .size(STATUS_PANEL_SIZE)
+                    .p(STATUS_TOOLBAR_BORDER)
+                    .child(
+                        div()
+                            .id("traffic-light")
+                            .group("traffic-light")
+                            .size_full()
+                            .p(STATUS_BUTTON_INSETS)
+                            .child(
+                                div()
+                                    .id("traffic-light-look")
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(status_radius)
+                                    .group_hover("traffic-light", move |style| style.bg(status_hover))
+                                    .group_active("traffic-light", move |style| style.bg(status_pressed))
+                                    .child(jolt_ui::icon("expui/general/inspections/inspectionsOK.svg")),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -1041,6 +1199,11 @@ fn char_class(ch: char) -> CharClass {
     } else {
         CharClass::Other
     }
+}
+
+/// The byte offset of a character index in `text`.
+fn char_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices().nth(char_index).map_or(text.len(), |(byte, _)| byte)
 }
 
 /// The editor font with ligatures off: `AppEditorFontOptions.USE_LIGATURES` defaults to false.

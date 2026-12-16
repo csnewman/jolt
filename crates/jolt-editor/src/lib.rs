@@ -11,3 +11,4 @@ mod selection_outline;
 
 pub use document::{Document, Opened};
 pub use editor::{ACTIONS, Editor, Position};
+pub use search::SearchOptions;
