@@ -1,0 +1,116 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaCheckBoxUI.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaCheckBoxBorder.java
+
+//! A check box (`DarculaCheckBoxUI`): the theme's 24 pixel box icon at its top left, then the text
+//! 4 pixels after it, so 28 pixels in, on a baseline 17 pixels down; 25 pixels tall with insets
+//! (4, 4, 4, 0) around the visible box and text.
+
+use gpui::{
+    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
+};
+
+use crate::text_metrics::java_string_width;
+use crate::{ActiveTheme, FontMetrics};
+
+/// `CheckBox.iconSize` and `textIconGap`.
+pub const ICON_SIZE: f32 = 24.;
+pub const TEXT_GAP: f32 = 4.;
+pub const HEIGHT: f32 = 25.;
+pub const BASELINE: i32 = 17;
+/// The insets around the visible box and text (`DarculaCheckBoxBorder`); none at the right when
+/// there is text.
+pub const INSETS: (f32, f32, f32, f32) = (4., 4., 4., 0.);
+
+type ToggleHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+#[derive(IntoElement)]
+pub struct CheckBox {
+    id: ElementId,
+    label: SharedString,
+    checked: bool,
+    enabled: bool,
+    focused: bool,
+    on_toggle: Option<ToggleHandler>,
+}
+
+impl CheckBox {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
+        Self { id: id.into(), label: label.into(), checked, enabled: true, focused: false, on_toggle: None }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Box::new(handler));
+        self
+    }
+
+    /// The preferred width: the icon, the gap and the text.
+    pub fn width(label: &str, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        ICON_SIZE + TEXT_GAP + f32::from(java_string_width(label, &font, theme.ui_font_size, window))
+    }
+}
+
+impl RenderOnce for CheckBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let width = Self::width(&self.label, window, cx);
+        let theme = cx.theme();
+        // `LafIconLookup`: checkBox[Selected][Focused|Disabled].
+        let icon = match (self.checked, self.enabled, self.focused) {
+            (false, false, _) => "dark/checkBoxDisabled.svg",
+            (true, false, _) => "dark/checkBoxSelectedDisabled.svg",
+            (false, true, false) => "dark/checkBox.svg",
+            (false, true, true) => "dark/checkBoxFocused.svg",
+            (true, true, false) => "dark/checkBoxSelected.svg",
+            (true, true, true) => "dark/checkBoxSelectedFocused.svg",
+        };
+        let color = if self.enabled {
+            theme.color_or("CheckBox.foreground", 0xD1D3D9)
+        } else {
+            theme.color_or("CheckBox.disabledText", 0x4C4F56)
+        };
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let mut check = div()
+            .id(self.id)
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(HEIGHT))
+            .child(div().absolute().left_0().top_0().child(crate::icon(icon).size(px(ICON_SIZE))))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(ICON_SIZE + TEXT_GAP))
+                    .top(metrics.top_for_baseline(BASELINE))
+                    .h(metrics.line_height())
+                    .line_height(metrics.line_height())
+                    .font(crate::fonts::ui_font(&theme.ui_font_family))
+                    .text_size(theme.ui_font_size)
+                    .text_color(color)
+                    .whitespace_nowrap()
+                    .child(self.label),
+            );
+        if self.enabled
+            && let Some(handler) = self.on_toggle
+        {
+            let checked = self.checked;
+            check = check
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| handler(!checked, window, cx));
+        }
+        check
+    }
+}

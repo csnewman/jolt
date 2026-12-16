@@ -1,0 +1,270 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaComboBoxUI.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaJBPopupComboPopup.java
+// - platform/platform-impl/src/com/intellij/ui/popup/list/LcrRowImpl.kt (the popup's rows)
+
+//! A combo box (`DarculaComboBoxUI`): 34 pixels with 3 of focus room around a 28 pixel body, the
+//! value 12 pixels in on the 21 pixel baseline, a chevron in the 31 pixel arrow area, and a popup
+//! list (`DarculaJBPopupComboPopup`) below it whose text lines up with the value.
+
+use gpui::{
+    App, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored, deferred, div, px,
+};
+
+use crate::text_metrics::java_string_width;
+use crate::{ActiveTheme, FontMetrics};
+
+pub const HEIGHT: f32 = 34.;
+/// The focus room around the body (`DarculaComboBoxBorder`).
+pub const INSETS: f32 = 3.;
+/// `ComboBox.padding` (1, 9, 1, 6) inside the insets: the value starts 12 pixels in.
+const VALUE_X: f32 = 12.;
+/// The arrow area, `Component.arrowAreaWidth` 28 plus the inset.
+const ARROW_WIDTH: f32 = 31.;
+/// The popup's rows (`List.rowHeight`), its list insets, and its selection inset.
+const POPUP_ROW: f32 = 24.;
+const POPUP_INSET: f32 = 8.;
+/// The popup sits 4 pixels left of the combo box so its text lines up with the value.
+const POPUP_SHIFT: f32 = 4.;
+/// The popup's text, 16 pixels from its edge.
+const POPUP_TEXT_X: f32 = 16.;
+
+pub enum ComboBoxEvent {
+    Changed(usize),
+}
+
+pub struct ComboBox {
+    items: Vec<SharedString>,
+    selected: usize,
+    width: f32,
+    enabled: bool,
+    open: bool,
+    hovered: Option<usize>,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<ComboBoxEvent> for ComboBox {}
+
+impl Focusable for ComboBox {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl ComboBox {
+    pub fn new(items: Vec<SharedString>, selected: usize, cx: &mut Context<Self>) -> Self {
+        Self { items, selected, width: 0., enabled: true, open: false, hovered: None, focus_handle: cx.focus_handle() }
+    }
+
+    /// A fixed width; by default the box is as wide as its widest item needs.
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width;
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.enabled = enabled;
+        self.open &= enabled;
+        cx.notify();
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub fn selected_text(&self) -> SharedString {
+        self.items.get(self.selected).cloned().unwrap_or_default()
+    }
+
+    pub fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.items.len() && index != self.selected {
+            self.selected = index;
+            cx.notify();
+        }
+    }
+
+    /// The preferred width (`BasicComboBoxUI` with `DarculaComboBoxUI.getSizeWithButton`): the
+    /// widest item, the padding and the arrow area, at least 83.
+    pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
+        if self.width > 0. {
+            return self.width;
+        }
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let widest = self
+            .items
+            .iter()
+            .map(|item| f32::from(java_string_width(item, &font, theme.ui_font_size, window)))
+            .fold(0., f32::max);
+        (widest + 48.).max(52. + ARROW_WIDTH)
+    }
+
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        window.focus(&self.focus_handle, cx);
+        if index != self.selected {
+            self.selected = index;
+            cx.emit(ComboBoxEvent::Changed(index));
+        }
+        cx.notify();
+    }
+}
+
+struct Colors {
+    background: Hsla,
+    border: Hsla,
+    focus: Hsla,
+    text: Hsla,
+    popup_background: Hsla,
+    popup_border: Hsla,
+    selection: Hsla,
+}
+
+impl Render for ComboBox {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = self.preferred_width(window, cx);
+        let theme = cx.theme();
+        let colors = Colors {
+            background: if self.enabled {
+                theme.color_or("ComboBox.nonEditableBackground", 0x26282C)
+            } else {
+                theme.color_or("ComboBox.disabledBackground", 0x191A1C)
+            },
+            border: if self.enabled {
+                theme.color_or("Component.borderColor", 0x40434A)
+            } else {
+                theme.color_or("Component.disabledBorderColor", 0x33353B)
+            },
+            focus: theme.color_or("Component.focusColor", 0x3871E1),
+            text: if self.enabled {
+                theme.color_or("ComboBox.foreground", 0xD1D3D9)
+            } else {
+                theme.color_or("ComboBox.disabledForeground", 0x4C4F56)
+            },
+            popup_background: theme.color_or("Popup.background", 0x26282C),
+            popup_border: theme.color_or("Popup.borderColor", 0x33353B),
+            selection: theme.color_or("List.selectionBackground", 0x2A4371),
+        };
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        let focused = self.focus_handle.is_focused(window) || self.open;
+        let text = |text: SharedString, x: f32, top: f32, height: i32, color: Hsla| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(top) + metrics.top_for_baseline(metrics.string_y(height)))
+                .h(metrics.line_height())
+                .line_height(metrics.line_height())
+                .font(font.clone())
+                .text_size(size)
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(text)
+        };
+
+        // The body: filled inside the ring (`DarculaNewUIUtil`), which is two pixels in the
+        // focus color when focused.
+        let ring = if focused {
+            div().absolute().left(px(INSETS - 1.)).top(px(INSETS - 1.)).w(px(width - 2. * INSETS + 2.)).h(px(30.)).border_2().border_color(colors.focus)
+        } else {
+            div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width - 2. * INSETS)).h(px(28.)).border_1().border_color(colors.border)
+        };
+        let mut combo = div()
+            .id("combo")
+            .track_focus(&self.focus_handle)
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(HEIGHT))
+            .child(div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width - 2. * INSETS)).h(px(28.)).rounded(px(4.)).bg(colors.background))
+            .child(ring.rounded(px(4.)))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .w(px(width - ARROW_WIDTH))
+                    .h(px(HEIGHT))
+                    .overflow_hidden()
+                    .child(text(self.selected_text(), VALUE_X, 0., HEIGHT as i32, colors.text)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(width - 25.))
+                    .top(px(10.))
+                    .child(crate::icon("expui/general/chevronDown.svg").disabled(!self.enabled)),
+            );
+        if self.enabled {
+            combo = combo.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.open = !this.open;
+                    this.hovered = Some(this.selected);
+                    cx.notify();
+                }),
+            );
+        }
+        if self.open {
+            let widest = self
+                .items
+                .iter()
+                .map(|item| f32::from(java_string_width(item, &font, size, window)))
+                .fold(0., f32::max);
+            let popup_width = (width + 2. * POPUP_SHIFT).max(widest + 2. * POPUP_TEXT_X);
+            let hovered = self.hovered.unwrap_or(self.selected);
+            let rows = self.items.clone().into_iter().enumerate().map(|(index, item)| {
+                let mut row = div()
+                    .id(("combo-item", index))
+                    .relative()
+                    .h(px(POPUP_ROW))
+                    .w_full()
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.hovered != Some(index) {
+                            this.hovered = Some(index);
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)));
+                if index == hovered {
+                    row = row.child(
+                        div()
+                            .absolute()
+                            .left(px(POPUP_INSET))
+                            .right(px(POPUP_INSET))
+                            .top_0()
+                            .bottom_0()
+                            .rounded(px(4.))
+                            .bg(colors.selection),
+                    );
+                }
+                row.child(text(item, POPUP_TEXT_X, 0., POPUP_ROW as i32, colors.text))
+            });
+            let popup = div()
+                .id("combo-popup")
+                .occlude()
+                .w(px(popup_width))
+                .py(px(POPUP_INSET))
+                .bg(colors.popup_background)
+                .border_1()
+                .border_color(colors.popup_border)
+                .rounded(px(8.))
+                .children(rows)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.open = false;
+                    cx.notify();
+                }));
+            combo = combo.child(
+                div()
+                    .absolute()
+                    .left(px(-POPUP_SHIFT))
+                    .top(px(HEIGHT))
+                    .child(deferred(anchored().child(popup)).with_priority(1)),
+            );
+        }
+        combo
+    }
+}

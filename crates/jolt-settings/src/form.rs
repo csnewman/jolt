@@ -1,0 +1,245 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ui/dsl/builder/impl/PanelBuilder.kt
+// - platform/platform-api/src/com/intellij/ui/dsl/gridLayout/impl/GridImpl.kt
+// - platform/platform-api/src/com/intellij/ui/dsl/builder/SpacingConfiguration.kt
+
+//! A settings page's form, laid out as the Kotlin UI DSL lays out a panel: rows of cells, the
+//! labels of `row("Label:")` rows sharing a column, cells 16 pixels apart (6 for a small gap),
+//! each with 6 pixels above and below, aligned on their baselines with their visual paddings (the
+//! focus room around fields, the check box's insets) left out of the spacing.
+
+use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use jolt_ui::text_metrics::java_string_width;
+use jolt_ui::{ActiveTheme, FontMetrics};
+
+/// `IntelliJSpacingConfiguration`.
+pub const SMALL_GAP: f32 = 6.;
+pub const DEFAULT_GAP: f32 = 16.;
+pub const COMPONENT_GAP: f32 = 6.;
+pub const INDENT: f32 = 24.;
+/// `TopGap.SMALL`/`BottomGap.SMALL` and `MEDIUM`.
+pub const SMALL_ROW_GAP: f32 = 8.;
+pub const MEDIUM_ROW_GAP: f32 = 20.;
+
+/// A component's visual padding: the part of its bounds outside what is drawn (focus room).
+#[derive(Clone, Copy, Default)]
+pub struct Padding {
+    pub top: f32,
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+}
+
+impl Padding {
+    pub const fn all(value: f32) -> Self {
+        Self { top: value, left: value, bottom: value, right: value }
+    }
+}
+
+/// A cell: its element, its preferred size, visual padding and baseline (none to center it).
+pub struct Cell {
+    pub element: AnyElement,
+    pub width: f32,
+    pub height: f32,
+    pub padding: Padding,
+    pub baseline: Option<i32>,
+    /// The gap after it (`RightGap.SMALL`); otherwise 16, or 6 after a label.
+    pub right_gap: Option<f32>,
+    /// A label: 6 pixels to the next cell, or 16 to a check box.
+    pub is_label: bool,
+    pub is_toggle: bool,
+    /// A nested panel: no gaps above or below.
+    pub is_panel: bool,
+}
+
+impl Cell {
+    pub fn new(element: impl IntoElement, width: f32, height: f32, padding: Padding, baseline: Option<i32>) -> Self {
+        Self {
+            element: element.into_any_element(),
+            width,
+            height,
+            padding,
+            baseline,
+            right_gap: None,
+            is_label: false,
+            is_toggle: false,
+            is_panel: false,
+        }
+    }
+
+    /// `JLabel` text, 17 pixels tall with its baseline at 13.
+    pub fn label(text: impl Into<SharedString>, window: &Window, cx: &App) -> Self {
+        let text = text.into();
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let width = f32::from(java_string_width(&text, &font, theme.ui_font_size, window));
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let color = theme.color_or("Label.foreground", 0xD1D3D9);
+        let element = div()
+            .relative()
+            .w(px(width))
+            .h(px(metrics.height as f32))
+            .child(jolt_ui::form::text_at(text, 0., metrics.ascent, theme.ui_font_size, color, cx));
+        let mut cell = Self::new(element, width, metrics.height as f32, Padding::default(), Some(metrics.ascent));
+        cell.is_label = true;
+        cell
+    }
+
+    /// A check box: insets (4, 4, 4, 0) around what is drawn, baseline 17.
+    pub fn checkbox(element: impl IntoElement, width: f32) -> Self {
+        let (top, left, bottom, right) = jolt_ui::checkbox::INSETS;
+        let mut cell = Self::new(
+            element,
+            width,
+            jolt_ui::checkbox::HEIGHT,
+            Padding { top, left, bottom, right },
+            Some(jolt_ui::checkbox::BASELINE),
+        );
+        cell.is_toggle = true;
+        cell
+    }
+
+    /// A combo box, text field or button: 3 pixels of focus room, baseline 21.
+    pub fn field(element: impl IntoElement, width: f32) -> Self {
+        Self::new(element, width, 34., Padding::all(3.), Some(21))
+    }
+
+    /// An icon such as the context help, centered in its row.
+    pub fn icon(element: impl IntoElement) -> Self {
+        Self::new(element, 16., 16., Padding::default(), None)
+    }
+
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.right_gap = Some(gap);
+        self
+    }
+}
+
+/// A row: `row("Label:") { … }` when it has a label, `row { … }` otherwise.
+pub struct Row {
+    pub label: Option<SharedString>,
+    pub cells: Vec<Cell>,
+    pub indent: usize,
+    pub top_gap: f32,
+    pub bottom_gap: f32,
+}
+
+impl Row {
+    pub fn new(cells: Vec<Cell>) -> Self {
+        Self { label: None, cells, indent: 0, top_gap: 0., bottom_gap: 0. }
+    }
+
+    pub fn labeled(label: impl Into<SharedString>, cells: Vec<Cell>) -> Self {
+        Self { label: Some(label.into()), ..Self::new(cells) }
+    }
+
+    pub fn top_gap(mut self, gap: f32) -> Self {
+        self.top_gap = gap;
+        self
+    }
+
+    pub fn bottom_gap(mut self, gap: f32) -> Self {
+        self.bottom_gap = gap;
+        self
+    }
+
+    pub fn indent(mut self, indent: usize) -> Self {
+        self.indent = indent;
+        self
+    }
+}
+
+/// Lays the rows out from the panel's origin and returns them as one element with its size.
+pub fn layout(rows: Vec<Row>, window: &Window, cx: &App) -> (AnyElement, f32, f32) {
+    // The labels' column (`LABEL_ALIGNED`): the widest label and its gap.
+    let mut rows: Vec<(Row, Option<Cell>)> = rows
+        .into_iter()
+        .map(|mut row| {
+            let label = row.label.take().map(|text| Cell::label(text, window, cx));
+            (row, label)
+        })
+        .collect();
+    let label_column = rows
+        .iter()
+        .filter_map(|(row, label)| {
+            let label = label.as_ref()?;
+            let to_toggle = row.cells.first().is_some_and(|cell| cell.is_toggle);
+            Some(label.width + if to_toggle { DEFAULT_GAP } else { SMALL_GAP })
+        })
+        .fold(0., f32::max);
+
+    let mut placed: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
+    let mut y = 0.;
+    let mut width: f32 = 0.;
+    let mut previous_bottom = 0.;
+    let count = rows.len();
+    for (index, (row, label)) in rows.drain(..).enumerate() {
+        // Between two rows only the larger of the gaps counts; none above the first or below
+        // the last.
+        let top_gap = if index == 0 { 0. } else { row.top_gap.max(previous_bottom) };
+        let bottom_gap = if index + 1 == count { 0. } else { row.bottom_gap };
+        y += top_gap;
+        previous_bottom = bottom_gap;
+
+        let has_label = label.is_some();
+        let mut cells: Vec<Cell> = Vec::new();
+        if let Some(label) = label {
+            cells.push(label);
+        }
+        cells.extend(row.cells);
+
+        // The row's height: the deepest reach above and below the shared baseline.
+        let gaps = |cell: &Cell| if cell.is_panel { 0. } else { COMPONENT_GAP };
+        let mut above: f32 = 0.;
+        let mut below: f32 = 0.;
+        let mut centered: f32 = 0.;
+        for cell in &cells {
+            let visible = cell.height - cell.padding.top - cell.padding.bottom;
+            match cell.baseline {
+                Some(baseline) => {
+                    above = above.max(baseline as f32 + gaps(cell) - cell.padding.top);
+                    below = below.max(cell.height - baseline as f32 + gaps(cell) - cell.padding.bottom);
+                }
+                None => centered = centered.max(visible + 2. * gaps(cell)),
+            }
+        }
+        let row_height = (above + below).max(centered);
+
+        let mut x = row.indent as f32 * INDENT;
+        let count = cells.len();
+        for (cell_index, cell) in cells.into_iter().enumerate() {
+            let visible_width = cell.width - cell.padding.left - cell.padding.right;
+            let cell_x = x - cell.padding.left;
+            let cell_y = match cell.baseline {
+                Some(baseline) => y + ((row_height - (above + below)) / 2.).floor() + above - baseline as f32,
+                None => {
+                    let visible = cell.height - cell.padding.top - cell.padding.bottom;
+                    y + ((row_height - (visible + 2. * gaps(&cell))) / 2.).floor() + gaps(&cell) - cell.padding.top
+                }
+            };
+            let last = cell_index + 1 == count;
+            let gap = if last {
+                0.
+            } else if let Some(gap) = cell.right_gap {
+                gap
+            } else if cell.is_label {
+                SMALL_GAP
+            } else {
+                DEFAULT_GAP
+            };
+            // The panel ends at the cells' visual edges, without their focus room.
+            width = width.max(cell_x + cell.width - cell.padding.right);
+            placed.push((cell.element, cell_x, cell_y, cell.width, cell.height));
+            // The label column: the first cell after a row's label starts at its end.
+            x = if has_label && cell_index == 0 { row.indent as f32 * INDENT + label_column } else { x + visible_width + gap };
+        }
+        y += row_height;
+    }
+
+    let mut form = div().relative().w(px(width)).h(px(y));
+    for (element, x, y, w, h) in placed {
+        form = form.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).child(element));
+    }
+    (form.into_any_element(), width, y)
+}

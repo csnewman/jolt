@@ -5,6 +5,9 @@
 
 mod action_button;
 pub mod button;
+pub mod checkbox;
+pub mod combo_box;
+pub mod form;
 pub mod current_theme;
 pub mod fonts;
 mod icon;
@@ -26,7 +29,7 @@ pub use icon::{Icon, icon};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
 pub use text_metrics::FontMetrics;
-pub use theme::{ActiveTheme, Theme, edges, hsla};
+pub use theme::{ActiveTheme, Theme, edges, editor_font, hsla};
 
 use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 

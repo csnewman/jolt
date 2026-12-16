@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 jolt-actions.workspace = true
+jolt-editor.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
 rust-embed.workspace = true

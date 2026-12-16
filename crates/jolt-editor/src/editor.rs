@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, ContentMask, Context, Entity, FocusHandle, Focusable, Font, FontFeatures, Hsla, InteractiveElement,
+    App, AppContext as _, Bounds, ContentMask, Context, Entity, FocusHandle, Focusable, Font, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
     SharedString, ShapedLine, Styled, TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
 };
@@ -352,7 +352,10 @@ impl Editor {
 
     fn metrics(cx: &App) -> EditorMetrics {
         let theme = cx.theme();
-        let spacing = theme.editor_scheme().line_spacing().unwrap_or(DEFAULT_LINE_SPACING);
+        let spacing = theme
+            .editor_line_spacing
+            .or_else(|| theme.editor_scheme().line_spacing())
+            .unwrap_or(DEFAULT_LINE_SPACING);
         EditorMetrics::new(&theme.editor_font_family, theme.editor_font_size, spacing, cx)
     }
 
@@ -1086,7 +1089,7 @@ impl Editor {
             caret: self.caret,
             caret_visible: self.caret_shown && self.focus_handle.is_focused(window),
             colors: Colors::new(theme),
-            font: editor_font(&theme.editor_font_family),
+            font: theme.editor_font(),
             font_size: theme.editor_font_size,
             metrics,
             number_font_size,
@@ -1539,20 +1542,12 @@ fn char_byte(text: &str, char_index: usize) -> usize {
     text.char_indices().nth(char_index).map_or(text.len(), |(byte, _)| byte)
 }
 
-/// The editor font with ligatures off: `AppEditorFontOptions.USE_LIGATURES` defaults to false.
-fn editor_font(family: &SharedString) -> Font {
-    Font {
-        features: FontFeatures(Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)])),
-        ..gpui::font(family.clone())
-    }
-}
-
 /// The gutter layout for a document, outside a paint.
 fn gutter_layout(document: &Document, cx: &App) -> GutterLayout {
     let theme = cx.theme();
     let size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
     let text_system = cx.text_system();
-    let id = text_system.resolve_font(&editor_font(&theme.editor_font_family));
+    let id = text_system.resolve_font(&theme.editor_font());
     let advance: f32 = document
         .line_count()
         .to_string()
@@ -1636,7 +1631,7 @@ fn column_for_x(document: &Document, line: usize, x: Pixels, metrics: &EditorMet
     let display = DisplayLine::new(document, line, x.max(px(0.)), px(0.), metrics);
     let run = TextRun {
         len: display.text.len(),
-        font: editor_font(&theme.editor_font_family),
+        font: theme.editor_font(),
         color: hsla(jolt_theme::Color::from_rgb(0)),
         background_color: None,
         underline: None,

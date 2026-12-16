@@ -96,3 +96,12 @@ platform/icons/src/expui/general/right.svg
 platform/icons/src/expui/general/pin.svg
 platform/icons/src/expui/general/help.svg
 platform/icons/src/expui/general/projectConfigurable.svg
+platform/icons/src/expui/general/questionMark.svg
+
+# Check boxes (DarculaCheckBoxUI, mapped by the New UI themes)
+platform/platform-resources/src/themes/expUI/icons/dark/checkBox.svg
+platform/platform-resources/src/themes/expUI/icons/dark/checkBoxDisabled.svg
+platform/platform-resources/src/themes/expUI/icons/dark/checkBoxFocused.svg
+platform/platform-resources/src/themes/expUI/icons/dark/checkBoxSelected.svg
+platform/platform-resources/src/themes/expUI/icons/dark/checkBoxSelectedDisabled.svg
+platform/platform-resources/src/themes/expUI/icons/dark/checkBoxSelectedFocused.svg

@@ -19,6 +19,11 @@ pub struct Theme {
     pub ui_font_size: Pixels,
     pub editor_font_family: SharedString,
     pub editor_font_size: Pixels,
+    /// The editor's line spacing (`AppEditorFontOptions.LINE_SPACING`); none for the color
+    /// scheme's, or 1.2.
+    pub editor_line_spacing: Option<f32>,
+    /// `AppEditorFontOptions.USE_LIGATURES`, off by default.
+    pub editor_ligatures: bool,
 }
 
 impl Global for Theme {}
@@ -46,6 +51,8 @@ impl Theme {
             // IntelliJ's default editor font, bundled (see `fonts`).
             editor_font_family: crate::fonts::EDITOR_FONT_FAMILY.into(),
             editor_font_size: px(13.),
+            editor_line_spacing: None,
+            editor_ligatures: false,
         }
     }
 
@@ -62,10 +69,17 @@ impl Theme {
             next.ui_font_size = current.ui_font_size;
             next.editor_font_family = current.editor_font_family.clone();
             next.editor_font_size = current.editor_font_size;
+            next.editor_line_spacing = current.editor_line_spacing;
+            next.editor_ligatures = current.editor_ligatures;
         }
         cx.set_global(next);
         cx.refresh_windows();
         Ok(())
+    }
+
+    /// The editor font, its ligatures (the `calt` and `liga` features) on or off.
+    pub fn editor_font(&self) -> gpui::Font {
+        editor_font(&self.editor_font_family, self.editor_ligatures)
     }
 
     pub fn id(&self) -> &str {
@@ -201,5 +215,14 @@ pub trait ActiveTheme {
 impl ActiveTheme for App {
     fn theme(&self) -> &Theme {
         self.global::<Theme>()
+    }
+}
+
+/// An editor font, with or without ligatures.
+pub fn editor_font(family: &SharedString, ligatures: bool) -> gpui::Font {
+    let on = u32::from(ligatures);
+    gpui::Font {
+        features: gpui::FontFeatures(Arc::new(vec![("calt".into(), on), ("liga".into(), on)])),
+        ..gpui::font(family.clone())
     }
 }

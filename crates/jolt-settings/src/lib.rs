@@ -1,6 +1,8 @@
 //! The Settings dialog (`com.intellij.openapi.options.newEditor`) and its pages.
 
 mod dialog;
+mod form;
+mod pages;
 pub mod registry;
 
 use gpui::{

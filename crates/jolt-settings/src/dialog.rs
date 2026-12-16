@@ -8,7 +8,7 @@
 //! The Settings dialog: the page tree with its search field at the left, the selected page with
 //! its breadcrumb banner at the right, and the dialog buttons below.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
@@ -20,6 +20,7 @@ use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, icon};
 
+use crate::pages::Page;
 use crate::registry::{self, SettingsNode};
 
 pub const TITLE: &str = "Settings";
@@ -99,6 +100,8 @@ pub struct SettingsDialog {
     /// The left panel's minimum width, which grows as rows wider than it are painted
     /// (`SettingsTreeView` raises the tree's minimum for each row it renders).
     tree_min_width: f32,
+    /// The pages shown so far (`ConfigurableEditor` builds them lazily and keeps them).
+    pages: HashMap<&'static str, Page>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,6 +131,7 @@ impl SettingsDialog {
             focus_handle: cx.focus_handle(),
             tree_focus,
             tree_min_width: 0.,
+            pages: HashMap::new(),
             _subscriptions: subscriptions,
         };
         let first = if dialog.node(FIRST_PAGE).is_some() { FIRST_PAGE } else { dialog.tree.first().map_or("", |n| n.id) };
@@ -218,9 +222,36 @@ impl SettingsDialog {
             self.expanded.insert(ancestor);
         }
         self.selected = id;
+        self.ensure_page(id, cx);
         self.history.truncate(self.history_index + 1);
         self.history.push(id);
         self.history_index = self.history.len() - 1;
+        cx.notify();
+    }
+
+    /// Builds the page for `id` the first time it is shown; its changes update the dialog (the
+    /// Apply button).
+    fn ensure_page(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if self.pages.contains_key(id) {
+            return;
+        }
+        if let Some(page) = Page::create(id, cx) {
+            page.observe(cx);
+            self.pages.insert(id, page);
+        }
+    }
+
+    fn is_modified(&self, cx: &App) -> bool {
+        self.pages.values().any(|page| page.is_modified(cx))
+    }
+
+    /// Applies every modified page (`SettingsEditor.apply`).
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        for page in self.pages.values() {
+            if page.is_modified(cx) {
+                page.apply(cx);
+            }
+        }
         cx.notify();
     }
 
@@ -239,6 +270,7 @@ impl SettingsDialog {
         if self.can_go(back) {
             self.history_index = if back { self.history_index - 1 } else { self.history_index + 1 };
             self.selected = self.history[self.history_index];
+            self.ensure_page(self.selected, cx);
             cx.notify();
         }
     }
@@ -252,7 +284,9 @@ impl SettingsDialog {
         window.remove_window();
     }
 
-    fn confirm(&mut self, _: &Confirm, window: &mut Window, _: &mut Context<Self>) {
+    /// OK: applies the changes and closes.
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply(cx);
         window.remove_window();
     }
 
@@ -523,7 +557,8 @@ impl SettingsDialog {
     /// `ConfigurableEditorBanner`: bold breadcrumbs of the selected page, and the history and pin
     /// buttons.
     fn render_banner(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
+        let theme = &theme;
         let color = theme.color_or("Label.foreground", 0xD1D3D9);
         let family = theme.ui_font_family.clone();
         let size = theme.ui_font_size;
@@ -543,6 +578,25 @@ impl SettingsDialog {
             let text_width = f32::from(java_string_width(&node.name, &bold, size, window));
             banner = banner.child(text_at(x, baseline, node.name.clone(), FontWeight::SEMIBOLD, color, &metrics, cx));
             x += text_width;
+        }
+        // "Revert changes" (an `ActionLink`), after the breadcrumbs while the page is modified;
+        // each crumb ends 14 pixels after its text.
+        if let Some(page) = self.pages.get(self.selected)
+            && page.is_modified(cx)
+        {
+            let link = theme.color_or("Link.activeForeground", 0x71A1FE);
+            let regular = FontMetrics::new(&family, size, FontWeight::NORMAL, cx);
+            let id = self.selected;
+            banner = banner.child(
+                text_at(x + 14. + 1., 5 + 3 + regular.ascent, "Revert changes", FontWeight::NORMAL, link, &regular, cx)
+                    .id("revert")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = this.pages.get(id) {
+                            page.reset(cx);
+                        }
+                    })),
+            );
         }
         // The separator: a polyline from (tip - 9, 0) to (tip, h / 2) to (tip - 9, h), clipped to
         // its last two pixels, which leaves a small chevron.
@@ -612,6 +666,14 @@ impl SettingsDialog {
         let text = theme.color_or("Label.foreground", 0xD1D3D9);
         // Lines are the font's height apart, as Swing's labels set them.
         let line_height = px(FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32);
+        if let Some(page) = self.pages.get(self.selected) {
+            let view = page.view();
+            return if page.no_margin() {
+                div().size_full().child(view)
+            } else {
+                div().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(16.)).child(view)
+            };
+        }
         let mut page = div().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(16.)).flex().flex_col();
         let Some(node) = self.node(self.selected) else { return page };
         if node.is_group {
@@ -658,7 +720,11 @@ impl SettingsDialog {
             .child(div().flex_1())
             .child(Button::new("cancel", "Cancel").on_click(|_, window, _| window.remove_window()))
             .child(div().w(px(6.)))
-            .child(Button::new("apply", "Apply").enabled(false))
+            .child(
+                Button::new("apply", "Apply")
+                    .enabled(self.is_modified(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+            )
             .child(div().w(px(6.)))
             .child(
                 Button::new("ok", "OK")
