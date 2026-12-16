@@ -273,6 +273,34 @@ impl Workbench {
             // `DeleteHandler`: the safe delete dialog, then the file to the trash.
             "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
             "RevealIn" => context_menus::reveal(&context.path),
+            // `CopyReferencePopup`: a list of what to copy, under the selection.
+            "CopyReferencePopupGroup" => {
+                let entries = context_menus::copy_reference_entries(context, cx);
+                let texts: std::collections::HashMap<SharedString, String> = entries
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        jolt_ui::list_popup::ListEntry::Item(item) => {
+                            context_menus::copy_reference(&item.id, context, &self.root).map(|text| (item.id.clone(), text))
+                        }
+                        jolt_ui::list_popup::ListEntry::Separator => None,
+                    })
+                    .collect();
+                let position = self.project_view.read(cx).popup_location(cx).unwrap_or_default();
+                jolt_ui::popup_menu::ContextMenu::show_list(
+                    self,
+                    |this| &mut this.context_menu,
+                    Some("Copy Path/Reference\u{2026}".into()),
+                    entries,
+                    position,
+                    move |_, id, _, cx| {
+                        if let Some(text) = texts.get(&id) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            }
             "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path),
             // `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
             "Annotate" => {

@@ -89,6 +89,11 @@ impl ProjectView {
         view
     }
 
+    /// Where a popup for the selection shows, in window coordinates.
+    pub fn popup_location(&self, cx: &App) -> Option<gpui::Point<gpui::Pixels>> {
+        self.tree.read(cx).popup_location()
+    }
+
     /// Reads the folders again (`ProjectView.refresh`).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.rebuild(cx);

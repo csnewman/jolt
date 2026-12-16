@@ -197,8 +197,10 @@ pub struct Tree<T: TreeId> {
     /// expanded children collapse.
     smart_expander: bool,
     empty_text: Option<SharedString>,
-    /// The tree's size at the last layout, for its status text.
+    /// The tree's bounds in the window at the last layout, for its status text and the popups
+    /// shown at its selection.
     size: gpui::Size<f32>,
+    origin: Point<Pixels>,
     renderer: Rc<Renderer<T>>,
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
@@ -245,6 +247,7 @@ impl<T: TreeId> Tree<T> {
             smart_expander: false,
             empty_text: None,
             size: gpui::Size::default(),
+            origin: Point::default(),
             renderer: Rc::new(renderer),
             focus_handle: cx.focus_handle(),
             scroll_handle,
@@ -429,6 +432,18 @@ impl<T: TreeId> Tree<T> {
         }
         cx.emit(TreeEvent::SelectionChanged(id));
         cx.notify();
+    }
+
+    /// Where a popup for the selection shows (`JBPopupFactory.guessBestPopupLocation`): 2 pixels
+    /// into the selected row's renderer and a pixel above its bottom, in window coordinates.
+    pub fn popup_location(&self) -> Option<Point<Pixels>> {
+        let index = self.selected_index()?;
+        let row = &self.rows[index];
+        let base = self.scroll_handle.0.borrow().base_handle.clone();
+        let scroll = f32::from(base.offset().y);
+        let x = self.layout.renderer_x(row.depth) + 2.;
+        let y = self.layout.inset_top + (index + 1) as f32 * self.layout.row_height - 1. + scroll;
+        Some(Point { x: self.origin.x + px(x), y: self.origin.y + px(y) })
     }
 
     pub fn is_focused(&self, window: &Window) -> bool {
@@ -703,6 +718,7 @@ impl<T: TreeId> Render for Tree<T> {
                     move |bounds, _, cx| {
                         let size = gpui::size(f32::from(bounds.size.width), f32::from(bounds.size.height));
                         this.update(cx, |tree, cx| {
+                            tree.origin = bounds.origin;
                             if tree.size != size {
                                 tree.size = size;
                                 cx.notify();
@@ -717,6 +733,8 @@ impl<T: TreeId> Render for Tree<T> {
                     },
                 )
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
             )
             // `StatusText`, over the empty tree.

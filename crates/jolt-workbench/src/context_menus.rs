@@ -102,7 +102,10 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "NewDir" => item.text = "Directory".into(),
         "$Cut" | "$Copy" | "FindUsages" | "RenameElement" | "ReformatCode" | "OptimizeImports" | "SynchronizeCurrentFile" => {}
         // `CopyReferencePopup` performs itself: it lists the paths in a popup of its own.
-        "CopyReferencePopupGroup" => item.submenu = None,
+        "CopyReferencePopupGroup" => {
+            item.submenu = None;
+            item.enabled = true;
+        }
         // The paste group shows as Paste when its other actions do not apply.
         "PasteGroup" => {
             if let Some(paste) = paste_action(item) {
@@ -261,6 +264,7 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         }
         "CopyReferencePopupGroup" => {
             item.submenu = None;
+            item.enabled = file_node;
             return on_disk;
         }
         "$Delete" => {
@@ -388,6 +392,41 @@ fn action_icon(reference: &str) -> MenuIcon {
     jolt_icons::action_icon(reference).map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()))
 }
 
+/// `CopyReferencePopup`'s list for a file: its absolute path and name, and its paths from the
+/// content root and the repository root. Copying a line's path, a source root's or a code
+/// reference needs what Jolt does not have (an editor's caret, source roots, PSI).
+pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
+    use jolt_ui::list_popup::{ListEntry, ListItem};
+    ActionGroups::entries("CopyReferencePopupGroup", cx)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Separator => Some(ListEntry::Separator),
+            MenuEntry::Item(item) => match item.id.as_ref() {
+                "CopyAbsolutePath" | "CopyFileName" | "CopyContentRootPath" => {
+                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true }))
+                }
+                "CopyPathFromRepositoryRootProvider" if context.vcs.is_some() => {
+                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true }))
+                }
+                _ => None,
+            },
+        })
+        .collect()
+}
+
+/// What a copy action of `CopyReferencePopup` copies for a file.
+pub(crate) fn copy_reference(id: &str, context: &FileContext, project_root: &Path) -> Option<String> {
+    let path = &context.path;
+    match id {
+        "CopyAbsolutePath" => Some(path.display().to_string()),
+        "CopyFileName" => path.file_name().map(|name| name.to_string_lossy().into_owned()),
+        // `CopyContentRootPathProvider`: from the project's folder, its one content root.
+        "CopyContentRootPath" => path.strip_prefix(project_root).ok().map(|relative| relative.display().to_string()),
+        "CopyPathFromRepositoryRootProvider" => context.vcs.as_ref().map(|vcs| vcs.relative.display().to_string()),
+        _ => None,
+    }
+}
+
 /// The paste group's Paste action, whose shortcut and icon the group shows.
 fn paste_action(item: &MenuItem) -> Option<MenuItem> {
     item.submenu.as_ref()?.iter().find_map(|entry| match entry {
@@ -432,5 +471,21 @@ pub(crate) fn open_in_associated_application(path: &Path) {
     };
     if let Err(error) = result {
         log::error!("cannot open {}: {error}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_a_files_paths() {
+        let root = Path::new("/work/demo");
+        let context = FileContext { path: root.join("src/main.rs"), is_directory: false, vcs: None, annotated: false };
+        assert_eq!(copy_reference("CopyAbsolutePath", &context, root).as_deref(), Some("/work/demo/src/main.rs"));
+        assert_eq!(copy_reference("CopyFileName", &context, root).as_deref(), Some("main.rs"));
+        assert_eq!(copy_reference("CopyContentRootPath", &context, root).as_deref(), Some("src/main.rs"));
+        // Without a repository there is no path from its root.
+        assert_eq!(copy_reference("CopyPathFromRepositoryRootProvider", &context, root), None);
     }
 }
