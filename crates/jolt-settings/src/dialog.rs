@@ -557,8 +557,7 @@ impl SettingsDialog {
     /// `ConfigurableEditorBanner`: bold breadcrumbs of the selected page, and the history and pin
     /// buttons.
     fn render_banner(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let theme = &theme;
+        let theme = cx.theme();
         let color = theme.color_or("Label.foreground", 0xD1D3D9);
         let family = theme.ui_font_family.clone();
         let size = theme.ui_font_size;
@@ -667,11 +666,11 @@ impl SettingsDialog {
         // Lines are the font's height apart, as Swing's labels set them.
         let line_height = px(FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32);
         if let Some(page) = self.pages.get(self.selected) {
+            page.set_width(width - 2. * PAGE_SIDE, cx);
             let view = page.view();
-            return if page.no_margin() {
-                div().size_full().child(view)
-            } else {
-                div().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(16.)).child(view)
+            return match page.margin() {
+                crate::pages::Margin::None => div().size_full().child(view),
+                crate::pages::Margin::Dsl => div().pt(px(5.)).px(px(PAGE_SIDE)).pb(px(10.)).child(view),
             };
         }
         let mut page = div().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(16.)).flex().flex_col();

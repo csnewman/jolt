@@ -1,0 +1,406 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/ui/AppearanceConfigurable.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/AppearanceOptionsTopHitProvider.kt
+// - platform/platform-impl/src/com/intellij/ide/ui/UISettingsState.kt (the defaults)
+
+//! Appearance & Behavior | Appearance (`AppearanceConfigurable`): the theme, the editor color
+//! scheme, the UI font, and the UI options, tree, tool window, presentation and antialiasing
+//! groups. The theme and the custom font are applied; the other options are kept for when Jolt
+//! uses them.
+
+use gpui::{
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Window, div, px,
+};
+use jolt_ui::button::Button;
+use jolt_ui::checkbox::CheckBox;
+use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
+use jolt_ui::form::context_help;
+use jolt_ui::{ActiveTheme, Theme};
+
+use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
+use crate::text::message;
+
+const IDE: &str = "messages.IdeBundle";
+/// The themes Jolt bundles, by their ids (`LafManager.lafComboBoxModel`).
+const THEMES: &[&str] = &[jolt_theme_ids::DARK, jolt_theme_ids::LIGHT];
+/// `UISettings` font sizes (`UIUtil.getStandardFontSizes`).
+const FONT_SIZES: &[&str] = &["8", "9", "10", "11", "12", "13", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"];
+/// The two-column rows' gap (`RightGap.COLUMNS`).
+const COLUMNS_GAP: f32 = 60.;
+
+mod jolt_theme_ids {
+    pub const DARK: &str = "Islands Dark";
+    pub const LIGHT: &str = "Islands Light";
+}
+
+/// The UI options (`UISettingsState`), with IntelliJ's defaults.
+#[derive(Clone, PartialEq)]
+pub struct AppearanceOptions {
+    pub different_tool_window_background: bool,
+    pub compact_mode: bool,
+    pub full_path_in_title: bool,
+    pub project_colors_in_toolbar: bool,
+    pub keep_popups_for_toggles: bool,
+    pub dnd_with_alt: bool,
+    pub smooth_scrolling: bool,
+    pub mnemonics_in_controls: bool,
+    pub mnemonics_in_menu: bool,
+    pub icons_in_menus: bool,
+    pub indent_guides: bool,
+    pub smaller_indents: bool,
+    pub tool_window_bars: bool,
+    pub tool_window_names: bool,
+    pub left_layout: bool,
+    pub right_layout: bool,
+    pub widescreen_layout: bool,
+    pub remember_sizes: bool,
+}
+
+impl Default for AppearanceOptions {
+    fn default() -> Self {
+        Self {
+            different_tool_window_background: false,
+            compact_mode: false,
+            full_path_in_title: false,
+            project_colors_in_toolbar: true,
+            keep_popups_for_toggles: true,
+            dnd_with_alt: false,
+            smooth_scrolling: true,
+            mnemonics_in_controls: true,
+            // `disableMnemonics` defaults to true on macOS.
+            mnemonics_in_menu: !cfg!(target_os = "macos"),
+            icons_in_menus: true,
+            indent_guides: false,
+            smaller_indents: false,
+            tool_window_bars: true,
+            tool_window_names: false,
+            left_layout: false,
+            right_layout: false,
+            widescreen_layout: false,
+            remember_sizes: true,
+        }
+    }
+}
+
+impl Global for AppearanceOptions {}
+
+/// The custom UI font (`overrideLafFonts`, `fontFace`, `fontSize`).
+#[derive(Clone, PartialEq)]
+struct CustomFont {
+    enabled: bool,
+    family: SharedString,
+    size: SharedString,
+}
+
+impl CustomFont {
+    fn current(theme: &Theme) -> Self {
+        let size = f32::from(theme.ui_font_size).to_string().into();
+        Self {
+            enabled: theme.ui_font_family.as_ref() != jolt_ui::fonts::UI_FONT_FAMILY || theme.ui_font_size != px(13.),
+            family: theme.ui_font_family.clone(),
+            size,
+        }
+    }
+}
+
+pub struct AppearancePage {
+    theme: Entity<ComboBox>,
+    scheme: Entity<ComboBox>,
+    font_family: Entity<ComboBox>,
+    font_size: Entity<ComboBox>,
+    families: Vec<SharedString>,
+    custom_font: bool,
+    options: AppearanceOptions,
+    zoom: Entity<ComboBox>,
+    antialiasing_ide: Entity<ComboBox>,
+    antialiasing_editor: Entity<ComboBox>,
+    /// The page's width, which the group titles' lines reach.
+    width: f32,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AppearancePage {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let theme_id = cx.theme().id().to_owned();
+        let selected = THEMES.iter().position(|id| *id == theme_id).unwrap_or(0);
+        let theme = cx.new(|cx| ComboBox::new(THEMES.iter().map(|id| SharedString::from(*id)).collect(), selected, cx));
+        // The editor color scheme the theme brings (`EditorSchemesPanel`).
+        let scheme = cx.new(|cx| {
+            let mut combo = ComboBox::new(vec![SharedString::from(theme_id.clone())], 0, cx);
+            combo.set_width(200.);
+            combo
+        });
+        let custom = CustomFont::current(cx.theme());
+        let mut families: Vec<SharedString> = cx.text_system().all_font_names().into_iter().map(SharedString::from).collect();
+        families.sort_by_key(|family| family.to_lowercase());
+        families.dedup();
+        families.retain(|family| !family.starts_with('.'));
+        if !families.contains(&custom.family) {
+            families.insert(0, custom.family.clone());
+        }
+        let family_index = families.iter().position(|family| *family == custom.family).unwrap_or(0);
+        let font_family = cx.new(|cx| {
+            let mut combo = ComboBox::new(families.clone(), family_index, cx);
+            // `FontComboBox`: eight times its height wide.
+            combo.set_width(272.);
+            combo.set_enabled(custom.enabled, cx);
+            combo
+        });
+        let size_index = FONT_SIZES.iter().position(|size| *size == custom.size.as_ref()).unwrap_or(5);
+        let font_size = cx.new(|cx| {
+            let mut combo = ComboBox::new(FONT_SIZES.iter().map(|size| SharedString::from(*size)).collect(), size_index, cx);
+            combo.set_width(92.);
+            combo.set_enabled(custom.enabled, cx);
+            combo
+        });
+        let zoom = cx.new(|cx| ComboBox::new(vec!["100%".into(), "125%".into(), "150%".into(), "175%".into(), "200%".into()], 0, cx));
+        let aa = || vec![SharedString::from("Subpixel"), "Greyscale".into(), "No antialiasing".into()];
+        let antialiasing_ide = cx.new(|cx| ComboBox::new(aa(), 0, cx));
+        let antialiasing_editor = cx.new(|cx| ComboBox::new(aa(), 0, cx));
+        let subscriptions = [&theme, &scheme, &font_family, &font_size, &zoom, &antialiasing_ide, &antialiasing_editor]
+            .into_iter()
+            .map(|combo| cx.subscribe(combo, |_, _, _: &ComboBoxEvent, cx| cx.notify()))
+            .collect();
+        Self {
+            theme,
+            scheme,
+            font_family,
+            font_size,
+            families,
+            custom_font: custom.enabled,
+            options: cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default(),
+            zoom,
+            antialiasing_ide,
+            antialiasing_editor,
+            width: 0.,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn theme_id(&self, cx: &App) -> &'static str {
+        THEMES.get(self.theme.read(cx).selected()).copied().unwrap_or(THEMES[0])
+    }
+
+    fn custom(&self, cx: &App) -> CustomFont {
+        CustomFont {
+            enabled: self.custom_font,
+            family: self.families.get(self.font_family.read(cx).selected()).cloned().unwrap_or_default(),
+            size: self.font_size.read(cx).selected_text(),
+        }
+    }
+
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width;
+    }
+
+    pub fn is_modified(&self, cx: &App) -> bool {
+        let theme = cx.theme();
+        let custom = self.custom(cx);
+        let current = CustomFont::current(theme);
+        let font_modified = custom.enabled != current.enabled
+            || (custom.enabled && (custom.family != current.family || custom.size != current.size));
+        self.theme_id(cx) != theme.id()
+            || font_modified
+            || self.options != cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default()
+    }
+
+    pub fn apply(&mut self, cx: &mut Context<Self>) {
+        let custom = self.custom(cx);
+        let theme_id = self.theme_id(cx);
+        if theme_id != cx.theme().id()
+            && let Err(error) = Theme::set(theme_id, cx)
+        {
+            log::error!("cannot load theme {theme_id:?}: {error}");
+        }
+        let (family, size) = if custom.enabled {
+            (custom.family.clone(), custom.size.parse::<f32>().unwrap_or(13.))
+        } else {
+            (SharedString::from(jolt_ui::fonts::UI_FONT_FAMILY), 13.)
+        };
+        cx.update_global::<Theme, _>(|theme, _| {
+            theme.ui_font_family = family;
+            theme.ui_font_size = px(size);
+        });
+        cx.set_global(self.options.clone());
+        // The editor color scheme follows the theme.
+        let scheme = SharedString::from(cx.theme().id().to_owned());
+        self.scheme.update(cx, |combo, cx| combo.set_items(vec![scheme], 0, cx));
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        let fresh = Self::new(cx);
+        *self = fresh;
+        cx.notify();
+    }
+
+    fn checkbox(&self, id: &'static str, key: &str, value: bool, set: fn(&mut AppearanceOptions, bool), window: &Window, cx: &mut Context<Self>) -> Cell {
+        // The mnemonic options' texts are in `KeyMapBundle`.
+        let bundle = if key.starts_with("enable.mnemonic") { "messages.KeyMapBundle" } else { IDE };
+        let text = message(bundle, key, cx);
+        let width = CheckBox::width(&text, window, cx);
+        let page = cx.weak_entity();
+        let check = CheckBox::new(id, text, value).on_toggle(move |checked, _, cx| {
+            page.update(cx, |page, cx| {
+                set(&mut page.options, checked);
+                cx.notify();
+            })
+            .ok();
+        });
+        Cell::checkbox(check, width)
+    }
+}
+
+impl Render for AppearancePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let o = self.options.clone();
+        let fill = self.width;
+
+        // The theme row, in its own panel.
+        let sync = message(IDE, "preferred.theme.autodetect.selector", cx);
+        let sync_width = CheckBox::width(&sync, window, cx);
+        let theme_width = self.theme.read(cx).preferred_width(window, cx);
+        let theme_row = Row::labeled(
+            message(IDE, "combobox.look.and.feel", cx),
+            vec![
+                Cell::field(self.theme.clone(), theme_width),
+                Cell::checkbox(CheckBox::new("sync", sync, false), sync_width).gap(SMALL_GAP),
+                Cell::icon(jolt_ui::icon("expui/general/settings.svg")),
+            ],
+        );
+        let (theme_panel, theme_panel_width, theme_panel_height) = layout(vec![theme_row], None, window, cx);
+        let mut theme_cell = Cell::new(theme_panel, theme_panel_width, theme_panel_height, crate::form::Padding::default(), None);
+        theme_cell.is_panel = true;
+        theme_cell.align_top = true;
+
+        // `EditorSchemesPanel`: the label, 10 pixels, the scheme combo.
+        let scheme_label = Cell::label(message(IDE, "combobox.editor.color.scheme", cx), window, cx);
+        let scheme_width = 200.;
+        let schemes = div()
+            .relative()
+            .w(px(scheme_label.width + 10. + scheme_width))
+            .h(px(34.))
+            .child(div().absolute().left_0().top(px(9.)).child(scheme_label.element))
+            .child(div().absolute().left(px(scheme_label.width + 10.)).top_0().child(self.scheme.clone()));
+        let schemes_width = scheme_label.width + 10. + scheme_width;
+        let mut schemes_cell = Cell::new(schemes, schemes_width, 34., crate::form::Padding::default(), None);
+        schemes_cell.is_panel = true;
+        schemes_cell.align_top = true;
+
+        let custom_text = message(IDE, "checkbox.override.default.laf.fonts", cx);
+        let custom_width = CheckBox::width(&custom_text, window, cx);
+        let page = cx.weak_entity();
+        let custom = CheckBox::new("custom-font", custom_text, self.custom_font).on_toggle(move |checked, _, cx| {
+            page.update(cx, |page, cx| {
+                page.custom_font = checked;
+                page.font_family.update(cx, |combo, cx| combo.set_enabled(checked, cx));
+                page.font_size.update(cx, |combo, cx| combo.set_enabled(checked, cx));
+                cx.notify();
+            })
+            .ok();
+        });
+
+        // The two-column groups share their first column's width.
+        let left_column: Vec<Vec<Row>> = vec![
+            vec![
+                Row::new(vec![self.checkbox("compact", "checkbox.compact.mode", o.compact_mode, |o, v| o.compact_mode = v, window, cx)]),
+                Row::comment(message(IDE, "checkbox.compact.mode.description", cx), true),
+                Row::new(vec![self.checkbox("full-path", "checkbox.full.paths.in.window.header", o.full_path_in_title, |o, v| o.full_path_in_title = v, window, cx)]),
+                Row::new(vec![self.checkbox(
+                    "project-colors",
+                    "checkbox.use.solution.colors.in.main.toolbar",
+                    o.project_colors_in_toolbar,
+                    |o, v| o.project_colors_in_toolbar = v,
+                    window,
+                    cx,
+                )]),
+                Row::comment("Distinguish projects with different\ntoolbar colors at a glance.", true),
+                Row::new(vec![self.checkbox("keep-popups", "checkbox.keep.popups.for.toggles", o.keep_popups_for_toggles, |o, v| o.keep_popups_for_toggles = v, window, cx)]),
+            ],
+            vec![Row::new(vec![self.checkbox("indent-guides", "checkbox.show.tree.indent.guides", o.indent_guides, |o, v| o.indent_guides = v, window, cx)])],
+            vec![
+                Row::new(vec![self.checkbox("tw-bars", "checkbox.show.tool.window.bars", o.tool_window_bars, |o, v| o.tool_window_bars = v, window, cx)]),
+                Row::new(vec![self.checkbox("tw-names", "checkbox.show.tool.window.names", o.tool_window_names, |o, v| o.tool_window_names = v, window, cx)]),
+                Row::new(vec![self.checkbox("tw-left", "checkbox.left.toolwindow.layout", o.left_layout, |o, v| o.left_layout = v, window, cx)]),
+                Row::new(vec![self.checkbox("tw-right", "checkbox.right.toolwindow.layout", o.right_layout, |o, v| o.right_layout = v, window, cx)]),
+                Row::new(vec![
+                    self.checkbox("tw-wide", "checkbox.widescreen.tool.window.layout", o.widescreen_layout, |o, v| o.widescreen_layout = v, window, cx).gap(SMALL_GAP),
+                    Cell::icon(context_help()),
+                ]),
+                Row::new(vec![self.checkbox("tw-sizes", "checkbox.remember.size.for.each.tool.window", o.remember_sizes, |o, v| o.remember_sizes = v, window, cx)]),
+            ],
+        ];
+        let right_column: Vec<Vec<Row>> = vec![
+            vec![
+                Row::new(vec![self.checkbox("dnd", "dnd.with.alt.pressed.only", o.dnd_with_alt, |o, v| o.dnd_with_alt = v, window, cx)]),
+                Row::new(vec![
+                    self.checkbox("smooth", "checkbox.smooth.scrolling", o.smooth_scrolling, |o, v| o.smooth_scrolling = v, window, cx).gap(SMALL_GAP),
+                    Cell::icon(context_help()),
+                ]),
+                Row::new(vec![self.checkbox("mnemonics-controls", "enable.mnemonic.in.controls.check.box", o.mnemonics_in_controls, |o, v| o.mnemonics_in_controls = v, window, cx)]),
+                Row::new(vec![self.checkbox("mnemonics-menu", "enable.mnemonic.in.menu.check.box", o.mnemonics_in_menu, |o, v| o.mnemonics_in_menu = v, window, cx)]),
+                Row::new(vec![self.checkbox("menu-icons", "checkbox.show.icons.in.menu.items", o.icons_in_menus, |o, v| o.icons_in_menus = v, window, cx)]),
+            ],
+            vec![Row::new(vec![self.checkbox("smaller-indents", "checkbox.compact.tree.indents", o.smaller_indents, |o, v| o.smaller_indents = v, window, cx)])],
+            vec![],
+        ];
+        let columns: Vec<(Cell, Cell)> = left_column
+            .into_iter()
+            .zip(right_column)
+            .map(|(left, right)| (Cell::panel(left, None, window, cx), Cell::panel(right, None, window, cx)))
+            .collect();
+        let column_width = columns.iter().map(|(left, _)| left.width).fold(0., f32::max);
+        let mut columns = columns.into_iter().map(|(mut left, right)| {
+            left.width = column_width;
+            Row::new(vec![left.gap(COLUMNS_GAP), right]).indent(1)
+        });
+
+        let background = message(IDE, "background.image.button", cx);
+        let background_width = Button::width(&background, window, cx);
+        let zoom_width = self.zoom.read(cx).preferred_width(window, cx);
+        let aa_width = self.antialiasing_ide.read(cx).preferred_width(window, cx);
+        let rows = vec![
+            Row::new(vec![theme_cell]),
+            Row::new(vec![schemes_cell]).indent(1),
+            Row::new(vec![self.checkbox(
+                "tool-window-background",
+                "checkbox.different.toolwindow.background",
+                o.different_tool_window_background,
+                |o, v| o.different_tool_window_background = v,
+                window,
+                cx,
+            )])
+            .indent(1)
+            .top_gap(SMALL_ROW_GAP),
+            Row::comment(message(IDE, "different.toolwindow.background.comment", cx), true).indent(1),
+            Row::new(vec![
+                Cell::checkbox(custom, custom_width).gap(SMALL_GAP),
+                Cell::field(self.font_family.clone(), 272.),
+                Cell::label(message(IDE, "label.font.size", cx), window, cx),
+                Cell::field(self.font_size.clone(), 92.),
+            ])
+            .top_gap(SMALL_ROW_GAP),
+            Row::group(message(IDE, "group.ui.options", cx)),
+            columns.next().expect("UI options"),
+            Row::new(vec![Cell::field(Button::new("background-image", background), background_width)]).indent(1),
+            Row::group("Tree Views"),
+            columns.next().expect("tree views"),
+            Row::group(message(IDE, "group.window.options", cx)),
+            columns.next().expect("tool windows"),
+            Row::group(message(IDE, "group.presentation.mode", cx)),
+            Row::labeled(message(IDE, "presentation.mode.ide.scale", cx), vec![Cell::field(self.zoom.clone(), zoom_width)]).indent(1),
+            Row::group(message(IDE, "group.antialiasing.mode", cx)),
+            Row::labeled(message(IDE, "label.text.antialiasing.scope.ide", cx), vec![
+                Cell::field(self.antialiasing_ide.clone(), aa_width).gap(COLUMNS_GAP),
+                Cell::label(message(IDE, "label.text.antialiasing.scope.editor", cx), window, cx),
+                Cell::field(self.antialiasing_editor.clone(), aa_width),
+            ])
+            .indent(1),
+        ];
+        let (form, width, height) = layout(rows, Some(fill), window, cx);
+        div().w(px(width)).h(px(height)).child(form)
+    }
+}

@@ -1,23 +1,34 @@
 //! The settings pages Jolt has ported, by their configurable ids.
 
+mod appearance;
 mod font;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity};
 
 use crate::SettingsDialog;
 
+pub use appearance::AppearancePage;
 pub use font::FontPage;
 
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
 /// closes, so its edits survive switching pages.
 pub enum Page {
+    Appearance(Entity<AppearancePage>),
     Font(Entity<FontPage>),
+}
+
+/// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
+/// (`ConfigurableCardPanel`).
+pub enum Margin {
+    None,
+    Dsl,
 }
 
 impl Page {
     /// The page for a configurable id, if Jolt has ported it.
     pub fn create(id: &str, cx: &mut App) -> Option<Self> {
         match id {
+            "preferences.lookFeel" => Some(Self::Appearance(cx.new(AppearancePage::new))),
             "editor.preferences.fonts.default" => Some(Self::Font(cx.new(FontPage::new))),
             _ => None,
         }
@@ -26,35 +37,50 @@ impl Page {
     /// Re-renders the dialog when the page changes, for its Apply button.
     pub fn observe(&self, cx: &mut Context<SettingsDialog>) {
         match self {
+            Self::Appearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
         }
     }
 
     pub fn view(&self) -> AnyView {
         match self {
+            Self::Appearance(page) => page.clone().into(),
             Self::Font(page) => page.clone().into(),
         }
     }
 
-    /// `Configurable.NoMargin`: the page fills its area without the (11, 16, 16, 16) border.
-    pub fn no_margin(&self) -> bool {
-        matches!(self, Self::Font(_))
+    /// Tells the page how wide it is shown.
+    pub fn set_width(&self, width: f32, cx: &mut App) {
+        if let Self::Appearance(page) = self {
+            page.update(cx, |page, _| page.set_width(width));
+        }
+    }
+
+    pub fn margin(&self) -> Margin {
+        match self {
+            Self::Appearance(_) => Margin::Dsl,
+            // `Configurable.NoMargin` and `NoScroll`.
+            Self::Font(_) => Margin::None,
+        }
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
         match self {
+            Self::Appearance(page) => page.read(cx).is_modified(cx),
             Self::Font(page) => page.read(cx).is_modified(cx),
         }
     }
 
     pub fn apply(&self, cx: &mut App) {
         match self {
+            Self::Appearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
         }
     }
 
     pub fn reset(&self, cx: &mut App) {
         match self {
+            Self::Appearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),
         }
     }

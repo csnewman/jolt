@@ -4,6 +4,7 @@ mod dialog;
 mod form;
 mod pages;
 pub mod registry;
+mod text;
 
 use gpui::{
     App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,

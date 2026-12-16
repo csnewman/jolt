@@ -41,6 +41,7 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
     let generation = theme.generation();
     let dark = theme.is_dark();
     let palette: Vec<_> = theme.icon_palette().to_vec();
+    let checkbox_palette = jolt_icons::checkbox::in_scope(path).then(|| theme.checkbox_palette().clone());
     let gray_filter = theme.gray_filter();
 
     let cache = cx.default_global::<IconCache>();
@@ -55,7 +56,11 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
 
     let svg = match style.stroke {
         Some(rgba) => jolt_icons::stroke_icon(path, dark, color_from_u32(rgba)),
-        None => jolt_icons::load(path, dark).map(|svg| jolt_icons::patch_colors(&svg, &palette).into_owned().into()),
+        // Check boxes take the theme's palette by element id; other icons by color.
+        None => jolt_icons::load(path, dark).map(|svg| match &checkbox_palette {
+            Some(checkbox) => jolt_icons::checkbox::patch_ids(&svg, checkbox).into_owned().into(),
+            None => jolt_icons::patch_colors(&svg, &palette).into_owned().into(),
+        }),
     };
     let image = svg.and_then(|svg| {
         let svg = if style.disabled { jolt_icons::gray_out(&svg, &gray_filter).into_owned() } else { svg.into_owned() };

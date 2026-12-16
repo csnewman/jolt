@@ -97,6 +97,7 @@ platform/icons/src/expui/general/pin.svg
 platform/icons/src/expui/general/help.svg
 platform/icons/src/expui/general/projectConfigurable.svg
 platform/icons/src/expui/general/questionMark.svg
+platform/icons/src/expui/general/settings.svg
 
 # Check boxes (DarculaCheckBoxUI, mapped by the New UI themes)
 platform/platform-resources/src/themes/expUI/icons/dark/checkBox.svg

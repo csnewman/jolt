@@ -227,7 +227,7 @@ fn text(bundles: &Bundles, bundle: &str, key: &str) -> String {
 
 /// `BundleBase.replaceMnemonicAmpersand` for display: `\&` is a literal `&`; another `&` (or
 /// `&&`) marks the mnemonic, which names do not show.
-fn without_mnemonic(value: &str) -> String {
+pub(crate) fn without_mnemonic(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
     while let Some(c) = chars.next() {

@@ -69,6 +69,12 @@ impl ComboBox {
         cx.notify();
     }
 
+    pub fn set_items(&mut self, items: Vec<SharedString>, selected: usize, cx: &mut Context<Self>) {
+        self.items = items;
+        self.selected = selected.min(self.items.len().saturating_sub(1));
+        cx.notify();
+    }
+
     pub fn selected(&self) -> usize {
         self.selected
     }

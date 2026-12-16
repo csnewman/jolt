@@ -10,6 +10,8 @@ pub struct Theme {
     theme: Arc<UiTheme>,
     defaults: UiDefaults,
     icon_palette: Arc<[(Color, Color)]>,
+    /// The check box icons' colors by palette key (`UiThemePaletteCheckBoxScope`).
+    checkbox_palette: Arc<std::collections::HashMap<String, Color>>,
     /// The editor color scheme the theme names (`editorScheme`).
     editor_scheme: Arc<EditorColorsScheme>,
     compact: bool,
@@ -37,11 +39,13 @@ impl Theme {
     fn new(theme: UiTheme, compact: bool, generation: u64) -> Self {
         let defaults = UiDefaults::from_theme(&theme, compact);
         let icon_palette = theme.icon_color_palette().into();
+        let checkbox_palette = Arc::new(theme.checkbox_palette(jolt_icons::checkbox::PALETTE_NAMES));
         let editor_scheme = Arc::new(load_editor_scheme(&theme));
         Self {
             theme: Arc::new(theme),
             defaults,
             icon_palette,
+            checkbox_palette,
             editor_scheme,
             compact,
             generation,
@@ -104,6 +108,10 @@ impl Theme {
 
     pub fn defaults(&self) -> &UiDefaults {
         &self.defaults
+    }
+
+    pub fn checkbox_palette(&self) -> &std::collections::HashMap<String, Color> {
+        &self.checkbox_palette
     }
 
     pub fn icon_palette(&self) -> &[(Color, Color)] {

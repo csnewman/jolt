@@ -5,6 +5,7 @@
 //! colors inside icons (see [`patch_colors`]).
 
 mod gray;
+pub mod checkbox;
 mod patch;
 mod stroke;
 pub mod expui;

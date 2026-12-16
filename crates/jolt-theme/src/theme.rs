@@ -71,6 +71,27 @@ impl UiTheme {
             .collect()
     }
 
+    /// The check box colors of the icon palette (`UiThemePaletteCheckBoxScope.registerPalette`):
+    /// its named `Checkbox.*` keys, a dark theme's deprecated `.Dark` keys included, resolved
+    /// through the theme's named colors.
+    pub fn checkbox_palette(&self, names: &[&str]) -> std::collections::HashMap<String, Color> {
+        let Some(Json::Object(palette)) = self.bean.icons.as_ref().and_then(|icons| icons.get("ColorPalette")) else {
+            return Default::default();
+        };
+        palette
+            .iter()
+            .filter_map(|(key, value)| {
+                let key = if self.is_dark() { key.strip_suffix(".Dark").unwrap_or(key) } else { key.as_str() };
+                if !names.contains(&key) {
+                    return None;
+                }
+                let value = value.as_str()?;
+                let color = self.colors.get(value).copied().or_else(|| Color::from_hex(value))?;
+                Some((key.to_owned(), color))
+            })
+            .collect()
+    }
+
     /// Writes the theme into `defaults`. Port of `applyTheme`.
     pub fn apply(&self, defaults: &mut UiDefaults) {
         for (key, color) in &self.colors {

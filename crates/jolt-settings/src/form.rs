@@ -21,6 +21,8 @@ pub const INDENT: f32 = 24.;
 /// `TopGap.SMALL`/`BottomGap.SMALL` and `MEDIUM`.
 pub const SMALL_ROW_GAP: f32 = 8.;
 pub const MEDIUM_ROW_GAP: f32 = 20.;
+/// `verticalCommentBottomGap`.
+pub const COMMENT_BOTTOM_GAP: f32 = 2.;
 
 /// A component's visual padding: the part of its bounds outside what is drawn (focus room).
 #[derive(Clone, Copy, Default)]
@@ -51,6 +53,8 @@ pub struct Cell {
     pub is_toggle: bool,
     /// A nested panel: no gaps above or below.
     pub is_panel: bool,
+    /// Placed at the top of its row (`align(TOP)`), not centered.
+    pub align_top: bool,
 }
 
 impl Cell {
@@ -65,6 +69,7 @@ impl Cell {
             is_label: false,
             is_toggle: false,
             is_panel: false,
+            align_top: false,
         }
     }
 
@@ -114,6 +119,33 @@ impl Cell {
         self.right_gap = Some(gap);
         self
     }
+
+    /// A nested panel (`panel { … }`): its rows laid out on their own grid, `width` wide when
+    /// given (a two-column row's shared column); no gaps above or below it.
+    pub fn panel(rows: Vec<Row>, width: Option<f32>, window: &Window, cx: &App) -> Self {
+        let (element, panel_width, height) = layout(rows, None, window, cx);
+        let mut cell = Self::new(element, width.unwrap_or(panel_width), height, Padding::default(), None);
+        cell.is_panel = true;
+        cell.align_top = true;
+        cell
+    }
+}
+
+/// A comment (`DslLabel`): 12 pixel text in the info color, its lines 15 pixels apart, each on
+/// a baseline the font's ascent below its top.
+pub fn comment(text: &str, cx: &App) -> (AnyElement, f32) {
+    let theme = cx.theme();
+    let size = theme.ui_font_size - px(1.);
+    let color = theme.color_or("Label.infoForeground", 0x73767C);
+    let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let height = 15. * lines.len() as f32;
+    let mut element = div().relative().w(px(600.)).h(px(height));
+    for (index, line) in lines.into_iter().enumerate() {
+        let baseline = index as i32 * 15 + metrics.ascent;
+        element = element.child(jolt_ui::form::text_at(line.to_owned(), 0., baseline, size, color, cx));
+    }
+    (element.into_any_element(), height)
 }
 
 /// A row: `row("Label:") { … }` when it has a label, `row { … }` otherwise.
@@ -123,11 +155,27 @@ pub struct Row {
     pub indent: usize,
     pub top_gap: f32,
     pub bottom_gap: f32,
+    /// A group's title (`TitledSeparator`): the text, then a line to the panel's right edge.
+    pub separator: Option<SharedString>,
+    /// A comment under the row above, `offset` pixels further in (to a check box's text).
+    pub comment: Option<(SharedString, f32)>,
 }
 
 impl Row {
     pub fn new(cells: Vec<Cell>) -> Self {
-        Self { label: None, cells, indent: 0, top_gap: 0., bottom_gap: 0. }
+        Self { label: None, cells, indent: 0, top_gap: 0., bottom_gap: 0., separator: None, comment: None }
+    }
+
+    /// `group(title)` / `groupRowsRange(title)`: the title row, 20 pixels below what precedes it.
+    pub fn group(title: impl Into<SharedString>) -> Self {
+        Self { separator: Some(title.into()), top_gap: MEDIUM_ROW_GAP, ..Self::new(Vec::new()) }
+    }
+
+    /// A cell's comment (`Cell.comment`): under it, no gap above, 6 below; under a check box it
+    /// starts at the box's text.
+    pub fn comment(text: impl Into<SharedString>, under_toggle: bool) -> Self {
+        let offset = if under_toggle { INDENT } else { 0. };
+        Self { comment: Some((text.into(), offset)), ..Self::new(Vec::new()) }
     }
 
     pub fn labeled(label: impl Into<SharedString>, cells: Vec<Cell>) -> Self {
@@ -150,8 +198,9 @@ impl Row {
     }
 }
 
-/// Lays the rows out from the panel's origin and returns them as one element with its size.
-pub fn layout(rows: Vec<Row>, window: &Window, cx: &App) -> (AnyElement, f32, f32) {
+/// Lays the rows out from the panel's origin and returns them as one element with its size;
+/// `fill` is the panel's width, which group titles' lines reach.
+pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (AnyElement, f32, f32) {
     // The labels' column (`LABEL_ALIGNED`): the widest label and its gap.
     let mut rows: Vec<(Row, Option<Cell>)> = rows
         .into_iter()
@@ -182,6 +231,31 @@ pub fn layout(rows: Vec<Row>, window: &Window, cx: &App) -> (AnyElement, f32, f3
         y += top_gap;
         previous_bottom = bottom_gap;
 
+        // A group's title: the label, and its line from 6 pixels after the text to the edge.
+        if let Some(title) = row.separator {
+            let theme = cx.theme();
+            let indent = row.indent as f32 * INDENT;
+            let label = Cell::label(title, window, cx);
+            let line_x = indent + label.width + SMALL_GAP;
+            let height = label.height + 2. * COMPONENT_GAP;
+            placed.push((label.element, indent, y + COMPONENT_GAP, label.width, label.height));
+            let line_width = fill.map_or(0., |fill| (fill - line_x).max(0.));
+            let line = div().h(px(1.)).w(px(line_width)).bg(theme.color_or("Group.separatorColor", 0x33353B));
+            placed.push((line.into_any_element(), line_x, y + COMPONENT_GAP + 9., line_width, 1.));
+            width = width.max(indent + label.width);
+            y += height;
+            continue;
+        }
+        if let Some((text, offset)) = row.comment {
+            let x = row.indent as f32 * INDENT + offset;
+            let (element, height) = comment(&text, cx);
+            placed.push((element, x, y, 600., height));
+            // `buildCommentRow`: the comment's own 6 pixels below, and the row's
+            // `verticalCommentBottomGap` of 2, which the next row's top gap adds to.
+            y += height + COMPONENT_GAP + COMMENT_BOTTOM_GAP;
+            previous_bottom = 0.;
+            continue;
+        }
         let has_label = label.is_some();
         let mut cells: Vec<Cell> = Vec::new();
         if let Some(label) = label {
@@ -213,6 +287,7 @@ pub fn layout(rows: Vec<Row>, window: &Window, cx: &App) -> (AnyElement, f32, f3
             let cell_x = x - cell.padding.left;
             let cell_y = match cell.baseline {
                 Some(baseline) => y + ((row_height - (above + below)) / 2.).floor() + above - baseline as f32,
+                None if cell.align_top => y + gaps(&cell) - cell.padding.top,
                 None => {
                     let visible = cell.height - cell.padding.top - cell.padding.bottom;
                     y + ((row_height - (visible + 2. * gaps(&cell))) / 2.).floor() + gaps(&cell) - cell.padding.top
@@ -241,5 +316,5 @@ pub fn layout(rows: Vec<Row>, window: &Window, cx: &App) -> (AnyElement, f32, f3
     for (element, x, y, w, h) in placed {
         form = form.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).child(element));
     }
-    (form.into_any_element(), width, y)
+    (form.into_any_element(), fill.unwrap_or(width).max(width), y)
 }

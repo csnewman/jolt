@@ -200,7 +200,7 @@ impl FontPage {
             Row::new(vec![Cell::checkbox(ligatures, checkbox_width).gap(SMALL_GAP), Cell::icon(context_help())])
                 .bottom_gap(SMALL_ROW_GAP),
         ];
-        layout(rows, window, cx)
+        layout(rows, None, window, cx)
     }
 }
 

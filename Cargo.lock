@@ -2768,6 +2768,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "jolt-actions",
+ "jolt-editor",
  "jolt-ui",
  "log",
  "rust-embed",
