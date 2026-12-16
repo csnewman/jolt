@@ -112,7 +112,7 @@ impl ErrorStripe {
                         if this.fade_epoch != epoch {
                             return false;
                         }
-                        let shift = if frame <= 4 { 20 } else { (20. * (1. - (frame - 4) as f32 / 10.)) as i32 };
+                        let shift = regular_shift(frame);
                         this.fade = 1. - shift as f32 / 20.;
                         cx.notify();
                         true
@@ -477,9 +477,21 @@ fn mix(first: Hsla, second: Hsla, mixer: f32) -> Hsla {
     gpui::Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: channel(a.a, b.a) }.into()
 }
 
+/// The regular animator's color shift at a frame: Java's `shift *= 1 - (double) (frame - 4) / 10`
+/// on an int, so the doubles' rounding leaves 1, not 2, on the last frame.
+fn regular_shift(frame: i32) -> i32 {
+    if frame <= 4 { 20 } else { (20. * (1. - f64::from(frame - 4) / 10.)) as i32 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regular_shift_rounds_as_java_does() {
+        let shifts: Vec<i32> = (0..14).map(regular_shift).collect();
+        assert_eq!(shifts, [20, 20, 20, 20, 20, 18, 16, 14, 12, 10, 8, 6, 3, 1]);
+    }
 
     fn strip(height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(0.), px(0.)), size(WIDTH, px(height)))
