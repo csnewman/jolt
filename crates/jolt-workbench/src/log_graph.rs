@@ -1,0 +1,270 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/permanent/GraphLayoutBuilder.kt
+// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/print/GraphElementComparatorByLayoutIndex.java
+// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/print/PrintElementGeneratorImpl.kt
+// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/facade/PrintElementPresentationManagerImpl.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/graph/GraphColorManagerImpl.kt
+// - platform/vcs-log/impl/shared/src/com/intellij/vcs/log/graph/DefaultColorGenerator.kt
+
+//! The commit graph of the log: each commit's layout index from walks down from the heads
+//! (`GraphLayoutBuilder`), the order of the nodes and edges in each row by those indexes, and
+//! their colors by the head of their fragment.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+/// What a row of the graph paints: its commit's node and the halves of the edges through it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub node: usize,
+    pub node_color: i32,
+    pub edges: Vec<EdgeHalf>,
+}
+
+/// Half an edge: from `from` in this row to `to` in the row above (`down == false`) or below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeHalf {
+    pub from: usize,
+    pub to: usize,
+    pub down: bool,
+    pub color: i32,
+}
+
+/// An element of a row: a node, or an edge between two rows (up above down).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Element {
+    Node(usize),
+    Edge(usize, usize),
+}
+
+/// Lays out the graph of `parents` (the rows of each row's parents, rows newest first) from
+/// `heads`, ordered by importance, and gives each element's color id from `head_ref`, the name
+/// of the first reference of a head row.
+pub fn layout(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) -> Option<String>) -> Vec<Row> {
+    let count = parents.len();
+    let mut children = vec![Vec::new(); count];
+    for (row, row_parents) in parents.iter().enumerate() {
+        for &parent in row_parents {
+            children[parent].push(row);
+        }
+    }
+    // The heads: the given ones, then the rows without children.
+    let mut sorted_heads: Vec<usize> = heads.to_vec();
+    for (row, row_children) in children.iter().enumerate() {
+        if row_children.is_empty() && !sorted_heads.contains(&row) {
+            sorted_heads.push(row);
+        }
+    }
+
+    // `GraphLayoutBuilder.build`: a walk down from each head not reached yet gives the nodes it
+    // reaches first the current index, which grows after each node with nothing new below.
+    let mut layout = vec![0i32; count];
+    let mut important_heads = Vec::new();
+    let mut current = 1;
+    for &head in &sorted_heads {
+        if layout[head] != 0 {
+            continue;
+        }
+        important_heads.push(head);
+        let mut stack = vec![head];
+        while let Some(&node) = stack.last() {
+            let first_visit = layout[node] == 0;
+            if first_visit {
+                layout[node] = current;
+            }
+            match parents[node].iter().find(|&&parent| layout[parent] == 0) {
+                Some(&parent) => stack.push(parent),
+                None => {
+                    if first_visit {
+                        current += 1;
+                    }
+                    stack.pop();
+                }
+            }
+        }
+    }
+
+    // `GraphColorManagerImpl` through `GraphColorGetterByHead`: a node in its head's fragment
+    // takes the color of the head's first reference, others their fragment's index.
+    let head_colors: HashMap<usize, i32> =
+        important_heads.iter().map(|&head| (head, head_ref(head).map_or(DEFAULT_COLOR, |name| java_hash(&name)))).collect();
+    let node_color = |node: usize| -> i32 {
+        let index = layout[node];
+        let head = important_heads.iter().rev().find(|&&head| layout[head] <= index).copied().unwrap_or(node);
+        if layout[head] == index { head_colors.get(&head).copied().unwrap_or(DEFAULT_COLOR) } else { index }
+    };
+    let edge_color = |up: usize, down: usize| if layout[up] >= layout[down] { node_color(up) } else { node_color(down) };
+
+    // The elements of each row in layout order (`PrintElementGeneratorImpl`): the node and the
+    // edges passing through.
+    let compare = |a: &Element, b: &Element| compare_elements(a, b, &layout);
+    let mut elements: Vec<Vec<Element>> = vec![Vec::new(); count];
+    for (up, row_parents) in parents.iter().enumerate() {
+        for &down in row_parents {
+            for row_elements in &mut elements[up + 1..down] {
+                row_elements.push(Element::Edge(up, down));
+            }
+        }
+    }
+    for (row, row_elements) in elements.iter_mut().enumerate() {
+        row_elements.push(Element::Node(row));
+        row_elements.sort_by(compare);
+    }
+    let position = |row: usize, element: Element| elements[row].iter().position(|e| *e == element).unwrap_or(0);
+    // Where an edge is in a row next to its end: the node itself, or the edge passing through.
+    let end_position = |row: usize, edge: (usize, usize)| {
+        if edge.0 == row || edge.1 == row {
+            position(row, Element::Node(row))
+        } else {
+            position(row, Element::Edge(edge.0, edge.1))
+        }
+    };
+
+    (0..count)
+        .map(|row| {
+            let node = position(row, Element::Node(row));
+            let mut edges = Vec::new();
+            for &child in &children[row] {
+                edges.push(EdgeHalf { from: node, to: end_position(row - 1, (child, row)), down: false, color: edge_color(child, row) });
+            }
+            for &parent in &parents[row] {
+                edges.push(EdgeHalf { from: node, to: end_position(row + 1, (row, parent)), down: true, color: edge_color(row, parent) });
+            }
+            for (index, element) in elements[row].iter().enumerate() {
+                if let Element::Edge(up, down) = *element {
+                    let color = edge_color(up, down);
+                    edges.push(EdgeHalf { from: index, to: end_position(row - 1, (up, down)), down: false, color });
+                    edges.push(EdgeHalf { from: index, to: end_position(row + 1, (up, down)), down: true, color });
+                }
+            }
+            Row { node, node_color: node_color(row), edges }
+        })
+        .collect()
+}
+
+/// `GraphElementComparatorByLayoutIndex`.
+fn compare_elements(a: &Element, b: &Element, layout: &[i32]) -> Ordering {
+    let edge_node = |(up, down): (usize, usize), node: usize| -> i32 {
+        let edge_index = layout[up].max(layout[down]);
+        let node_index = layout[node];
+        if edge_index != node_index { edge_index - node_index } else { up as i32 - node as i32 }
+    };
+    let result = match (*a, *b) {
+        (Element::Edge(up1, down1), Element::Edge(up2, down2)) => {
+            if up1 == up2 {
+                if down1 < down2 { -edge_node((up2, down2), down1) } else { edge_node((up1, down1), down2) }
+            } else if up1 < up2 {
+                edge_node((up1, down1), up2)
+            } else {
+                -edge_node((up2, down2), up1)
+            }
+        }
+        (Element::Edge(up, down), Element::Node(node)) => edge_node((up, down), node),
+        (Element::Node(node), Element::Edge(up, down)) => -edge_node((up, down), node),
+        (Element::Node(_), Element::Node(_)) => 0,
+    };
+    result.cmp(&0)
+}
+
+/// `DefaultColorGenerator.DEFAULT_COLOR`: a head with no reference, painted black.
+pub const DEFAULT_COLOR: i32 = 0;
+
+/// `String.hashCode`.
+pub fn java_hash(text: &str) -> i32 {
+    text.encode_utf16().fold(0i32, |hash, unit| hash.wrapping_mul(31).wrapping_add(unit as i32))
+}
+
+/// `DefaultColorGenerator.calcColor`: a color from the id's hue at the given saturation and
+/// brightness, as RGB.
+pub fn color(id: i32, saturation: f32, brightness: f32) -> (u8, u8, u8) {
+    if id == DEFAULT_COLOR {
+        return (0, 0, 0);
+    }
+    let range_fix = |n: i32| (n % 100).abs() + 70;
+    let r = range_fix(id.wrapping_mul(200).wrapping_add(30));
+    let g = range_fix(id.wrapping_mul(130).wrapping_add(50));
+    let b = range_fix(id.wrapping_mul(90).wrapping_add(100));
+    let hue = rgb_to_hue(r, g, b);
+    hsb_to_rgb(hue, saturation, brightness)
+}
+
+/// The hue of `Color.RGBtoHSB`.
+fn rgb_to_hue(r: i32, g: i32, b: i32) -> f32 {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    if max == 0 || max == min {
+        return 0.;
+    }
+    let span = (max - min) as f32;
+    let (red, green, blue) = ((max - r) as f32 / span, (max - g) as f32 / span, (max - b) as f32 / span);
+    let mut hue = if r == max {
+        blue - green
+    } else if g == max {
+        2.0 + red - blue
+    } else {
+        4.0 + green - red
+    };
+    hue /= 6.0;
+    if hue < 0. {
+        hue += 1.0;
+    }
+    hue
+}
+
+/// `Color.HSBtoRGB`.
+fn hsb_to_rgb(hue: f32, saturation: f32, brightness: f32) -> (u8, u8, u8) {
+    let channel = |value: f32| (value * 255.0 + 0.5) as u8;
+    if saturation == 0. {
+        let v = channel(brightness);
+        return (v, v, v);
+    }
+    let h = (hue - hue.floor()) * 6.0;
+    let f = h - h.floor();
+    let p = brightness * (1.0 - saturation);
+    let q = brightness * (1.0 - saturation * f);
+    let t = brightness * (1.0 - saturation * (1.0 - f));
+    let (r, g, b) = match h as i32 {
+        0 => (brightness, t, p),
+        1 => (q, brightness, p),
+        2 => (p, brightness, t),
+        3 => (p, q, brightness),
+        4 => (t, p, brightness),
+        _ => (brightness, p, q),
+    };
+    (channel(r), channel(g), channel(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_as_java() {
+        assert_eq!(java_hash("main"), 3343801);
+        assert_eq!(java_hash(""), 0);
+    }
+
+    #[test]
+    fn lays_out_a_merged_branch() {
+        // 0 tip, 1, 2 merge of 3 and 4, 3 on main, 4 on the branch, 5 base, 6 root.
+        let parents = vec![vec![1], vec![2], vec![3, 4], vec![5], vec![5], vec![6], vec![]];
+        let rows = layout(&parents, &[0, 4], |row| (row == 0).then(|| "main".to_owned()));
+        // Main's commits are in the first column; the branch commit right of main's line.
+        assert_eq!(rows[3].node, 0);
+        assert_eq!(rows[4].node, 1);
+        assert_eq!(rows[0].node_color, java_hash("main"));
+        assert_eq!(rows[4].node_color, 2);
+        // The merge has an edge down to each parent: straight to main, across to the branch.
+        let mut merge_edges: Vec<(usize, usize, bool)> = rows[2].edges.iter().map(|e| (e.from, e.to, e.down)).collect();
+        merge_edges.sort_by_key(|e| (e.2, e.1));
+        assert_eq!(merge_edges, [(0, 0, false), (0, 0, true), (0, 1, true)]);
+    }
+
+    #[test]
+    fn colors_as_the_generator() {
+        // Fragment 2: rgb(100, 80, 150) at saturation 0.4, brightness 0.65.
+        let (r, g, b) = color(2, 0.4, 0.65);
+        assert!(r > g && b > r, "{r} {g} {b}");
+    }
+}

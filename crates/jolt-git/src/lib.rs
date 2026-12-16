@@ -46,6 +46,34 @@ pub struct Status {
     pub unversioned: Vec<PathBuf>,
 }
 
+/// A commit as the log shows it (`VcsCommitMetadata`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub author_email: String,
+    /// Seconds since the epoch.
+    pub author_time: i64,
+    pub subject: String,
+}
+
+/// The kind of a reference (`GitRefManager`'s types).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RefKind {
+    LocalBranch,
+    RemoteBranch,
+    Tag,
+}
+
+/// A branch or tag and the commit it points to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ref {
+    pub name: String,
+    pub kind: RefKind,
+    pub target: String,
+}
+
 /// A failed git command, with what it printed.
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -182,6 +210,86 @@ impl Repository {
         let result = self.run(&mut command).map(|_| ());
         std::fs::remove_file(&file).ok();
         result
+    }
+
+    /// The commits reachable from the branches, tags and `HEAD`, newest first, a commit always
+    /// before its parents (`GitLogUtil.readFullDetails` order, `--date-order`).
+    pub fn log(&self, limit: usize) -> Result<Vec<Commit>> {
+        let mut command = self.git();
+        command.args(["log", "--branches", "--remotes", "--tags", "HEAD", "--date-order", "-z"]);
+        command.arg(format!("--max-count={limit}"));
+        command.arg("--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s");
+        let output = match self.run(&mut command) {
+            Ok(output) => output,
+            // A repository without commits has no log.
+            Err(error) if error.0.contains("does not have any commits") || error.0.contains("unknown revision") => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let commits = text
+            .split('\0')
+            .filter(|record| !record.trim().is_empty())
+            .filter_map(|record| {
+                let fields: Vec<&str> = record.trim_start_matches('\n').split('\x1f').collect();
+                let [hash, parents, author, email, time, subject] = fields[..] else { return None };
+                Some(Commit {
+                    hash: hash.to_owned(),
+                    parents: parents.split_whitespace().map(str::to_owned).collect(),
+                    author: author.to_owned(),
+                    author_email: email.to_owned(),
+                    author_time: time.parse().unwrap_or(0),
+                    subject: subject.to_owned(),
+                })
+            })
+            .collect();
+        Ok(commits)
+    }
+
+    /// The branches and tags, with the commits they point to (a tag's own commit, not the tag
+    /// object).
+    pub fn refs(&self) -> Result<Vec<Ref>> {
+        let output = self.run(self.git().args([
+            "for-each-ref",
+            "--format=%(refname)%1f%(objectname)%1f%(*objectname)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ]))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let refs = text
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\x1f');
+                let (name, object, peeled) = (fields.next()?, fields.next()?, fields.next().unwrap_or(""));
+                let target = if peeled.is_empty() { object } else { peeled }.to_owned();
+                let (kind, short) = if let Some(short) = name.strip_prefix("refs/heads/") {
+                    (RefKind::LocalBranch, short)
+                } else if let Some(short) = name.strip_prefix("refs/remotes/") {
+                    if short.ends_with("/HEAD") {
+                        return None;
+                    }
+                    (RefKind::RemoteBranch, short)
+                } else {
+                    (RefKind::Tag, name.strip_prefix("refs/tags/")?)
+                };
+                Some(Ref { name: short.to_owned(), kind, target })
+            })
+            .collect();
+        Ok(refs)
+    }
+
+    /// `git config user.name`: who "me" is, whose commits the log shows in bold.
+    pub fn user_name(&self) -> Option<String> {
+        let output = self.run(self.git().args(["config", "user.name"])).ok()?;
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// The commit `HEAD` points to.
+    pub fn head(&self) -> Option<String> {
+        let output = self.run(self.git().args(["rev-parse", "--verify", "-q", "HEAD"])).ok()?;
+        let hash = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!hash.is_empty()).then_some(hash)
     }
 
     /// The message of the last commit, for amending (`GitCheckinEnvironment.getLastCommitMessage`).

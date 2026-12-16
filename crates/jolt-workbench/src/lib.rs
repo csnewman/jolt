@@ -3,6 +3,8 @@
 mod commit_view;
 mod editor_area;
 mod island;
+mod log_graph;
+mod log_view;
 mod main_toolbar;
 mod project_view;
 mod status_bar;

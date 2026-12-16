@@ -34,6 +34,7 @@ use crate::project_view::file_icon;
 use crate::status_bar::{self, Crumb};
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::commit_view::CommitView;
+use crate::log_view::GitLogView;
 use crate::project_view::{OpenFile, ProjectView};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 
@@ -42,6 +43,7 @@ pub struct Workbench {
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
     commit_view: Entity<CommitView>,
+    log_view: Entity<GitLogView>,
     editors: Entity<EditorArea>,
     /// Focus handles of the tool windows that have no focusable content of their own yet.
     focus_handles: HashMap<&'static str, FocusHandle>,
@@ -72,6 +74,7 @@ impl Workbench {
         });
         let editors_changed = cx.observe(&editors, |_, _, cx| cx.notify());
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), window, cx));
+        let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
         let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();
@@ -88,6 +91,7 @@ impl Workbench {
             tool_windows: layout::default_layout(),
             project_view,
             commit_view,
+            log_view,
             editors,
             // `WindowInfoImpl.DEFAULT_WEIGHT` and the Project tool window's 0.25, of the frame.
             left_width: window.viewport_size().width * 0.25,
@@ -134,6 +138,9 @@ impl Workbench {
         }
         if id == "Commit" && !target.visible {
             self.commit_view.update(cx, |view, cx| view.refresh(cx));
+        }
+        if id == "Version Control" && !target.visible {
+            self.log_view.update(cx, |view, cx| view.refresh(cx));
         }
         for tw in &mut self.tool_windows {
             if tw.id == id {
@@ -261,6 +268,26 @@ impl Workbench {
                     .child(tw.title.clone())
                     .when(is_project, |d| d.child(icon(general::CHEVRON_DOWN))),
             )
+            // The Git tool window's content tabs (`ContentTabLabel`): the selected Log tab, then
+            // the actions to add a tab and list them.
+            .when(id == "Version Control", |header| {
+                let selected = theme.color_or("ToolWindow.HeaderTab.selectedInactiveBackground", 0x393B40);
+                header
+                    .child(
+                        div()
+                            .ml(px(10.))
+                            .h(px(26.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .bg(selected)
+                            .text_color(tool_window::header_foreground(theme))
+                            .child("Log"),
+                    )
+                    .child(ActionButton::new("vcs-add-tab", general::ADD))
+                    .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN))
+            })
             .child(div().flex_1())
             // The header toolbar shows while the tool window is active or under the mouse. Swing
             // places it at a whole pixel: (header height - button size) / 2, rounded down.
@@ -288,6 +315,12 @@ impl Workbench {
             self.project_view.clone().into_any_element()
         } else if id == "Commit" {
             self.commit_view.clone().into_any_element()
+        } else if id == "Version Control" {
+            let mut content = div().size_full();
+            if let Some(handle) = self.focus_handles.get(id) {
+                content = content.track_focus(handle);
+            }
+            content.child(self.log_view.clone()).into_any_element()
         } else {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {
