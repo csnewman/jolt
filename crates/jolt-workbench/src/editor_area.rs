@@ -341,7 +341,7 @@ impl EmptyTextStyle {
         };
         // `FontMetrics.stringWidth` of each line without its shortcut tags.
         let java_width = |text: String, window: &Window| -> i32 {
-            f32::from(jolt_ui::text_metrics::string_width(shape(text, self.text, window).width)) as i32
+            f32::from(jolt_ui::text_metrics::java_string_width(&text, &font, size, window)) as i32
         };
         let line_text = |(action, shortcut): &(&str, &str)| {
             if shortcut.is_empty() { action.to_string() } else { format!("{action} {shortcut}") }
@@ -406,20 +406,16 @@ impl TabGeometry {
         let icon_y = component_y + (component_height - 16) / 2;
         let baseline = component_y + metrics.colored_component_baseline(component_height);
 
-        let run = TextRun {
-            len: name.len(),
-            font: jolt_ui::fonts::ui_font(&theme.ui_font_family),
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        // `SimpleColoredComponent.computePreferredSize` rounds the icon, gap and text width up.
-        let text_width = window.text_system().shape_line(name.clone(), theme.ui_font_size, &[run], None).width.ceil();
+        // `SimpleColoredComponent.computePreferredSize` rounds the icon, gap and text width up; the
+        // text's width comes from integer metrics.
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let text_width = jolt_ui::text_metrics::java_string_width(name, &font, theme.ui_font_size, window);
 
+        // The label's own text border (`SimpleColoredComponent.border`, `JBUI.Borders.empty(1)`,
+        // which `label.border = null` leaves alone) adds a pixel on each side of the text.
         let icon_x = insets.left + content.left;
-        let text_x = icon_x + icon_size + editor_tabs::ICON_TEXT_GAP;
-        let close_x = text_x + text_width + content.right;
+        let text_x = icon_x + icon_size + editor_tabs::ICON_TEXT_GAP + px(1.);
+        let close_x = text_x + text_width + px(1.) + content.right;
         let width = close_x + icon_size + insets.right;
 
         // `IslandsTabPainter.paintTab`.

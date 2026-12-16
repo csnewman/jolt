@@ -12,11 +12,10 @@ pub const UI_FONT_FAMILY: &str = "Inter";
 pub const EDITOR_FONT_FAMILY: &str = "JetBrains Mono";
 
 const FONTS: &[&[u8]] = &[
-    include_bytes!("../fonts/inter/Inter-Regular.ttf"),
-    include_bytes!("../fonts/inter/Inter-Italic.ttf"),
-    include_bytes!("../fonts/inter/Inter-Medium.ttf"),
-    include_bytes!("../fonts/inter/Inter-SemiBold.ttf"),
-    include_bytes!("../fonts/inter/Inter-Bold.ttf"),
+    include_bytes!("../fonts/inter/Inter-Regular.otf"),
+    include_bytes!("../fonts/inter/Inter-Italic.otf"),
+    include_bytes!("../fonts/inter/Inter-SemiBold.otf"),
+    include_bytes!("../fonts/inter/Inter-SemiBoldItalic.otf"),
     include_bytes!("../fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
     include_bytes!("../fonts/jetbrains-mono/JetBrainsMono-Italic.ttf"),
     include_bytes!("../fonts/jetbrains-mono/JetBrainsMono-Bold.ttf"),

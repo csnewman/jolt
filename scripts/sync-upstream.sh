@@ -94,12 +94,20 @@ for weight in Regular Italic Bold BoldItalic SemiBold; do
     "$fonts_dst/JetBrainsMono-$weight.ttf"
 done
 
-# Inter (SIL Open Font License 1.1), the New UI's UI font, in the weights Jolt uses.
+# Inter (SIL Open Font License 1.1), the New UI's UI font: the copy in the JetBrains Runtime that
+# IntelliJ renders its UI with (Inter 3.019; jewel's copy in intellij-community is Inter 4, whose
+# glyphs and advances differ). The runtime is the one the intellij-community build downloads; build
+# it first (see docs/architecture.md). Kept as they are when no build is found.
 fonts_dst="$root/crates/jolt-ui/fonts/inter"
-for weight in Regular Italic Medium SemiBold Bold; do
-  copy "platform/jewel/int-ui/int-ui-standalone/src/main/resources/fonts/inter/Inter-$weight.ttf" \
-    "$fonts_dst/Inter-$weight.ttf"
-done
+jbr_fonts="$(find "$HOME/Library/Caches/JetBrains/MonorepoBazel" "$HOME/.cache/JetBrains/MonorepoBazel" \
+  -path '*jbr*/lib/fonts/Inter-Regular.otf' 2>/dev/null | head -1 | xargs -I{} dirname {} 2>/dev/null || true)"
+if [[ -n "$jbr_fonts" ]]; then
+  for weight in Regular Italic SemiBold SemiBoldItalic; do
+    cp "$jbr_fonts/Inter-$weight.otf" "$fonts_dst/Inter-$weight.otf"
+  done
+else
+  echo "no JetBrains Runtime from an intellij-community build found: Inter not updated" >&2
+fi
 
 commit="$(git -C "$upstream" rev-parse HEAD)"
 echo "$commit" > "$root/upstream.lock"

@@ -73,7 +73,19 @@ impl FontMetrics {
     }
 }
 
-/// `FontMetrics.stringWidth`: Java rounds the advance sum to the nearest pixel.
+/// `FontMetrics.stringWidth` with the integer text metrics IntelliJ's UI uses
+/// (`FRACTIONALMETRICS_OFF`): each glyph's advance rounded to whole pixels, then summed. Inter's
+/// "9888 results" at 13 is 8+8+8+8+4+5+8+7+8+3+5+7 = 79, where its exact advances sum to 77.6.
+pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
+    let text_system = window.text_system();
+    let id = text_system.resolve_font(font);
+    px(text
+        .chars()
+        .map(|ch| text_system.advance(id, size, ch).map_or(0., |advance| (f32::from(advance.width) + 0.5).floor()))
+        .sum())
+}
+
+/// `FontMetrics.stringWidth` with fractional metrics: the advance sum rounded to the nearest pixel.
 pub fn string_width(advance: Pixels) -> Pixels {
     px((f32::from(advance) + 0.5).floor())
 }

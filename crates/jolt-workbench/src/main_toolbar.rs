@@ -175,17 +175,9 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     const BEFORE_CHEVRON_GAP: i32 = 2;
     const CHEVRON: i32 = 16;
     let theme = cx.theme();
+    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
     let measure = |text: &str| -> i32 {
-        let run = gpui::TextRun {
-            len: text.len(),
-            font: jolt_ui::fonts::ui_font(&theme.ui_font_family),
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let shaped = window.text_system().shape_line(SharedString::from(text.to_owned()), theme.ui_font_size, &[run], None);
-        f32::from(jolt_ui::text_metrics::string_width(shaped.width)) as i32
+        f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window)) as i32
     };
     let px_i = |p: Pixels| f32::from(p) as i32;
     let icon_insets = main_toolbar::icon_insets(theme);
