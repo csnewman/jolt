@@ -97,7 +97,14 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::p
                         .collect();
                     jolt_ui::popup_menu::mac_shortcut_text(&strokes).into()
                 });
-                Entry::Item(MenuItem { id: id.clone().into(), text: text.clone().into(), shortcut, enabled: false, icon: MenuIcon::None, submenu: None })
+                // `ActionMenuItem.updateIcon`: the action's icon, in the menu's icon gutter.
+                let icon = system
+                    .registry
+                    .get(id)
+                    .and_then(|def| def.icon.as_deref())
+                    .and_then(jolt_icons::action_icon)
+                    .map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()));
+                Entry::Item(MenuItem { id: id.clone().into(), text: text.clone().into(), shortcut, enabled: false, icon, submenu: None })
             }
             MenuEntry::Submenu { id, text, children } => Entry::Item(MenuItem {
                 id: id.clone().into(),
@@ -163,6 +170,8 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str) -> Vec<MenuItem> {
                 let action = PerformAction { id: id.clone().into() };
                 items.push(MenuItem::action(text.clone(), action).disabled(!IMPLEMENTED.contains(&id.as_str())));
             }
+            // A group that computes its children when it shows has none here yet.
+            MenuEntry::Submenu { children, .. } if children.is_empty() => {}
             MenuEntry::Submenu { id, text, children } => {
                 let mut submenu = menu_items(children, theme_id);
                 // Until the theme chooser popup is ported, Appearance gets a plain theme list.

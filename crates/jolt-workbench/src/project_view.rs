@@ -18,12 +18,19 @@ use jolt_ui::tree::{Tree, TreeEvent, TreeLayout, TreeNode};
 /// Emitted when the user opens a file from the tree.
 pub struct OpenFile(pub PathBuf);
 
+/// Emitted for a right click: the node it selected, if any, and where (`PopupHandler`).
+pub struct ShowContextMenu {
+    pub path: Option<PathBuf>,
+    pub position: gpui::Point<gpui::Pixels>,
+}
+
 pub struct ProjectView {
     root: PathBuf,
     tree: Entity<Tree<PathBuf>>,
 }
 
 impl EventEmitter<OpenFile> for ProjectView {}
+impl EventEmitter<ShowContextMenu> for ProjectView {}
 
 impl Focusable for ProjectView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -68,7 +75,8 @@ impl ProjectView {
             // Folders load their children when they expand.
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
             TreeEvent::Activated(path) => cx.emit(OpenFile(path.clone())),
-            TreeEvent::SelectionChanged(_) | TreeEvent::ContextMenu { .. } => {}
+            TreeEvent::ContextMenu { id, position } => cx.emit(ShowContextMenu { path: id.clone(), position: *position }),
+            TreeEvent::SelectionChanged(_) => {}
         })
         .detach();
         let view = Self { root: root.clone(), tree };

@@ -78,6 +78,9 @@ pub struct ActionRegistry {
     actions: HashMap<String, ActionDef>,
     placements: Vec<Placement>,
     pub keymap_operations: Vec<KeymapOperation>,
+    /// Actions that take another's shortcuts (`use-shortcut-of`, `KeymapManagerEx.bindShortcuts`):
+    /// the action and the one whose shortcuts it uses.
+    pub shortcut_bindings: Vec<(String, String)>,
     anonymous_groups: usize,
 }
 
@@ -183,6 +186,9 @@ impl ActionRegistry {
         };
         if !self.register(def, element) {
             return Some(id);
+        }
+        if let Some(source) = element.attribute("use-shortcut-of") {
+            self.shortcut_bindings.push((id.clone(), source.to_owned()));
         }
         for child in element.children().filter(Node::is_element) {
             match child.tag_name().name() {

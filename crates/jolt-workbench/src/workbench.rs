@@ -35,7 +35,8 @@ use crate::status_bar::{self, Crumb};
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::commit_view::CommitView;
 use crate::log_view::GitLogView;
-use crate::project_view::{OpenFile, ProjectView};
+use crate::context_menus::{self, FileContext};
+use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 
 pub struct Workbench {
@@ -56,6 +57,8 @@ pub struct Workbench {
     left_weight: f32,
     right_weight: f32,
     bottom_weight: f32,
+    /// A tool window's popup menu while it shows.
+    context_menu: jolt_ui::popup_menu::ContextMenu,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -87,6 +90,11 @@ impl Workbench {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();
         });
+        let project_menu = cx.subscribe_in(&project_view, window, |this, _, event: &ShowContextMenu, window, cx| {
+            if let Some(path) = &event.path {
+                this.show_file_menu(path.clone(), event.position, window, cx);
+            }
+        });
         let editors_changed = cx.observe(&editors, |_, _, cx| cx.notify());
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
@@ -116,8 +124,54 @@ impl Workbench {
             left_weight: 0.25,
             right_weight: 0.25,
             bottom_weight: 0.33,
-            _subscriptions: vec![subscription, editors_changed, commit_open],
+            context_menu: jolt_ui::popup_menu::ContextMenu::default(),
+            _subscriptions: vec![subscription, project_menu, editors_changed, commit_open],
         }
+    }
+
+    /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
+    /// on that file.
+    fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let annotated = self.editors.read(cx).is_annotated(&path, cx);
+        let staging = crate::VcsSettings::get(cx).staging_area;
+        let context = FileContext::read(&path, annotated, staging);
+        let entries = context_menus::project_view_menu(&context, cx);
+        jolt_ui::popup_menu::ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |this, id, window, cx| this.perform_on_file(&id, &context, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Runs a file action from a popup menu.
+    fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "RevealIn" => context_menus::reveal(&context.path),
+            "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path),
+            // `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
+            "Annotate" => {
+                let path = context.path.clone();
+                self.editors.update(cx, |editors, cx| {
+                    editors.open(path, window, cx);
+                    editors.toggle_annotation(cx);
+                });
+            }
+            // `ScheduleForAdditionAction`: `git add`, then the Commit tool window reads the state.
+            "Git.Add" => {
+                if let Some(vcs) = &context.vcs {
+                    if let Err(error) = vcs.repository.add(std::slice::from_ref(&vcs.relative)) {
+                        log::error!("cannot add {}: {error}", context.path.display());
+                    }
+                    self.commit_view.update(cx, |view, cx| view.refresh(cx));
+                }
+            }
+            _ => log::info!("action {id} is not ported yet"),
+        }
+        cx.notify();
     }
 
     /// Opens `path` in the editor area.
@@ -600,6 +654,7 @@ impl Render for Workbench {
                     .child(self.render_stripe(Anchor::Right, window, cx)),
             )
             .child(self.render_status_bar(cx))
+            .children(self.context_menu.render(window))
     }
 }
 

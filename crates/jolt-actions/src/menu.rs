@@ -45,8 +45,19 @@ impl ActionRegistry {
                         let mut children = Vec::new();
                         self.expand(id, &mut children, depth + 1);
                         let children = tidy_separators(children);
-                        if let (Some(text), false) = (&def.text, children.is_empty()) {
-                            out.push(MenuEntry::Submenu { id: id.clone(), text: strip_mnemonic(text), children });
+                        match (&def.text, children.is_empty()) {
+                            (Some(text), false) => {
+                                out.push(MenuEntry::Submenu { id: id.clone(), text: strip_mnemonic(text), children });
+                            }
+                            // A group with its own class computes its children (and maybe its text)
+                            // when it shows (`ActionGroup.getChildren`): it stays for whoever
+                            // presents the menu to fill.
+                            (text, true) if def.class.is_some() => out.push(MenuEntry::Submenu {
+                                id: id.clone(),
+                                text: text.as_deref().map(strip_mnemonic).unwrap_or_default(),
+                                children,
+                            }),
+                            _ => {}
                         }
                     } else {
                         self.expand(id, out, depth + 1);

@@ -1,0 +1,249 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from the update methods of these actions in intellij-community:
+// - platform/lang-impl/src/com/intellij/ide/actions/WeighingNewActionGroup.java
+// - platform/lang-impl/src/com/intellij/ide/actions/CopyReferencePopup.java
+// - platform/platform-impl/src/com/intellij/ide/actions/RevealFileAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/OpenInAssociatedApplicationAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/VcsGroupsWrapper.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotateToggleAction.java
+// - plugins/git4idea/backend/src/actions/GitAdd.kt
+// - plugins/git4idea/backend/src/index/actions/GitStageShowVersionAction.kt
+
+//! The IDE's popup menus for files: what the selection is (`DataContext`), and how each action
+//! presents itself for it (`AnAction.update`): hidden where it does not apply, its text for the
+//! selection, and disabled until Jolt does what it does.
+
+use std::path::{Path, PathBuf};
+
+use gpui::App;
+use jolt_git::{FileStatus, Repository, RepositoryState};
+use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem, present};
+
+/// The selection a popup menu acts on (`CommonDataKeys.VIRTUAL_FILE`) and what the IDE knows about
+/// it.
+pub(crate) struct FileContext {
+    pub path: PathBuf,
+    pub is_directory: bool,
+    pub vcs: Option<VcsContext>,
+    /// Whether the file's editor shows its annotation (`AnnotateToggleAction.isSelected`).
+    pub annotated: bool,
+}
+
+/// The file's repository and its state there.
+pub(crate) struct VcsContext {
+    pub repository: Repository,
+    /// The file's path from the repository root.
+    pub relative: PathBuf,
+    pub tracked: bool,
+    pub untracked: bool,
+    /// The changes git reports for the file, or for any file under a folder.
+    pub statuses: Vec<FileStatus>,
+    pub conflicted: bool,
+    pub state: RepositoryState,
+    /// "Enable staging area" (`GitVcsApplicationSettings.isStagingAreaEnabled`).
+    pub staging: bool,
+}
+
+impl FileContext {
+    /// Reads what the menu needs about `path`: its repository and status there.
+    pub fn read(path: &Path, annotated: bool, staging: bool) -> Self {
+        let is_directory = path.is_dir();
+        let vcs = Repository::discover(path).map(|repository| {
+            let relative = path.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
+            let records = repository.status_of(if relative.as_os_str().is_empty() { Path::new(".") } else { &relative }).unwrap_or_default();
+            let untracked = !is_directory && records.iter().any(|record| record.is_untracked());
+            let statuses = records.iter().filter_map(|record| record.unstaged_status().or(record.staged_status())).collect();
+            VcsContext {
+                tracked: is_directory || repository.is_tracked(&relative),
+                untracked,
+                statuses,
+                conflicted: records.iter().any(|record| record.is_conflicted()),
+                state: repository.state(),
+                staging,
+                repository,
+                relative,
+            }
+        });
+        Self { path: path.to_path_buf(), is_directory, vcs, annotated }
+    }
+
+    fn is_file(&self) -> bool {
+        !self.is_directory
+    }
+}
+
+/// The Project view's popup menu (`IdeActions.GROUP_PROJECT_VIEW_POPUP`) for a file or folder.
+pub(crate) fn project_view_menu(context: &FileContext, cx: &App) -> Vec<MenuEntry> {
+    let new_group = ActionGroups::entries("NewGroup", cx);
+    let git_group = ActionGroups::entries("Git.ContextMenu", cx);
+    present(ActionGroups::entries("ProjectViewPopupMenu", cx), &|item| present_project_view(item, context, &new_group, &git_group))
+}
+
+fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &[MenuEntry], git_group: &[MenuEntry]) -> bool {
+    let file = context.is_file();
+    let extension = context.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match item.id.as_ref() {
+        // `WeighingNewActionGroup`: the "New" group's actions.
+        "WeighingNewGroup" => {
+            item.text = "New".into();
+            item.submenu = Some(new_group.to_vec());
+        }
+        "NewFile" => {}
+        // `action.NewScratchFile.text.with.new`, and `CreateDirectoryOrPackageAction` outside
+        // source roots.
+        "NewScratchFile" => item.text = "New Scratch File".into(),
+        "NewDir" => item.text = "Directory".into(),
+        "$Cut" | "$Copy" | "FindUsages" | "RenameElement" | "ReformatCode" | "OptimizeImports" | "SynchronizeCurrentFile" => {}
+        // `CopyReferencePopup` performs itself: it lists the paths in a popup of its own.
+        "CopyReferencePopupGroup" => item.submenu = None,
+        // The paste group shows as Paste when its other actions do not apply.
+        "PasteGroup" => {
+            if let Some(paste) = paste_action(item) {
+                item.shortcut = paste.shortcut;
+                item.icon = paste.icon;
+            }
+            item.submenu = None;
+        }
+        "ChangesView.ApplyPatch" => return matches!(extension.as_str(), "patch" | "diff"),
+        // Find and Replace in Files act on a folder.
+        "FindInPath" | "ReplaceInPath" => return !file,
+        "RefactoringMenu" => item.text = "Refactor".into(),
+        "Inline" | "CopyElement" | "SafeDelete" => {}
+        "Move" => item.text = if file { "Move File\u{2026}" } else { "Move Directory\u{2026}" }.into(),
+        "popup@ExpandableBookmarkContextMenu" => {}
+        // A file without a bookmark gets one.
+        "ToggleBookmark" => item.text = "Add Bookmark".into(),
+        "$Delete" => item.text = "Delete\u{2026}".into(),
+        "OverrideFileTypeAction" | "OpenInRightSplit" => return file,
+        "RevealGroup" => {}
+        // `RevealFileAction.getFileManagerName`, as the Open In popup names it.
+        "RevealIn" => {
+            item.text = file_manager_name().into();
+            item.enabled = true;
+        }
+        "OpenInAssociatedApplication" => {
+            item.enabled = true;
+            return file;
+        }
+        "ShowFilePath" => {}
+        "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {}
+        // `VcsGroupsWrapper`: the file's version control's own group.
+        "VcsFileGroupPopup" => {
+            if context.vcs.is_none() {
+                return false;
+            }
+            item.text = "Git".into();
+            item.submenu = Some(git_group.to_vec());
+        }
+        "CompareTwoFiles" => item.text = "Compare With\u{2026}".into(),
+        // The Git group's actions, under it.
+        _ => return present_git(item, context),
+    }
+    // A group shows its actions even while they do not run.
+    if item.submenu.is_some() {
+        item.enabled = true;
+    }
+    true
+}
+
+/// The Git group's actions for a file or folder (`Git.ContextMenu`).
+fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
+    let Some(vcs) = &context.vcs else { return false };
+    let file = context.is_file();
+    let changed = !vcs.statuses.is_empty();
+    match item.id.as_ref() {
+        // `CommitFilesAction` gives way to the staging area's actions.
+        "CheckinFiles" => {
+            item.text = if file { "Commit File\u{2026}" } else { "Commit Directory\u{2026}" }.into();
+            return !vcs.staging;
+        }
+        // `ScheduleForAdditionAction` with `GitAdd.isStatusForAddition`.
+        "Git.Add" => {
+            item.enabled = vcs.untracked
+                || vcs.statuses.iter().any(|status| matches!(status, FileStatus::Modified | FileStatus::Conflict | FileStatus::Added | FileStatus::Deleted));
+        }
+        "Git.RemoveFromVcs" => return vcs.tracked,
+        // `AnnotateToggleAction`: a tracked file's annotation, a toggle.
+        "Annotate" => {
+            if !file || !vcs.tracked {
+                return false;
+            }
+            item.text = "Annotate with Git Blame".into();
+            item.enabled = true;
+            item.icon = if context.annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
+        }
+        // `CompareWithTheSameVersionAction`.
+        "Compare.SameVersion" => {
+            item.text = "Show Diff".into();
+            return file && vcs.tracked && changed;
+        }
+        "Compare.Selected" | "Show.Current.Revision" => return file && vcs.tracked,
+        "Git.CompareWithBranch" | "Vcs.ShowTabbedFileHistory" => return vcs.tracked,
+        "ChangesView.Revert" => return changed,
+        // `GitStageShowVersionAction` and the staging comparisons, with the staging area.
+        "Git.Stage.Show.Staged" | "Git.Stage.Compare.Local.Staged" | "Git.Stage.Compare.Three.Versions" => return vcs.staging && file && vcs.tracked,
+        "Git.ResolveConflicts" | "Git.RevertResolved" => return vcs.conflicted,
+        "Vcs.Push" | "Git.Pull" | "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.CreateNewBranch" | "Git.Tag" | "Git.Reset" | "Git.Stash"
+        | "Git.Configure.Remotes" | "Git.Clone" => {}
+        "Git.Fetch" => {}
+        "Git.Unstash" => {}
+        "Git.Merge.Commit" | "Git.Merge.Abort" => return vcs.state == RepositoryState::Merging,
+        "Git.MainMenu.RebaseActions" | "Git.Rebase.Abort" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => {
+            if vcs.state != RepositoryState::Rebasing {
+                return false;
+            }
+            item.enabled = item.submenu.is_some();
+        }
+        "Git.Revert.Abort" => return vcs.state == RepositoryState::Reverting,
+        "Git.CherryPick.Abort" | "Git.CherryPick.Continue" => return vcs.state == RepositoryState::Grafting,
+        _ => return false,
+    }
+    true
+}
+
+/// The paste group's Paste action, whose shortcut and icon the group shows.
+fn paste_action(item: &MenuItem) -> Option<MenuItem> {
+    item.submenu.as_ref()?.iter().find_map(|entry| match entry {
+        MenuEntry::Item(child) if child.id.as_ref() == "$Paste" => Some(child.clone()),
+        _ => None,
+    })
+}
+
+/// `RevealFileAction.getFileManagerName`.
+pub(crate) fn file_manager_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Finder"
+    } else if cfg!(target_os = "windows") {
+        "Explorer"
+    } else {
+        "File Manager"
+    }
+}
+
+/// `RevealFileAction.openFile`: the system's file manager, showing `path` selected where it can.
+pub(crate) fn reveal(path: &Path) {
+    let result = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(path).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn()
+    };
+    if let Err(error) = result {
+        log::error!("cannot show {} in the file manager: {error}", path.display());
+    }
+}
+
+/// `OpenInAssociatedApplicationAction`: the application the system opens the file with.
+pub(crate) fn open_in_associated_application(path: &Path) {
+    let result = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(path).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(path).spawn()
+    };
+    if let Err(error) = result {
+        log::error!("cannot open {}: {error}", path.display());
+    }
+}

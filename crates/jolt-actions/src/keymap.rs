@@ -232,6 +232,18 @@ impl ResolvedKeymap {
     pub fn shortcuts(&self, action_id: &str) -> &[Shortcut] {
         self.shortcuts.get(action_id).map(Vec::as_slice).unwrap_or_default()
     }
+
+    /// Gives each bound action its source's shortcuts where it has none of its own
+    /// (`KeymapImpl.getOwnOrBoundShortcuts`).
+    pub fn bind(&mut self, bindings: &[(String, String)]) {
+        for (action, source) in bindings {
+            if self.shortcuts.get(action).is_none_or(Vec::is_empty)
+                && let Some(shortcuts) = self.shortcuts.get(source).cloned()
+            {
+                self.shortcuts.insert(action.clone(), shortcuts);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

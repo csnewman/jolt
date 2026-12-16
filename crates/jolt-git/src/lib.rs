@@ -42,6 +42,18 @@ pub struct Change {
     pub old_path: Option<PathBuf>,
 }
 
+/// `Repository.State`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepositoryState {
+    Normal,
+    Merging,
+    Rebasing,
+    Detached,
+    /// A cherry-pick in progress.
+    Grafting,
+    Reverting,
+}
+
 /// The working tree's state: the changes against `HEAD` and the files git does not track.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -139,6 +151,47 @@ impl Repository {
     pub fn current_branch(&self) -> Option<String> {
         let head = std::fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
         head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned)
+    }
+
+    /// What the repository is in the middle of (`GitRepositoryReader.readRepositoryState`): a
+    /// merge, a rebase, a detached `HEAD`, a cherry-pick or a revert, checked in that order.
+    pub fn state(&self) -> RepositoryState {
+        let exists = |name: &str| self.git_dir.join(name).exists();
+        if exists("MERGE_HEAD") {
+            RepositoryState::Merging
+        } else if exists("rebase-apply") || exists("rebase-merge") {
+            RepositoryState::Rebasing
+        } else if self.current_branch().is_none() {
+            RepositoryState::Detached
+        } else if exists("CHERRY_PICK_HEAD") {
+            RepositoryState::Grafting
+        } else if exists("REVERT_HEAD") {
+            RepositoryState::Reverting
+        } else {
+            RepositoryState::Normal
+        }
+    }
+
+    /// Whether the repository has remotes (`GitConfig.parseRemotes`: `[remote "name"]` sections).
+    pub fn has_remotes(&self) -> bool {
+        std::fs::read_to_string(self.git_dir.join("config")).is_ok_and(|config| config.lines().any(|line| line.trim_start().starts_with("[remote ")))
+    }
+
+    /// Whether anything is stashed (`refs/stash`).
+    pub fn has_stashes(&self) -> bool {
+        self.git_dir.join("refs/stash").exists() || self.git_dir.join("logs/refs/stash").exists()
+    }
+
+    /// The status of the files at `path` (a file or a folder, from the root), as `status_records`
+    /// reads it for the whole tree.
+    pub fn status_of(&self, path: &Path) -> Result<Vec<StatusRecord>> {
+        let output = self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=no", "--"]).arg(path))?;
+        parse_status(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    /// Whether git tracks `path` (`git ls-files --error-unmatch`).
+    pub fn is_tracked(&self, path: &Path) -> bool {
+        self.git().args(["ls-files", "--error-unmatch", "--"]).arg(path).output().is_ok_and(|output| output.status.success())
     }
 
     /// A `git` command run in the root, as `GitHandler` sets it up: paths printed as they are,

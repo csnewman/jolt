@@ -19,7 +19,7 @@ use gpui::{
     size,
 };
 use jolt_editor::{Editor, EditorEvent, Opened};
-use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem, PopupMenu, PopupMenuEvent};
+use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::current_theme::{editor, editor_tabs};
 use jolt_ui::icons::general;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
@@ -43,14 +43,8 @@ pub struct EditorArea {
     tabs: Vec<EditorTab>,
     active: Option<usize>,
     focus_handle: FocusHandle,
-    /// The open popup menu, where it shows and the editor it was opened on.
-    popup: Option<OpenPopup>,
-}
-
-struct OpenPopup {
-    menu: Entity<PopupMenu>,
-    editor: Entity<Editor>,
-    _subscription: gpui::Subscription,
+    /// The gutter's popup menu while it shows.
+    context_menu: ContextMenu,
 }
 
 impl Focusable for EditorArea {
@@ -61,7 +55,7 @@ impl Focusable for EditorArea {
 
 impl EditorArea {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self { root, tabs: Vec::new(), active: None, focus_handle: cx.focus_handle(), popup: None }
+        Self { root, tabs: Vec::new(), active: None, focus_handle: cx.focus_handle(), context_menu: ContextMenu::default() }
     }
 
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -128,7 +122,7 @@ impl EditorArea {
 
     /// `AnnotateToggleAction`: annotates the open file with its Git blame, off the main thread,
     /// or closes the annotation it shows.
-    fn toggle_annotation(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_annotation(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) else { return };
         let TabContent::Editor(editor) = &tab.content else { return };
         let editor = editor.clone();
@@ -183,24 +177,28 @@ impl EditorArea {
                 "XDebugger.Show.Breakpoints.Over.Line.Numbers" | "EditorGutterToggleGlobalIndentLines" | "EditorGutterToggleGlobalStickyLines" => {
                     item.icon = MenuIcon::Checked
                 }
-                "ConfigureSoftWraps" | "EditorBreadcrumbsSettings" | "ShowGutterIconsSettings" => {}
+                // Breadcrumbs is disabled (`ToggleBreadcrumbsSettingsAction`), its choices with it.
+                "ConfigureSoftWraps" | "EditorBreadcrumbsSettings" | "ShowGutterIconsSettings" | "EditorBreadcrumbsShowAbove"
+                | "EditorBreadcrumbsShowBelow" | "EditorBreadcrumbsHideBoth" => {}
                 _ => return false,
             }
             true
         });
-        let menu = cx.new(|cx| PopupMenu::new(entries, position, cx));
-        let subscription = cx.subscribe_in(&menu, window, |this, _, event, window, cx| {
-            let Some(popup) = this.popup.take() else { return };
-            // Back to the editor, which runs the chosen action or leaves it to the IDE.
-            window.focus(&popup.editor.focus_handle(cx), cx);
-            if let PopupMenuEvent::Chosen(id) = event {
-                window.dispatch_action(Box::new(jolt_ui::PerformAction { id: id.clone() }), cx);
-            }
-            cx.notify();
-        });
-        window.focus(&menu.focus_handle(cx), cx);
-        self.popup = Some(OpenPopup { menu, editor, _subscription: subscription });
-        cx.notify();
+        // The chosen action goes to the editor, which takes it or leaves it to the IDE.
+        ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            |_, id, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Whether the editor of `path` shows its annotation.
+    pub(crate) fn is_annotated(&self, path: &Path, cx: &App) -> bool {
+        self.tabs.iter().any(|tab| tab.path == path && matches!(&tab.content, TabContent::Editor(editor) if editor.read(cx).has_annotation()))
     }
 
     /// The open file's path relative to the project root, for the status bar breadcrumbs.
@@ -402,23 +400,8 @@ impl Render for EditorArea {
             .flex_col()
             .when(!self.tabs.is_empty(), |d| d.child(self.render_tab_row(window, cx)))
             .child(div().flex_1().min_h_0().child(content))
-            .children(self.popup.as_ref().map(|popup| jolt_ui::popup_menu::overlay(&popup.menu, window)))
+            .children(self.context_menu.render(window))
     }
-}
-
-/// Presents a menu's items (`Presentation`): `update` sets an item's text, state and icon, and
-/// returns whether it shows.
-fn present(entries: Vec<MenuEntry>, update: &impl Fn(&mut MenuItem) -> bool) -> Vec<MenuEntry> {
-    entries
-        .into_iter()
-        .filter_map(|entry| match entry {
-            MenuEntry::Separator => Some(MenuEntry::Separator),
-            MenuEntry::Item(mut item) => {
-                item.submenu = item.submenu.map(|children| present(children, update));
-                update(&mut item).then_some(MenuEntry::Item(item))
-            }
-        })
-        .collect()
 }
 
 /// The lines of the empty editor area (`DefaultEditorEmptyTextProvider`): Search Everywhere, Project

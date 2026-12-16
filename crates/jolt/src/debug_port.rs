@@ -163,6 +163,27 @@ impl State {
                         window.draw(cx).clear(cx);
                     }
                 }
+                "group" => {
+                    // group ID: the action group's entries as popup menus get them, separated by " | ".
+                    fn list(entries: &[jolt_ui::popup_menu::MenuEntry], depth: usize, out: &mut Vec<String>) {
+                        for entry in entries {
+                            match entry {
+                                jolt_ui::popup_menu::MenuEntry::Separator => out.push(format!("{}----", "  ".repeat(depth))),
+                                jolt_ui::popup_menu::MenuEntry::Item(item) => {
+                                    let shortcut = item.shortcut.as_ref().map(|s| format!(" [{s}]")).unwrap_or_default();
+                                    out.push(format!("{}{}: {}{}", "  ".repeat(depth), item.id, item.text, shortcut));
+                                    if let Some(children) = &item.submenu {
+                                        list(children, depth + 1, out);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let id = args.first().ok_or("expected ID")?;
+                    let mut out = Vec::new();
+                    list(&jolt_ui::popup_menu::ActionGroups::entries(id, cx), 0, &mut out);
+                    return Ok(out.join(" | "));
+                }
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
                     let id = args.first().ok_or("expected ID")?;

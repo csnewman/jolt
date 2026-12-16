@@ -9,6 +9,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionMenuItem.kt (toggle icons)
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/LafManagerImpl.kt (OurPopupFactory.fixPopupLocation)
 // - platform/platform-impl/src/com/intellij/ui/WindowRoundedCornersManager.java
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionUpdater.kt (expandGroupChild)
 // - platform/platform-api/src/com/intellij/openapi/keymap/MacKeymapUtil.java (shortcut text)
 
 //! A popup menu, as a right click shows one (`ActionPopupMenu`: a `JBPopupMenu` painted by
@@ -18,7 +19,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored,
     deferred, div, point, px,
 };
@@ -307,10 +308,12 @@ impl PopupMenu {
                     } else {
                         colors.foreground
                     };
-                    let icon_path: Option<SharedString> = match &item.icon {
+                    // The checkmark has its own disabled variant; an action's icon is grayed
+                    // (`ActionMenuItem`: `getDisabledIcon`).
+                    let icon_path: Option<(SharedString, bool)> = match &item.icon {
                         MenuIcon::None | MenuIcon::Unchecked => None,
-                        MenuIcon::Checked => Some(checkmark(theme.is_dark(), item.enabled, selected).into()),
-                        MenuIcon::Path(path) => Some(path.clone()),
+                        MenuIcon::Checked => Some((checkmark(theme.is_dark(), item.enabled, selected).into(), false)),
+                        MenuIcon::Path(path) => Some((path.clone(), !item.enabled)),
                     };
                     let text_x = ITEM_INSET_X + gutter + GAP;
                     let text = |text: SharedString, x: f32, color: Hsla| {
@@ -341,13 +344,13 @@ impl PopupMenu {
                                     .bg(colors.selection),
                             )
                         })
-                        .children(icon_path.map(|path| {
+                        .children(icon_path.map(|(path, disabled)| {
                             // Centered in the gutter (`checkIconRect`).
                             div()
                                 .absolute()
                                 .left(px(ITEM_INSET_X + (GUTTER / 2.).floor() - (ICON_SIZE / 2.).floor()))
                                 .top(px(((ITEM_HEIGHT - ICON_SIZE) / 2.).floor()))
-                                .child(icon(path))
+                                .child(icon(path).disabled(disabled))
                         }))
                         .child(text(item.text.clone(), text_x, foreground));
                     if item.submenu.is_some() {
@@ -490,9 +493,85 @@ fn fit(at: Point<f32>, size: gpui::Size<f32>, bounds: gpui::Size<f32>) -> Point<
     point(at.x.max(0.), at.y.max(0.))
 }
 
+/// Presents a menu's items (`ActionUpdater.expandActionGroup`): `update` sets an item's text, state,
+/// icon and, for a group that computes them, its children, and returns whether it shows. A
+/// submenu left with no items does not show (`hideIfNoVisibleChildren`); one that performs
+/// itself (`isPerformGroup`) is turned into an item by `update` taking its submenu away.
+pub fn present(entries: Vec<MenuEntry>, update: &impl Fn(&mut MenuItem) -> bool) -> Vec<MenuEntry> {
+    entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Separator => Some(MenuEntry::Separator),
+            MenuEntry::Item(mut item) => {
+                if !update(&mut item) {
+                    return None;
+                }
+                if let Some(children) = item.submenu.take() {
+                    let children = present(children, update);
+                    if !children.iter().any(|child| matches!(child, MenuEntry::Item(_))) {
+                        return None;
+                    }
+                    item.submenu = Some(children);
+                }
+                Some(MenuEntry::Item(item))
+            }
+        })
+        .collect()
+}
+
+/// A view's popup menu while it shows (`ActionPopupMenu`): the menu, and the focus it gives back
+/// when it closes.
+#[derive(Default)]
+pub struct ContextMenu {
+    open: Option<(gpui::Entity<PopupMenu>, Option<FocusHandle>, gpui::Subscription)>,
+}
+
+impl ContextMenu {
+    /// Shows `entries` at a window position for the view `V` that keeps this menu (reached through
+    /// `menu`). When an item is chosen, the focus goes back where it was and `on_choose` runs with
+    /// the item's action id.
+    pub fn show<V: 'static>(
+        view: &mut V,
+        menu: fn(&mut V) -> &mut ContextMenu,
+        entries: Vec<MenuEntry>,
+        position: Point<Pixels>,
+        on_choose: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        let popup = cx.new(|cx| PopupMenu::new(entries, position, cx));
+        let previous = window.focused(cx);
+        let subscription = cx.subscribe_in(&popup, window, move |view, _, event, window, cx| {
+            let Some((_, previous, _)) = menu(view).open.take() else { return };
+            if let Some(previous) = previous {
+                window.focus(&previous, cx);
+            }
+            if let PopupMenuEvent::Chosen(id) = event {
+                on_choose(view, id.clone(), window, cx);
+            }
+            cx.notify();
+        });
+        window.focus(&popup.focus_handle(cx), cx);
+        menu(view).open = Some((popup, previous, subscription));
+        cx.notify();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// The menu over the window while it shows.
+    pub fn render(&self, window: &Window) -> Option<impl IntoElement + use<>> {
+        self.open.as_ref().map(|(popup, ..)| overlay(popup, window))
+    }
+}
+
 /// A popup menu over the whole window (`JPopupMenu.show`): a click anywhere outside it closes it
 /// (`MenuSelectionManager.clearSelectedPath`).
-pub fn overlay(menu: &gpui::Entity<PopupMenu>, window: &Window) -> impl IntoElement {
+pub fn overlay(menu: &gpui::Entity<PopupMenu>, window: &Window) -> impl IntoElement + use<> {
     let dismiss = |menu: gpui::Entity<PopupMenu>| move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
         menu.update(cx, |_, cx| cx.emit(PopupMenuEvent::Dismissed));
     };

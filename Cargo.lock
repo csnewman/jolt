@@ -2761,6 +2761,7 @@ dependencies = [
  "gpui_platform",
  "jolt-actions",
  "jolt-editor",
+ "jolt-icons",
  "jolt-settings",
  "jolt-theme",
  "jolt-ui",

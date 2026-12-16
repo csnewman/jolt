@@ -74,10 +74,11 @@ impl ActionSystem {
         registry.apply_placements();
 
         apply_keymap_operations(&mut keymaps, &registry.keymap_operations);
-        let keymap = ResolvedKeymap::resolve(keymap_name, &keymaps).unwrap_or_else(|| {
+        let mut keymap = ResolvedKeymap::resolve(keymap_name, &keymaps).unwrap_or_else(|| {
             log::warn!("no keymap {keymap_name}");
             ResolvedKeymap::default()
         });
+        keymap.bind(&registry.shortcut_bindings);
         Self { registry, keymap }
     }
 }

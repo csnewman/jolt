@@ -1,4 +1,5 @@
-//! Icons from intellij-community's `platform/icons` (and a few plugins), embedded in the binary.
+//! Icons from intellij-community's `platform/icons` (and a few plugins), embedded in the binary:
+//! those listed in `icons.txt`, and those the action descriptors name (`action-icons.txt`).
 //!
 //! Paths follow IntelliJ's layout, for example `expui/general/add.svg`. Dark themes use the
 //! `_dark` variant of an icon when there is one, and a theme's `icons.ColorPalette` can replace
@@ -31,6 +32,21 @@ pub fn load(path: &str, dark: bool) -> Option<Cow<'static, [u8]>> {
         return Some(file.data);
     }
     Icons::get(path).map(|file| file.data)
+}
+
+/// The icon of an action's `icon` attribute (`AllIcons.Actions.MenuCut`): its path, from the map
+/// the sync script writes for the icons the bundled action descriptors name.
+pub fn action_icon(reference: &str) -> Option<&'static str> {
+    static MAP: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        include_str!("../action-icons.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split_once('='))
+            .collect()
+    })
+    .get(reference)
+    .copied()
 }
 
 /// The paths of all bundled icon files, `_dark` variants included.
