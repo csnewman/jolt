@@ -7,6 +7,12 @@
 // - platform/vcs-log/impl/shared/src/com/intellij/vcs/log/paint/PaintParameters.java
 // - platform/util/src/com/intellij/util/text/DateFormatUtil.java (formatPrettyDateTime)
 // - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesTreeModel.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/render/LabelPainter.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/render/LabelIcon.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/render/TagPainter.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/SimpleRefGroup.kt
+// - plugins/git4idea/backend/src/log/GitRefManager.kt (groupForTable)
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/highlighters/MergeCommitsHighlighter.java
 
 //! The Git tool window's Log tab (`MainFrame`): the branches at the left, the commits with their
 //! graph in the middle, and the selected commit's changes and details at the right.
@@ -27,12 +33,11 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::log_graph::{self, Row as GraphRow};
 
-/// `VcsLogGraphTable`'s row height for the 13 pixel font, and the graph's scale from
-/// `PaintParameters`' 22 pixel rows.
+/// `VcsLogGraphTable`'s row height for the 13 pixel font, and the graph's unaligned lane width
+/// and text gap from `PaintParameters`' 22 pixel rows (see [`GraphMetrics`] for the painted
+/// sizes).
 const ROW_HEIGHT: f32 = 26.;
 const ELEMENT_WIDTH: f32 = 16. * ROW_HEIGHT / 22.;
-const LINE_WIDTH: f32 = 1.5 * ROW_HEIGHT / 22.;
-const CIRCLE_RADIUS: f32 = 4. * ROW_HEIGHT / 22.;
 const GRAPH_TEXT_GAP: f32 = 2. * ROW_HEIGHT / 22.;
 /// The graph's left offset in the subject column, as measured on the reference build.
 const GRAPH_X: f32 = 8.;
@@ -40,12 +45,41 @@ const GRAPH_X: f32 = 8.;
 const AUTHOR_WIDTH: f32 = 129.;
 const DATE_WIDTH: f32 = 151.;
 const CELL_INSET: f32 = 3.;
-/// The parts' widths: the toolbar strip, the branches, the details.
+/// The parts' widths: the toolbar strip, the branches (the splitter's 384 pixel part less its
+/// line at the left), the details.
 const STRIP_WIDTH: f32 = 38.;
-const BRANCHES_WIDTH: f32 = 384.;
+const BRANCHES_WIDTH: f32 = 383.;
 const DETAILS_WIDTH: f32 = 268.;
 /// The filter bar above the table.
 const FILTER_HEIGHT: f32 = 37.;
+
+/// A commit's reference label (`GitRefManager.groupForTable` in the default compact view, tag
+/// names hidden): the group's name, empty for tags, and the colors of its tags, one per type of
+/// reference, twice for a type with several (`SimpleRefGroup.getColors`).
+struct RefLabel {
+    name: String,
+    colors: Vec<RefColor>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefColor {
+    Head,
+    LocalBranch,
+    RemoteBranch,
+    Tag,
+}
+
+impl RefColor {
+    /// `GitRefManager`'s colors.
+    fn color(self, theme: &jolt_ui::Theme) -> Hsla {
+        match self {
+            RefColor::Head => theme.color_or("VersionControl.GitLog.headIconColor", 0xF5D273),
+            RefColor::LocalBranch => theme.color_or("VersionControl.GitLog.localBranchIconColor", 0x5FAD65),
+            RefColor::RemoteBranch => theme.color_or("VersionControl.GitLog.remoteBranchIconColor", 0xB589EC),
+            RefColor::Tag => theme.color_or("VersionControl.GitLog.tagIconColor", 0x868A91),
+        }
+    }
+}
 
 pub struct GitLogView {
     repository: Option<Repository>,
@@ -121,6 +155,43 @@ impl GitLogView {
 
     /// The references of a commit, in the order the log shows them: the current branch, other
     /// local branches, remote branches, then tags.
+    /// The label of a commit's references (`groupForTable` with `SimpleRefGroup.buildGroups`,
+    /// compact): one group named after the current branch, or else the first reference when it
+    /// is a branch, holding them all with `HEAD` first.
+    fn ref_label(&self, hash: &str) -> Option<RefLabel> {
+        let refs = self.refs_of(hash);
+        let head = self.head.as_deref() == Some(hash);
+        if refs.is_empty() && !head {
+            return None;
+        }
+        let name = match refs.first() {
+            Some(first) if first.kind != RefKind::Tag => first.name.clone(),
+            _ => String::new(),
+        };
+        let mut types: Vec<RefColor> = Vec::new();
+        if head {
+            types.push(RefColor::Head);
+        }
+        types.extend(refs.iter().map(|r| match r.kind {
+            RefKind::LocalBranch => RefColor::LocalBranch,
+            RefKind::RemoteBranch => RefColor::RemoteBranch,
+            RefKind::Tag => RefColor::Tag,
+        }));
+        let mut colors = Vec::new();
+        let mut seen: Vec<RefColor> = Vec::new();
+        for color in &types {
+            if seen.contains(color) {
+                continue;
+            }
+            seen.push(*color);
+            colors.push(*color);
+            if types.iter().filter(|other| *other == color).count() > 1 {
+                colors.push(*color);
+            }
+        }
+        Some(RefLabel { name, colors })
+    }
+
     fn refs_of(&self, hash: &str) -> Vec<&Ref> {
         let mut refs: Vec<&Ref> = self.refs.iter().filter(|r| r.target == hash).collect();
         refs.sort_by_key(|r| (self.current_branch.as_deref() != Some(r.name.as_str()) || r.kind != RefKind::LocalBranch, r.kind, r.name.clone()));
@@ -412,17 +483,21 @@ impl GitLogView {
             .into_any_element()
     }
 
-    fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_table(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
         let foreground = tree::foreground(theme);
-        let grey = window_theme::info_foreground(theme);
+        // `MergeCommitsHighlighter`: merge commits in the unmatched color, in every column.
+        let merge_foreground = theme.color_or("VersionControl.Log.Commit.unmatchedForeground", 0x606060);
         let current_branch = theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336);
+        let table_background = jolt_ui::current_theme::tool_window::background(theme);
         let selection = theme.color_or("Table.selectionBackground", 0x2E436E);
-        let saturation = theme.int("VersionControl.Log.Graph.saturation", 0) as f32;
-        let (saturation, brightness) = if saturation > 0. { (saturation, 0.65) } else { (0.4, 0.65) };
-        let text_x = GRAPH_X + self.lanes as f32 * ELEMENT_WIDTH + GRAPH_TEXT_GAP;
+        // `DefaultColorGenerator`: the theme's saturation and brightness, as floats.
+        let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
+        let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
+        // `GraphCommitCellUtil.getGraphWidth`: the lanes' and the gap's widths, each truncated.
+        let text_x = GRAPH_X + (self.lanes as f32 * ELEMENT_WIDTH).floor() + GRAPH_TEXT_GAP.floor();
         let now = Local::now();
         let rows: Vec<AnyElement> = self
             .commits
@@ -431,8 +506,8 @@ impl GitLogView {
             .map(|(index, commit)| {
                 let graph = self.graph.get(index).cloned();
                 let is_head = self.head.as_deref() == Some(commit.hash.as_str());
-                let is_merge = commit.parents.len() > 1;
-                let refs: Vec<SharedString> = self.refs_of(&commit.hash).iter().map(|r| SharedString::from(r.name.clone())).collect();
+                let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
+                let label = self.ref_label(&commit.hash);
                 let background = if self.selected == Some(index) {
                     Some(selection)
                 } else if self.on_current_branch.contains(&index) {
@@ -440,6 +515,7 @@ impl GitLogView {
                 } else {
                     None
                 };
+                let row_background = background.unwrap_or(table_background);
                 let is_me = self.me.as_deref() == Some(commit.author.as_str());
                 let date = pretty_date(commit.author_time, &now);
                 div()
@@ -457,7 +533,9 @@ impl GitLogView {
                             .h_full()
                             .overflow_hidden()
                             .children(graph.map(|graph| {
-                                canvas(|_, _, _| {}, move |bounds, _, window, _| paint_graph_row(&graph, is_head, bounds, saturation, brightness, window))
+                                canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                                    paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
+                                })
                                     .absolute()
                                     .left(px(GRAPH_X))
                                     .top_0()
@@ -467,15 +545,16 @@ impl GitLogView {
                             .child(
                                 div()
                                     .absolute()
-                                    .left(px(text_x.round()))
-                                    .right(px(8.))
+                                    .left(px(text_x))
+                                    .right_0()
                                     .top(metrics.top_for_baseline(baseline))
                                     .line_height(metrics.line_height())
-                                    .flex()
+                                    .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .child(div().flex_1().min_w_0().overflow_hidden().text_color(if is_merge { grey } else { foreground }).child(commit.subject.clone()))
-                                    .children(refs.into_iter().map(|name| div().ml(px(8.)).flex_none().text_color(grey).child(name))),
-                            ),
+                                    .text_color(row_foreground)
+                                    .child(commit.subject.clone()),
+                            )
+                            .children(label.map(|label| render_label(label, background.unwrap_or(table_background), window, cx))),
                     )
                     .child(
                         div()
@@ -490,7 +569,7 @@ impl GitLogView {
                                     .top(metrics.top_for_baseline(baseline))
                                     .line_height(metrics.line_height())
                                     .whitespace_nowrap()
-                                    .text_color(foreground)
+                                    .text_color(row_foreground)
                                     .when(is_me, |text| text.font_weight(FontWeight::SEMIBOLD))
                                     .child(commit.author.clone()),
                             ),
@@ -503,7 +582,7 @@ impl GitLogView {
                                 .top(metrics.top_for_baseline(baseline))
                                 .line_height(metrics.line_height())
                                 .whitespace_nowrap()
-                                .text_color(foreground)
+                                .text_color(row_foreground)
                                 .child(date),
                         ),
                     )
@@ -611,7 +690,7 @@ fn files_count(count: usize) -> String {
 }
 
 impl Render for GitLogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let divider = theme.color_or("OnePixelDivider.background", 0x26282C);
         let info = window_theme::info_foreground(theme);
@@ -622,7 +701,7 @@ impl Render for GitLogView {
         let strip = self.render_strip();
         let branches = self.render_branches(cx);
         let filters = self.render_filters(cx);
-        let table = self.render_table(cx);
+        let table = self.render_table(window, cx);
         let details = self.render_details(cx);
         div()
             .size_full()
@@ -638,16 +717,186 @@ impl Render for GitLogView {
     }
 }
 
-/// `SimpleGraphCellPainter`: the row's edge halves, then its node; the HEAD commit's node is a
-/// ring around a dot.
-fn paint_graph_row(row: &GraphRow, is_head: bool, bounds: Bounds<Pixels>, saturation: f32, brightness: f32, window: &mut Window) {
+/// The label at the subject cell's right end (`LabelPainter.paint`, right-aligned): 4 pixels in,
+/// the tags icon, a pixel, the name in the reference font (the label font a point smaller), and
+/// 4 pixels, over the row's background so it covers the subject's end.
+fn render_label(label: RefLabel, background: Hsla, window: &Window, cx: &App) -> AnyElement {
+    const LEFT_PADDING: f32 = 4.;
+    const RIGHT_PADDING: f32 = 4.;
+    const ICON_TEXT_PADDING: f32 = 1.;
+    let theme = cx.theme();
+    let size = theme.ui_font_size - px(1.);
+    let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+    // `calculatePresentation`: the icon is as tall as the font.
+    let icon_size = metrics.height as f32;
+    let icon_width = label_icon_width(icon_size, label.colors.len());
+    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+    let text_width = if label.name.is_empty() {
+        0.
+    } else {
+        ICON_TEXT_PADDING + f32::from(jolt_ui::text_metrics::java_string_width(&label.name, &font, size, window))
+    };
+    let width = LEFT_PADDING + icon_width + text_width + RIGHT_PADDING;
+    let colors: Vec<Hsla> = label.colors.iter().map(|color| color.color(theme)).collect();
+    let foreground = theme.color_or("VersionControl.Log.Commit.Reference.foreground", 0x909090);
+    let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
+    let icon_y = ((ROW_HEIGHT - icon_size) / 2.).floor();
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .w(px(width))
+        .h_full()
+        .bg(background)
+        .child(
+            canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                let origin = point(bounds.origin.x + px(LEFT_PADDING), bounds.origin.y + px(icon_y));
+                paint_label_icon(origin, icon_size, &colors, background, window);
+            })
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .when(!label.name.is_empty(), |label_div| {
+            label_div.child(
+                div()
+                    .absolute()
+                    .left(px(LEFT_PADDING + icon_width + ICON_TEXT_PADDING))
+                    .top(metrics.top_for_baseline(baseline))
+                    .line_height(metrics.line_height())
+                    .text_size(size)
+                    .whitespace_nowrap()
+                    .text_color(foreground)
+                    .child(label.name),
+            )
+        })
+        .into_any_element()
+}
+
+/// `LabelIcon.getWidth`: a tag for the first color and 2 units (of 6.25 to the height) for each
+/// more.
+fn label_icon_width(size: f32, count: usize) -> f32 {
+    let scale = size / 6.25;
+    ((6.25 + 2. * (count.max(1) - 1) as f32) * scale).round()
+}
+
+/// `LabelIcon.paintTagsForNewUi`: the tags from the last color to the first, each one further
+/// right, a background colored tag cutting the outline between two, the front one with a dot.
+fn paint_label_icon(origin: gpui::Point<Pixels>, size: f32, colors: &[Hsla], background: Hsla, window: &mut Window) {
+    let scale = size / 6.25;
+    let count = colors.len();
+    for i in 0..count {
+        let color = colors[count - 1 - i];
+        paint_tag(origin, scale * 2. * i as f32, i == count - 1, background, color, size, window);
+        if i != count - 1 {
+            let x0 = scale * 2. * i as f32 + 2. * scale - 2f32.sqrt();
+            paint_tag(origin, x0, false, background, background, size, window);
+        }
+    }
+}
+
+/// `TagPainter.paintTag`: the tag outline of `expui/vcs/currentBranch.svg` scaled to `size`,
+/// filled with the background and drawn in the tag's color, with an optional dot.
+fn paint_tag(origin: gpui::Point<Pixels>, offset: f32, dot: bool, background: Hsla, color: Hsla, size: f32, window: &mut Window) {
+    let s = size / 16.;
+    let at = |x: f32, y: f32| point(origin.x + px(x * s + offset), origin.y + px(y * s));
+    let outline = |mut path: gpui::PathBuilder| {
+        path.move_to(at(13.4495, 7.5001));
+        path.line_to(at(7.01028, 13.9394));
+        path.cubic_bezier_to(at(6.30317, 13.9394), at(6.81502, 14.1347), at(6.49843, 14.1347));
+        path.line_to(at(2.06053, 9.69679));
+        path.cubic_bezier_to(at(2.06053, 8.98968), at(1.86527, 9.50152), at(1.86527, 9.18494));
+        path.line_to(at(8.49978, 2.55035));
+        path.cubic_bezier_to(at(8.92404, 2.40893), at(8.61106, 2.43907), at(8.76824, 2.38667));
+        path.line_to(at(12.6363, 2.93926));
+        path.cubic_bezier_to(at(13.0606, 3.36352), at(12.8563, 2.97069), at(13.0292, 3.14354));
+        path.line_to(at(13.5909, 7.07584));
+        path.cubic_bezier_to(at(13.4495, 7.5001), at(13.6132, 7.23163), at(13.5608, 7.38882));
+        path.close();
+        path.build()
+    };
+    if let Ok(path) = outline(gpui::PathBuilder::fill()) {
+        window.paint_path(path, background);
+    }
+    if let Ok(path) = outline(gpui::PathBuilder::stroke(px(s))) {
+        window.paint_path(path, color);
+    }
+    if dot {
+        let (cx, cy, r) = (10.5 * s + offset, 5.5 * s, s);
+        window.paint_quad(
+            gpui::fill(Bounds::new(point(origin.x + px(cx - r), origin.y + px(cy - r)), gpui::size(px(2. * r), px(2. * r))), color)
+                .corner_radii(px(r)),
+        );
+    }
+}
+
+/// `SimpleGraphCellPainter.MyPainter`'s sizes for a row: `PaintParameters`' values for the row
+/// height, aligned to whole device pixels (`PaintUtil.alignToInt`, rounding down, odd where the
+/// painter asks for it).
+struct GraphMetrics {
+    element_width: f32,
+    element_center: f32,
+    row_center: f32,
+    line: f32,
+    circle_diameter: f32,
+    circle_radius: f32,
+    /// `HeadNodePainter`: the outer circle and the rings' width.
+    head_diameter: f32,
+    head_radius: f32,
+    head_delta: f32,
+}
+
+impl GraphMetrics {
+    fn new(scale: f32) -> Self {
+        let align = |value: f32, odd: bool| {
+            let mut device = (value * scale).floor();
+            if odd && device % 2. == 0. {
+                device -= 1.;
+            }
+            device / scale
+        };
+        let scaled = |value: f32| value * ROW_HEIGHT / 22.;
+        let circle_diameter = align(2. * scaled(4.), true);
+        let head_diameter = align(2. * scaled(4. + 2.), true);
+        Self {
+            element_width: align(scaled(16.), true),
+            element_center: align(scaled(16.) / 2., false),
+            row_center: align(ROW_HEIGHT / 2., true),
+            line: align(scaled(1.5), true).max(1. / scale),
+            circle_diameter,
+            circle_radius: align(circle_diameter / 2., false),
+            head_diameter,
+            head_radius: align(head_diameter / 2., false),
+            head_delta: align(scaled(2.), false),
+        }
+    }
+}
+
+/// `SimpleGraphCellPainter`: the row's edge halves, then its node; the HEAD commit's node is
+/// `HeadNodePainter`'s circle, ring of the row's background and dot.
+fn paint_graph_row(
+    row: &GraphRow,
+    is_head: bool,
+    bounds: Bounds<Pixels>,
+    background: Hsla,
+    saturation: f32,
+    brightness: f32,
+    window: &mut Window,
+) {
+    let scale = window.scale_factor();
+    let m = GraphMetrics::new(scale);
+    // Java2D's stroke normalization: a line an odd number of device pixels wide is moved half a
+    // pixel, onto a whole column of pixels.
+    let nudge = if (m.line * scale).round() as i32 % 2 == 1 { 0.5 / scale } else { 0. };
     let color = |id: i32| -> Hsla {
         let (r, g, b) = log_graph::color(id, saturation, brightness);
         gpui::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
     };
-    let x = |position: usize| f32::from(bounds.origin.x) + ELEMENT_WIDTH * position as f32 + ELEMENT_WIDTH / 2.;
+    let left = f32::from(bounds.origin.x);
     let top = f32::from(bounds.origin.y);
-    let center = top + ROW_HEIGHT / 2.;
+    let x = |position: usize| left + m.element_width * position as f32 + m.element_center;
+    let center = top + m.row_center;
     for edge in &row.edges {
         let (x1, y1) = (x(edge.from), center);
         let (x2, y2) = if edge.from == edge.to {
@@ -656,29 +905,32 @@ fn paint_graph_row(row: &GraphRow, is_head: bool, bounds: Bounds<Pixels>, satura
             // Slanted halves reach the other row's center, clipped by the row.
             (x(edge.to), if edge.down { center + ROW_HEIGHT } else { center - ROW_HEIGHT })
         };
-        let mut path = gpui::PathBuilder::stroke(px(LINE_WIDTH));
-        path.move_to(point(px(x1), px(y1)));
-        path.line_to(point(px(x2), px(y2)));
+        let mut path = gpui::PathBuilder::stroke(px(m.line));
+        // Across only: the rows' clips meet at whole pixels, where Java2D's round caps join them.
+        path.move_to(point(px(x1 + nudge), px(y1)));
+        path.line_to(point(px(x2 + nudge), px(y2)));
         if let Ok(path) = path.build() {
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| window.paint_path(path, color(edge.color)));
         }
     }
     let node_color = color(row.node_color);
     let (cx, cy) = (x(row.node), center);
+    let circle = |x: f32, y: f32, diameter: f32, color: Hsla, window: &mut Window| {
+        window.paint_quad(
+            gpui::fill(Bounds::new(point(px(x), px(y)), gpui::size(px(diameter), px(diameter))), color).corner_radii(px(diameter / 2.)),
+        );
+    };
     if is_head {
-        let mut ring = gpui::PathBuilder::stroke(px(LINE_WIDTH));
-        let r = CIRCLE_RADIUS + 1.;
-        ring.move_to(point(px(cx + r), px(cy)));
-        ring.arc_to(point(px(r), px(r)), px(0.), false, true, point(px(cx - r), px(cy)));
-        ring.arc_to(point(px(r), px(r)), px(0.), false, true, point(px(cx + r), px(cy)));
-        if let Ok(path) = ring.build() {
-            window.paint_path(path, node_color);
+        let (mut x0, mut y0, mut diameter) = (cx - m.head_radius, cy - m.head_radius, m.head_diameter);
+        circle(x0, y0, diameter, node_color, window);
+        for fill in [background, node_color] {
+            diameter -= 2. * m.head_delta;
+            x0 += m.head_delta;
+            y0 += m.head_delta;
+            circle(x0, y0, diameter, fill, window);
         }
-        let dot = CIRCLE_RADIUS / 2.;
-        window.paint_quad(gpui::fill(Bounds::new(point(px(cx - dot), px(cy - dot)), gpui::size(px(dot * 2.), px(dot * 2.))), node_color).corner_radii(px(dot)));
     } else {
-        let r = CIRCLE_RADIUS;
-        window.paint_quad(gpui::fill(Bounds::new(point(px(cx - r), px(cy - r)), gpui::size(px(r * 2.), px(r * 2.))), node_color).corner_radii(px(r)));
+        circle(cx - m.circle_radius, cy - m.circle_radius, m.circle_diameter, node_color, window);
     }
 }
 
