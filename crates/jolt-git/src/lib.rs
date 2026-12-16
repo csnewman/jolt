@@ -278,6 +278,34 @@ impl Repository {
         Ok(refs)
     }
 
+    /// The files a commit changed against its first parent (`GitCommittedChangeList`), from
+    /// `git show --name-status`.
+    pub fn commit_changes(&self, hash: &str) -> Result<Vec<Change>> {
+        let output = self.run(self.git().args(["show", "--format=", "--name-status", "-z", "-M", "--first-parent", "-m", hash]))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut parts = text.split('\0').filter(|part| !part.is_empty());
+        let mut changes = Vec::new();
+        while let Some(code) = parts.next() {
+            let code = code.trim_start_matches('\n');
+            let status = match code.chars().next() {
+                Some('A') => FileStatus::Added,
+                Some('D') => FileStatus::Deleted,
+                Some('U') => FileStatus::Conflict,
+                Some(_) => FileStatus::Modified,
+                None => continue,
+            };
+            let renamed = code.starts_with('R') || code.starts_with('C');
+            let first = parts.next().unwrap_or_default();
+            let (path, old_path) = if renamed {
+                (parts.next().unwrap_or_default().to_owned(), Some(PathBuf::from(first)))
+            } else {
+                (first.to_owned(), None)
+            };
+            changes.push(Change { path: PathBuf::from(path), status, old_path });
+        }
+        Ok(changes)
+    }
+
     /// `git config user.name`: who "me" is, whose commits the log shows in bold.
     pub fn user_name(&self) -> Option<String> {
         let output = self.run(self.git().args(["config", "user.name"])).ok()?;

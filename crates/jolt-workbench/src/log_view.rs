@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Bounds, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px,
 };
 use jolt_git::{Commit, Ref, RefKind, Repository};
@@ -59,13 +59,19 @@ pub struct GitLogView {
     /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
     on_current_branch: HashSet<usize>,
     selected: Option<usize>,
+    /// The selected commit's changes, once read.
+    selected_changes: Option<Vec<jolt_git::Change>>,
     collapsed: HashSet<String>,
     error: Option<SharedString>,
+    root_name: String,
 }
 
 impl GitLogView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let mut view = Self {
+            root_name,
+            selected_changes: None,
             repository: Repository::discover(&root),
             commits: Vec::new(),
             refs: Vec::new(),
@@ -160,6 +166,58 @@ impl GitLogView {
                 stack.extend(&parents[row]);
             }
         }
+    }
+
+    /// Selects a commit and reads its changes (`VcsLogChangesBrowser`).
+    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.selected = Some(row);
+        self.selected_changes = None;
+        cx.notify();
+        let (Some(repository), Some(commit)) = (self.repository.clone(), self.commits.get(row)) else { return };
+        let hash = commit.hash.clone();
+        let task = cx.background_spawn(async move { repository.commit_changes(&hash) });
+        cx.spawn(async move |this, cx| {
+            let changes = task.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if this.selected == Some(row) {
+                    this.selected_changes = Some(changes);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The changes as `ChangesTree` groups them by directory under the project's node: each
+    /// row's depth, icon, name, color and grey suffix.
+    fn change_rows(&self, changes: &[jolt_git::Change], cx: &App) -> Vec<(usize, &'static str, String, Hsla, String)> {
+        let theme = cx.theme();
+        let foreground = tree::foreground(theme);
+        let mut rows = vec![(1, nodes::MODULE, self.root_name.clone(), foreground, format!(" \u{2009}{} \u{2009}{}", files_count(changes.len()), self.root_name))];
+        // Directories, each with the files directly in it, sorted.
+        let mut directories: BTreeMap<String, Vec<&jolt_git::Change>> = BTreeMap::new();
+        for change in changes {
+            let parent = change.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            directories.entry(parent).or_default().push(change);
+        }
+        for (directory, files) in directories {
+            let depth = if directory.is_empty() {
+                2
+            } else {
+                rows.push((2, nodes::FOLDER, directory.clone(), foreground, format!(" \u{2009}{}", files_count(files.len()))));
+                3
+            };
+            let mut files = files;
+            files.sort_by_key(|change| change.path.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+            for change in files {
+                let name = change.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let icon_path = crate::project_view::file_icon(&name);
+                let icon_path = if icon_path == jolt_ui::icons::file_types::ANY_TYPE { jolt_ui::icons::file_types::TEXT } else { icon_path };
+                rows.push((depth, icon_path, name, crate::commit_view::status_color(Some(change.status), theme), String::new()));
+            }
+        }
+        rows
     }
 
     fn render_strip(&self) -> AnyElement {
@@ -449,10 +507,7 @@ impl GitLogView {
                                 .child(date),
                         ),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.selected = Some(index);
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(index, cx)))
                     .into_any_element()
             })
             .collect();
@@ -462,42 +517,97 @@ impl GitLogView {
     fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let info = window_theme::info_foreground(theme);
+        let foreground = tree::foreground(theme);
+        let link = theme.color_or("Link.activeForeground", 0x71A1FE);
         let divider = theme.color_or("OnePixelDivider.background", 0x26282C);
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        let baseline = metrics.colored_component_baseline(24);
         let selected = self.selected.and_then(|row| self.commits.get(row));
+        let editor_font = theme.editor_font();
+        let changes: AnyElement = match (&self.selected_changes, selected) {
+            (Some(changes), Some(_)) => {
+                let rows = self.change_rows(changes, cx);
+                div()
+                    .pt(px(7.))
+                    .children(rows.into_iter().map(|(depth, icon_path, name, color, suffix)| {
+                        let x = 34. + 19.5 * (depth as f32 - 1.);
+                        div()
+                            .relative()
+                            .h(px(24.))
+                            .when(depth < 3 && !suffix.is_empty(), |row| {
+                                row.child(div().absolute().left(px(x - 15.)).top(px(4.)).child(icon(general::CHEVRON_DOWN)))
+                            })
+                            .child(div().absolute().left(px(x)).top(px(4.)).child(icon(icon_path)))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(x + 18.))
+                                    .top(metrics.top_for_baseline(baseline))
+                                    .line_height(metrics.line_height())
+                                    .flex()
+                                    .whitespace_nowrap()
+                                    .child(div().text_color(color).child(name))
+                                    .child(div().text_color(info).child(suffix)),
+                            )
+                    }))
+                    .into_any_element()
+            }
+            (None, Some(_)) => div().into_any_element(),
+            _ => div().size_full().flex().items_center().justify_center().text_color(info).child("Select commit to view changes").into_any_element(),
+        };
+        let button = |id: &'static str, path: &'static str| {
+            div().w(px(26.)).h(px(24.)).flex().items_center().justify_center().child(ActionButton::new(id, path))
+        };
+        // The changes browser's toolbar (`VcsLogChangesBrowser`): diff, revert and view options,
+        // then expand and collapse at the right.
+        let toolbar = div()
+            .flex_none()
+            .h(px(34.))
+            .px(px(7.))
+            .py(px(5.))
+            .flex()
+            .child(button("log-diff", "expui/vcs/diff.svg"))
+            .child(button("log-revert", "expui/vcs/revert.svg"))
+            .child(button("log-view-options", "expui/general/show.svg"))
+            .child(div().flex_1())
+            .child(button("log-expand", general::EXPAND_ALL))
+            .child(button("log-collapse", general::COLLAPSE_ALL));
         div()
             .flex_none()
             .w(px(DETAILS_WIDTH))
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div().flex_1().min_h_0().flex().items_center().justify_center().text_color(info).child(match selected {
-                    Some(_) => "Changes are loading".to_string(),
-                    None => "Select commit to view changes".to_string(),
-                }),
-            )
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().child(changes))
             .child(div().flex_none().h(px(1.)).bg(divider))
             .child(
                 div()
                     .flex_none()
                     .h(px(85.))
-                    .p(px(8.))
+                    .px(px(14.))
+                    .py(px(12.))
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
                     .text_color(info)
                     .when_some(selected, |details, commit| {
+                        // `CommitDetailsPanel`: the message in the editor font, then the hash and
+                        // the author with a link to the email and the date.
+                        let date = Local.timestamp_opt(commit.author_time, 0).single().map(|d| d.format("%d/%m/%Y at %-I:%M %P").to_string()).unwrap_or_default();
                         details
-                            .items_start()
-                            .justify_start()
-                            .child(div().text_color(tree::foreground(theme)).child(commit.subject.clone()))
-                            .child(div().child(format!("{} {} <{}>", &commit.hash[..8.min(commit.hash.len())], commit.author, commit.author_email)))
+                            .child(div().font(editor_font.clone()).font_weight(FontWeight::BOLD).text_color(foreground).child(commit.subject.clone()))
+                            .child(div().mt(px(12.)).text_color(foreground).child(format!("{} {}", &commit.hash[..8.min(commit.hash.len())], commit.author)))
+                            .child(div().flex().child(div().text_color(link).child(format!("<{}>", commit.author_email))).child(div().text_color(foreground).child(format!(" on {date}"))))
                     })
-                    .when(selected.is_none(), |details| details.child("Commit details")),
+                    .when(selected.is_none(), |details| details.items_center().justify_center().child("Commit details")),
             )
             .into_any_element()
     }
+}
+
+/// `changes.nodetitle.changecount`.
+fn files_count(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "file" } else { "files" })
 }
 
 impl Render for GitLogView {

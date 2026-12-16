@@ -561,7 +561,7 @@ fn presentable_parent(root: &Path, path: &Path) -> String {
 }
 
 /// `FileStatus.getColor`: the scheme's `FILESTATUS_*` colors; unversioned files are `UNKNOWN`.
-fn status_color(status: Option<FileStatus>, theme: &jolt_ui::Theme) -> Hsla {
+pub(crate) fn status_color(status: Option<FileStatus>, theme: &jolt_ui::Theme) -> Hsla {
     let (key, fallback) = match status {
         Some(FileStatus::Modified) => ("FILESTATUS_MODIFIED", 0x6C95EB),
         Some(FileStatus::Added) => ("FILESTATUS_ADDED", 0x5FB865),
