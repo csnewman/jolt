@@ -14,13 +14,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ContentMask, Context, FocusHandle, Focusable, Font, FontFeatures, Hsla, InteractiveElement,
+    App, AppContext as _, Bounds, ContentMask, Context, Entity, FocusHandle, Focusable, Font, FontFeatures, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
     SharedString, ShapedLine, Styled, TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
 };
+use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use jolt_ui::{ActiveTheme, FontMetrics, Theme, hsla};
 
 use crate::document::Document;
+use crate::error_stripe::{self, ErrorStripe};
 use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
 
@@ -34,6 +36,13 @@ const CARET_WIDTH: f32 = 2.;
 const BLINK_PERIOD: Duration = Duration::from_millis(500);
 /// `editor.gutter.linenumber.font.size.delta`'s default.
 const LINE_NUMBER_FONT_SIZE_DELTA: f32 = -1.;
+/// `editor.virtual.lines`: empty lines the editor can scroll past the end (`getAdditionalLinesCount`).
+const VIRTUAL_LINES: f32 = 5.;
+/// `EditorSettingsState.myAdditionalColumnsCount`: columns it can scroll past the widest line.
+const ADDITIONAL_COLUMNS: f32 = 3.;
+/// The room `EditorMarkupModelImpl` keeps above the error stripe for the inspection widget
+/// (`statusIconSize`), which is not ported yet.
+const STATUS_PANEL_HEIGHT: Pixels = px(18.);
 /// Lines longer than this are shaped only where they are visible, treating each character as
 /// one column; a minified file's single line can be megabytes long.
 const LONG_LINE: usize = 4096;
@@ -52,8 +61,10 @@ pub struct Editor {
     caret: Position,
     caret_shown: bool,
     blink_epoch: usize,
-    /// The bounds of the last paint and the widest line painted then, for scrolling.
+    /// The bounds of the last paint and the widest line painted so far, for scrolling.
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
+    stripe: Entity<ErrorStripe>,
+    horizontal: Entity<Scrollbar>,
 }
 
 impl Focusable for Editor {
@@ -102,6 +113,8 @@ struct Frame {
     number_font_size: Pixels,
     number_metrics: FontMetrics,
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
+    vertical_range: Rc<Cell<ScrollRange>>,
+    horizontal_range: Rc<Cell<ScrollRange>>,
 }
 
 impl Editor {
@@ -113,6 +126,37 @@ impl Editor {
             cx.notify();
         })
         .detach();
+        let this = cx.weak_entity();
+        let line_height = Self::metrics(cx).line_height_px();
+        let stripe = cx.new(|_| {
+            let this = this.clone();
+            ErrorStripe::new(
+                // `EditorScrollableIncrementProvider`: pages end on whole lines.
+                move |range, up| {
+                    let (y, h, lh) = (f32::from(range.offset), f32::from(range.viewport), f32::from(line_height));
+                    px(if up { y - lh * ((y - h) / lh).floor() } else { lh * ((y + h) / lh).floor() - y })
+                },
+                move |offset, _, cx| {
+                    this.update(cx, |editor, cx| {
+                        editor.scroll.y = offset;
+                        editor.clamp_scroll(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+        });
+        let horizontal = cx.new(|_| {
+            let this = this.clone();
+            Scrollbar::new(Axis::Horizontal, true, move |offset, _, cx| {
+                this.update(cx, |editor, cx| {
+                    editor.scroll.x = offset;
+                    editor.clamp_scroll(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
         Self {
             document,
             focus_handle,
@@ -121,6 +165,8 @@ impl Editor {
             caret_shown: true,
             blink_epoch: 0,
             painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
+            stripe,
+            horizontal,
         }
     }
 
@@ -187,13 +233,10 @@ impl Editor {
     fn clamp_scroll(&mut self, cx: &App) {
         let metrics = Self::metrics(cx);
         let (bounds, widest) = self.painted.get();
-        // Without the "additional page at bottom" option (off by default), the view ends with the
-        // last line (`EditorSizeManager.getPreferredHeight`).
-        let content_height = metrics.line_height_px() * self.document.line_count() as f32;
-        let max_y = (content_height - bounds.size.height).max(px(0.));
-        let max_x = (widest + px(metrics.space_width) - bounds.size.width / 2.).max(self.scroll.x.min(widest)).max(px(0.));
-        self.scroll.y = self.scroll.y.clamp(px(0.), max_y);
-        self.scroll.x = self.scroll.x.clamp(px(0.), max_x);
+        let gutter = gutter_layout(&self.document, cx);
+        let range = scroll_ranges(&self.document, &metrics, bounds, widest, px(gutter.width), self.scroll);
+        self.scroll.y = self.scroll.y.clamp(px(0.), range.0.max_offset());
+        self.scroll.x = self.scroll.x.clamp(px(0.), range.1.max_offset());
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -264,6 +307,8 @@ impl Editor {
             number_font_size,
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
             painted: self.painted.clone(),
+            vertical_range: self.stripe.read(cx).range(),
+            horizontal_range: self.horizontal.read(cx).range(),
         }
     }
 }
@@ -271,15 +316,51 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.frame(window, cx);
+        let gutter = gutter_layout(&self.document, cx);
+        let (stripe, horizontal) = (self.stripe.clone(), self.horizontal.clone());
+        let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
+        let horizontal_space = self.horizontal.read(cx).takes_space(cx);
         div()
             .id("editor")
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full()
             .overflow_hidden()
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(move |_, _, cx| {
+                stripe.update(cx, |stripe, cx| stripe.pane_mouse_moved(cx));
+                horizontal.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
+            })
             .on_key_down(cx.listener(Self::on_key_down))
-            .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| frame.paint(bounds, window, cx)).size_full())
+            // In the legacy style the horizontal bar is opaque and takes its height from the view.
+            .child(
+                div()
+                    .size_full()
+                    .pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
+                    .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| frame.paint(bounds, window, cx)).size_full()),
+            )
+            // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
+            // text below the status panel; the horizontal bar from the gutter to the stripe over
+            // the text, or to the edge below it when opaque.
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(STATUS_PANEL_HEIGHT)
+                    .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
+                    .w(error_stripe::WIDTH)
+                    .child(self.stripe.clone()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(gutter.width))
+                    .right(if legacy { px(0.) } else { error_stripe::WIDTH })
+                    .bottom_0()
+                    .h(scrollbar::THICKNESS)
+                    .child(self.horizontal.clone()),
+            )
     }
 }
 
@@ -374,7 +455,13 @@ impl Frame {
             });
         }
 
+        // The widest line seen so far: measuring every line of a giant file is not affordable.
+        let widest = widest.max(self.painted.get().1);
         self.painted.set((bounds, widest));
+        let (vertical, horizontal) =
+            scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll);
+        self.vertical_range.set(vertical);
+        self.horizontal_range.set(horizontal);
     }
 
     fn shape(&self, text: SharedString, font_size: Pixels, color: Hsla, window: &Window) -> ShapedLine {
@@ -396,6 +483,30 @@ impl Frame {
             .map(|ch| text_system.advance(id, self.number_font_size, ch).map(|a| f32::from(a.width)).unwrap_or(0.))
             .sum()
     }
+}
+
+/// The vertical and horizontal scroll ranges (`EditorSizeManager.getPreferredSize`): the lines and
+/// `VIRTUAL_LINES` more, the widest line and `ADDITIONAL_COLUMNS` more.
+fn scroll_ranges(
+    document: &Document,
+    metrics: &EditorMetrics,
+    bounds: Bounds<Pixels>,
+    widest: Pixels,
+    gutter_width: Pixels,
+    scroll: Point<Pixels>,
+) -> (ScrollRange, ScrollRange) {
+    let line_height = metrics.line_height_px();
+    let vertical = ScrollRange {
+        content: line_height * (document.line_count() as f32 + VIRTUAL_LINES),
+        viewport: bounds.size.height,
+        offset: scroll.y,
+    };
+    let horizontal = ScrollRange {
+        content: widest + px(ADDITIONAL_COLUMNS * metrics.space_width),
+        viewport: (bounds.size.width - gutter_width).max(px(0.)),
+        offset: scroll.x,
+    };
+    (vertical, horizontal)
 }
 
 /// The editor font with ligatures off: `AppEditorFontOptions.USE_LIGATURES` defaults to false.

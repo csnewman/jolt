@@ -3,6 +3,7 @@
 
 pub mod document;
 mod editor;
+mod error_stripe;
 pub mod gutter;
 pub mod metrics;
 
