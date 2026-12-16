@@ -39,11 +39,11 @@ pub struct GroupChildren {
 impl GroupChildren {
     /// Port of `DefaultActionGroup.addAction(action, constraint)`.
     pub fn add(&mut self, child: Child, anchor: Anchor) {
-        if let Child::Action(id) = &child {
-            if self.contains(id) {
-                log::warn!("cannot add an action twice: {id}");
-                self.remove(id);
-            }
+        if let Child::Action(id) = &child
+            && self.contains(id)
+        {
+            log::warn!("cannot add an action twice: {id}");
+            self.remove(id);
         }
         match anchor {
             Anchor::First => self.sorted.insert(0, child),

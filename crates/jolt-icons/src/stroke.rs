@@ -25,11 +25,11 @@ const BACKGROUND_COLORS: &[&str] =
 /// its white placeholder strokes recolored, or else the icon itself with its stroke colors
 /// recolored and its background fills removed.
 pub fn stroke_icon(path: &str, dark: bool, color: Color) -> Option<Cow<'static, [u8]>> {
-    if let Some(stem) = path.strip_suffix(".svg") {
-        if let Some(svg) = crate::load(&format!("{stem}_stroke.svg"), false) {
-            let white = [Color::WHITE];
-            return Some(recolor(svg, &white, &[], color));
-        }
+    if let Some(stem) = path.strip_suffix(".svg")
+        && let Some(svg) = crate::load(&format!("{stem}_stroke.svg"), false)
+    {
+        let white = [Color::WHITE];
+        return Some(recolor(svg, &white, &[], color));
     }
     let svg = crate::load(path, dark)?;
     let strokes: Vec<Color> = STROKE_COLORS.iter().filter_map(|c| parse(c)).collect();

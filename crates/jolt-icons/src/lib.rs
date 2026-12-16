@@ -24,12 +24,11 @@ struct Icons;
 
 /// The SVG bytes of the icon at `path`, preferring its `_dark` variant when `dark` is set.
 pub fn load(path: &str, dark: bool) -> Option<Cow<'static, [u8]>> {
-    if dark {
-        if let Some(stem) = path.strip_suffix(".svg") {
-            if let Some(file) = Icons::get(&format!("{stem}_dark.svg")) {
-                return Some(file.data);
-            }
-        }
+    if dark
+        && let Some(stem) = path.strip_suffix(".svg")
+        && let Some(file) = Icons::get(&format!("{stem}_dark.svg"))
+    {
+        return Some(file.data);
     }
     Icons::get(path).map(|file| file.data)
 }

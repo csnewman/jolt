@@ -137,11 +137,11 @@ pub fn parse_ui_theme_value(key: &str, value: Value) -> Option<Value> {
             log::warn!("{key} has numeric value but specified as string");
             return Some(number);
         }
-        if text.len() <= 8 {
-            if let Some(color) = Color::from_hex(&text) {
-                log::warn!("{key} has color value but doesn't have # prefix");
-                return Some(Value::Color(color));
-            }
+        if text.len() <= 8
+            && let Some(color) = Color::from_hex(&text)
+        {
+            log::warn!("{key} has color value but doesn't have # prefix");
+            return Some(Value::Color(color));
         }
         Some(Value::String(text))
     }

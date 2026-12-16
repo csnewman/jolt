@@ -204,10 +204,10 @@ fn read_value<'a>(option: Node<'a, 'a>, os: Os) -> Option<&'a str> {
 /// `ValueElementReader.toColor`: six or more digits are `ColorHexUtil.fromHex` (alpha last), shorter
 /// values an opaque RGB integer.
 fn to_color(value: &str) -> Option<Color> {
-    if value.len() >= 6 {
-        if let Some(color) = Color::from_hex(value) {
-            return Some(color);
-        }
+    if value.len() >= 6
+        && let Some(color) = Color::from_hex(value)
+    {
+        return Some(color);
     }
     if !value.chars().next()?.is_ascii_hexdigit() {
         return None;
@@ -272,10 +272,10 @@ fn resolve(name: &str, all: &mut HashMap<String, SchemeData>, depth: usize) -> R
     }
     let data = all.remove(name).ok_or_else(|| ThemeError::NotFound(name.to_owned()))?;
     let mut scheme = data.scheme;
-    if let Some(parent) = data.parent_name.filter(|parent| parent != name) {
-        if all.contains_key(&parent) {
-            scheme.parent = Some(Box::new(resolve(&parent, all, depth + 1)?));
-        }
+    if let Some(parent) = data.parent_name.filter(|parent| parent != name)
+        && all.contains_key(&parent)
+    {
+        scheme.parent = Some(Box::new(resolve(&parent, all, depth + 1)?));
     }
     Ok(scheme)
 }
