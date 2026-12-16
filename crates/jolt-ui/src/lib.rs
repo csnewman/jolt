@@ -29,7 +29,7 @@ pub use icon::{Icon, icon};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
 pub use text_metrics::FontMetrics;
-pub use theme::{ActiveTheme, Theme, edges, editor_font, hsla};
+pub use theme::{ActiveTheme, Theme, edges, editor_font, hsla, styled_editor_font};
 
 use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 

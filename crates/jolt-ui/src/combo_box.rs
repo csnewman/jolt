@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaComboBoxUI.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaComboBoxRenderer.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaJBPopupComboPopup.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/LcrRowImpl.kt (the popup's rows)
 
@@ -57,6 +58,8 @@ pub enum ComboBoxEvent {
 
 pub struct ComboBox {
     items: Vec<SharedString>,
+    /// Grey text after an item (`SimpleColoredComponent` fragments), such as "Recommended".
+    secondary: Vec<Option<SharedString>>,
     selected: usize,
     width: f32,
     enabled: bool,
@@ -75,7 +78,16 @@ impl Focusable for ComboBox {
 
 impl ComboBox {
     pub fn new(items: Vec<SharedString>, selected: usize, cx: &mut Context<Self>) -> Self {
-        Self { items, selected, width: 0., enabled: true, open: false, hovered: None, focus_handle: cx.focus_handle() }
+        Self {
+            items,
+            secondary: Vec::new(),
+            selected,
+            width: 0.,
+            enabled: true,
+            open: false,
+            hovered: None,
+            focus_handle: cx.focus_handle(),
+        }
     }
 
     /// A fixed width; by default the box is as wide as its widest item needs.
@@ -86,6 +98,12 @@ impl ComboBox {
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
         self.open &= enabled;
+        cx.notify();
+    }
+
+    /// Grey text to show after the items, by index.
+    pub fn set_secondary(&mut self, secondary: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
+        self.secondary = secondary;
         cx.notify();
     }
 
@@ -251,11 +269,22 @@ impl Render for ComboBox {
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let focused = self.enabled && (self.focus_handle.is_focused(window) || self.open);
-        let text = |text: SharedString, x: f32, top: f32, height: i32, color: Hsla| {
+        // The current value's renderer (a `JLabel`) fills `rectangleForCurrentValue`: inside the
+        // insets and `ComboBox.padding` (1 above and below), its text centered as Swing centers.
+        let value_baseline = metrics.label_baseline(INSETS as i32 + 1, (HEIGHT - 2. * INSETS) as i32 - 2);
+        let popup_baseline = metrics.string_y(POPUP_ROW as i32);
+        let grey = theme.color_or("Label.infoForeground", 0x73767C);
+        // An item's grey text follows its text after `listCellRenderer`'s 4 pixel gap.
+        let secondary_x = |index: usize, x: f32| -> Option<(SharedString, f32)> {
+            let secondary = self.secondary.get(index).cloned().flatten()?;
+            let item = self.items.get(index)?;
+            Some((secondary, x + f32::from(java_string_width(item, &font, size, window)) + 4.))
+        };
+        let text = |text: SharedString, x: f32, baseline: i32, color: Hsla| {
             div()
                 .absolute()
                 .left(px(x))
-                .top(px(top) + metrics.top_for_baseline(metrics.string_y(height)))
+                .top(metrics.top_for_baseline(baseline))
                 .h(metrics.line_height())
                 .line_height(metrics.line_height())
                 .font(font.clone())
@@ -290,7 +319,11 @@ impl Render for ComboBox {
                     .w(px(width - ARROW_WIDTH))
                     .h(px(HEIGHT))
                     .overflow_hidden()
-                    .child(text(self.selected_text(), VALUE_X, 0., HEIGHT as i32, colors.text)),
+                    .child(text(self.selected_text(), VALUE_X, value_baseline, colors.text))
+                    .children(
+                        secondary_x(self.selected, VALUE_X)
+                            .map(|(secondary, x)| text(secondary, x, value_baseline, if self.enabled { grey } else { colors.text })),
+                    ),
             )
             .child(
                 div()
@@ -351,7 +384,8 @@ impl Render for ComboBox {
                             .bg(colors.selection),
                     );
                 }
-                row.child(text(item, POPUP_TEXT_X, 0., POPUP_ROW as i32, colors.text))
+                row.child(text(item, POPUP_TEXT_X, popup_baseline, colors.text))
+                    .children(secondary_x(index, POPUP_TEXT_X).map(|(secondary, x)| text(secondary, x, popup_baseline, grey)))
             });
             let popup = div()
                 .id("combo-popup")

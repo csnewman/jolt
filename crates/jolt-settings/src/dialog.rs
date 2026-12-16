@@ -13,8 +13,9 @@ use std::collections::{HashMap, HashSet};
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, actions, canvas, div, point, px,
+    ScrollHandle, Subscription, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
+use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::button::{Button, HelpButton};
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
@@ -107,6 +108,11 @@ pub struct SettingsDialog {
     tree_min_width: f32,
     /// The pages shown so far (`ConfigurableEditor` builds them lazily and keeps them).
     pages: HashMap<&'static str, Page>,
+    /// The tree's and the page's scroll panes and their bars.
+    tree_scroll: ScrollHandle,
+    tree_scrollbar: Entity<Scrollbar>,
+    page_scroll: ScrollHandle,
+    page_scrollbar: Entity<Scrollbar>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -126,7 +132,14 @@ impl SettingsDialog {
         let search = cx.new(TextField::new);
         let subscriptions = vec![cx.subscribe(&search, |this, _, _: &TextFieldEvent, cx| this.filter_changed(cx))];
         let tree_focus = cx.focus_handle();
+        let (tree_scroll, page_scroll) = (ScrollHandle::new(), ScrollHandle::new());
+        let tree_scrollbar = scrollbar::for_handle(&tree_scroll, cx);
+        let page_scrollbar = scrollbar::for_handle(&page_scroll, cx);
         let mut dialog = Self {
+            tree_scroll,
+            tree_scrollbar,
+            page_scroll,
+            page_scrollbar,
             tree,
             expanded: HashSet::new(),
             selected: "",
@@ -223,6 +236,8 @@ impl SettingsDialog {
         if self.selected == id {
             return;
         }
+        // Each page has its own scroll pane, which starts at the top.
+        self.page_scroll.set_offset(point(px(0.), px(0.)));
         // The ancestors open so the selected row shows.
         let ancestors: Vec<&'static str> = self.path(id).iter().map(|node| node.id).collect();
         for ancestor in &ancestors[..ancestors.len().saturating_sub(1)] {
@@ -365,9 +380,15 @@ impl Render for SettingsDialog {
             let weight = if row.depth == 1 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
             let font = gpui::Font { weight, ..bold.clone() };
             let text = f32::from(java_string_width(&row.name, &font, ui_size, window));
+            let bar_shown = {
+                let range = self.tree_scrollbar.read(cx).range().get();
+                range.content > range.viewport
+            };
             let project = if row.project_level { ICON_GAP + 9. } else { 0. };
             let row_width = MARGIN + INDENT * (row.depth - 1) as f32 + RENDERER_INSET + 16. + ICON_GAP + 1. + text + 1. + project + RENDERER_INSET;
-            self.tree_min_width = self.tree_min_width.max(row_width.min(MAX_ROW_WIDTH).ceil());
+            // A shown scroll bar's width counts too.
+            let bar = if bar_shown { f32::from(scrollbar::THICKNESS) } else { 0. };
+            self.tree_min_width = self.tree_min_width.max((row_width + bar).min(MAX_ROW_WIDTH).ceil());
         }
         let left_width = (PROPORTION * (width - 1.)).round().max(self.tree_min_width);
 
@@ -400,7 +421,17 @@ impl Render for SettingsDialog {
                             .flex()
                             .flex_col()
                             .child(self.render_banner(window, cx))
-                            .child(div().id("settings-page").flex_1().min_h_0().overflow_y_scroll().child(self.render_page(width - left_width - 1., cx))),
+                            .child({
+                                // An opaque bar takes its room from the page while it shows.
+                                let bar_room = if self.page_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+                                let page = div()
+                                    .id("settings-page")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.page_scroll)
+                                    .child(self.render_page(width - left_width - 1. - f32::from(bar_room), cx));
+                                scrollbar::vertical_pane(page, &self.page_scroll, &self.page_scrollbar, cx).flex_1().min_h_0()
+                            }),
                     ),
             )
             .child(div().h(px(1.)).w_full().flex_none().bg(border))
@@ -461,6 +492,10 @@ impl SettingsDialog {
         });
 
         let selected = self.selected;
+        let bar_shown = {
+            let range = self.tree_scrollbar.read(cx).range().get();
+            range.content > range.viewport
+        };
         let tree = div()
             .id("settings-tree")
             .key_context("SettingsTree")
@@ -488,9 +523,10 @@ impl SettingsDialog {
                 let id = this.selected;
                 this.toggle(id, cx);
             }))
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.tree_scroll)
+            .when(self.tree_scrollbar.read(cx).takes_space(cx), |tree| tree.pr(scrollbar::THICKNESS))
             .children(rows.into_iter().map(|row| {
                 let id = row.id;
                 let x = MARGIN + INDENT * (row.depth - 1) as f32;
@@ -560,7 +596,32 @@ impl SettingsDialog {
                         .child(div().absolute().left(px(33.)).right(px(9.)).top(px(3.)).bottom(px(3.)).child(self.search.clone())),
                 ),
             )
-            .child(tree)
+            .child(
+                scrollbar::vertical_pane(tree, &self.tree_scroll, &self.tree_scrollbar, cx)
+                    .flex_1()
+                    .min_h_0()
+                    // The rows' minimum width counts the bar once it shows, so render again
+                    // when it starts or stops showing.
+                    .child({
+                        let range = self.tree_scrollbar.read(cx).range();
+                        let shown = bar_shown;
+                        let dialog = cx.weak_entity();
+                        canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                let range = range.get();
+                                if (range.content > range.viewport) != shown {
+                                    let dialog = dialog.clone();
+                                    window.on_next_frame(move |_, cx| {
+                                        dialog.update(cx, |_, cx| cx.notify()).ok();
+                                    });
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full()
+                    }),
+            )
     }
 
     /// `ConfigurableEditorBanner`: bold breadcrumbs of the selected page, and the history and pin

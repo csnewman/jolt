@@ -26,6 +26,13 @@ pub struct Theme {
     pub editor_line_spacing: Option<f32>,
     /// `AppEditorFontOptions.USE_LIGATURES`, off by default.
     pub editor_ligatures: bool,
+    /// The editor font's main and bold weights (`FONT_REGULAR_SUB_FAMILY`, `FONT_BOLD_SUB_FAMILY`).
+    pub editor_weight: gpui::FontWeight,
+    pub editor_bold_weight: gpui::FontWeight,
+    /// The fallback font (`SECONDARY_FONT_FAMILY`), for characters the editor font lacks.
+    pub editor_fallback: Option<SharedString>,
+    /// The OpenType features turned on (`CHARACTER_VARIANTS`), such as `zero` or `ss01`.
+    pub editor_features: Vec<String>,
 }
 
 impl Global for Theme {}
@@ -57,6 +64,10 @@ impl Theme {
             editor_font_size: px(13.),
             editor_line_spacing: None,
             editor_ligatures: false,
+            editor_weight: gpui::FontWeight::NORMAL,
+            editor_bold_weight: gpui::FontWeight::BOLD,
+            editor_fallback: None,
+            editor_features: Vec::new(),
         }
     }
 
@@ -75,15 +86,31 @@ impl Theme {
             next.editor_font_size = current.editor_font_size;
             next.editor_line_spacing = current.editor_line_spacing;
             next.editor_ligatures = current.editor_ligatures;
+            next.editor_weight = current.editor_weight;
+            next.editor_bold_weight = current.editor_bold_weight;
+            next.editor_fallback = current.editor_fallback.clone();
+            next.editor_features = current.editor_features.clone();
         }
         cx.set_global(next);
         cx.refresh_windows();
         Ok(())
     }
 
-    /// The editor font, its ligatures (the `calt` and `liga` features) on or off.
+    /// The editor font: its family and main weight, ligatures (the `calt` and `liga` features)
+    /// on or off, the chosen features and the fallback font.
     pub fn editor_font(&self) -> gpui::Font {
-        editor_font(&self.editor_font_family, self.editor_ligatures)
+        styled_editor_font(
+            &self.editor_font_family,
+            self.editor_ligatures,
+            self.editor_weight,
+            &self.editor_features,
+            self.editor_fallback.as_ref(),
+        )
+    }
+
+    /// The editor font for bold text, at the bold weight.
+    pub fn editor_bold_font(&self) -> gpui::Font {
+        gpui::Font { weight: self.editor_bold_weight, ..self.editor_font() }
     }
 
     pub fn id(&self) -> &str {
@@ -224,6 +251,27 @@ impl ActiveTheme for App {
     fn theme(&self) -> &Theme {
         self.global::<Theme>()
     }
+}
+
+/// An editor font at a weight, with the OpenType features turned on and a fallback font.
+pub fn styled_editor_font(
+    family: &SharedString,
+    ligatures: bool,
+    weight: gpui::FontWeight,
+    features: &[String],
+    fallback: Option<&SharedString>,
+) -> gpui::Font {
+    let mut font = editor_font(family, ligatures);
+    font.weight = weight;
+    if !features.is_empty() {
+        let mut all = font.features.0.as_ref().clone();
+        all.extend(features.iter().map(|tag| (tag.clone(), 1)));
+        font.features = gpui::FontFeatures(Arc::new(all));
+    }
+    if let Some(fallback) = fallback {
+        font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![fallback.to_string()]));
+    }
+    font
 }
 
 /// An editor font, with or without ligatures.

@@ -22,9 +22,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, BorderStyle, Context, DispatchPhase, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, point, px,
-    quad, size,
+    App, AppContext as _, Bounds, BorderStyle, Context, DispatchPhase, Entity, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, Styled, Window, canvas, div, point, px, quad, size,
 };
 use jolt_theme::Color;
 
@@ -674,6 +674,43 @@ impl Render for Scrollbar {
             .size_full(),
         )
     }
+}
+
+/// A vertical bar for a scroll handle: dragging the thumb or clicking the track scrolls it.
+pub fn for_handle(handle: &ScrollHandle, cx: &mut App) -> Entity<Scrollbar> {
+    let handle = handle.clone();
+    cx.new(move |_| {
+        Scrollbar::new(Axis::Vertical, false, move |offset, window, _| {
+            handle.set_offset(point(handle.offset().x, -offset));
+            window.refresh();
+        })
+    })
+}
+
+/// A vertically scrolled pane (`JBScrollPane`): `content`, scrolled by `handle` and filling a
+/// relatively positioned parent, with `scrollbar` over the parent's right edge. The parent tells
+/// the bar the scrolled range as it paints, and keeps a shown thumb shown while the pointer moves
+/// over it.
+pub fn vertical_pane(content: impl IntoElement, handle: &ScrollHandle, scrollbar: &Entity<Scrollbar>, cx: &App) -> gpui::Div {
+    let range = scrollbar.read(cx).range();
+    let handle = handle.clone();
+    let bar = scrollbar.clone();
+    div()
+        .relative()
+        .on_mouse_move(move |_, _, cx| bar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
+        .child(content)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    let viewport = bounds.size.height;
+                    range.set(ScrollRange { content: viewport + handle.max_offset().y, viewport, offset: -handle.offset().y });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(overlay(scrollbar, Axis::Vertical, false))
 }
 
 /// Lays `scrollbar` over the right edge (vertical) or bottom edge (horizontal) of a relatively

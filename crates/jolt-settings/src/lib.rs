@@ -1,3 +1,6 @@
+// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/openapi/options/newEditor/SettingsDialog.java.
+
 //! The Settings dialog (`com.intellij.openapi.options.newEditor`) and its pages.
 
 mod dialog;
@@ -65,7 +68,8 @@ pub fn open(project: Option<SharedString>, cx: &mut App) {
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.), (dialog::TITLE_BAR_HEIGHT - px(14.)) / 2.)),
         }),
-        window_min_size: Some(size(px(400.), px(300.))),
+        // `SettingsDialog`: the root pane's minimum size.
+        window_min_size: Some(size(px(900.), px(700.))),
         ..Default::default()
     };
     let task = cx.open_window(options, |window, cx| cx.new(|cx| SettingsDialog::new(window, cx)));

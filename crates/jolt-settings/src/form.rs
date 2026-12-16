@@ -139,18 +139,35 @@ impl Cell {
 }
 
 /// A comment (`DslLabel`): 12 pixel text in the info color, its lines 15 pixels apart, each on
-/// a baseline the font's ascent below its top.
+/// a baseline the font's ascent below its top; `<br>` or a newline breaks a line and `<a>…</a>`
+/// is a link.
 pub fn comment(text: &str, cx: &App) -> (AnyElement, f32) {
     let theme = cx.theme();
     let size = theme.ui_font_size - px(1.);
     let color = theme.color_or("Label.infoForeground", 0x73767C);
+    let link = theme.color_or("Link.activeForeground", 0x71A1FE);
     let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+    let text = text.replace("<br>", "\n");
     let lines: Vec<&str> = text.split('\n').collect();
     let height = 15. * lines.len() as f32;
     let mut element = div().relative().w(px(600.)).h(px(height));
     for (index, line) in lines.into_iter().enumerate() {
         let baseline = index as i32 * 15 + metrics.ascent;
-        element = element.child(jolt_ui::form::text_at(line.to_owned(), 0., baseline, size, color, cx));
+        // The parts of the line: plain text, and links between `<a>` and `</a>`.
+        let mut parts = div().absolute().left_0().top_0().flex();
+        let mut rest = line;
+        while !rest.is_empty() {
+            let (plain, after) = rest.split_once("<a>").unwrap_or((rest, ""));
+            if !plain.is_empty() {
+                parts = parts.child(jolt_ui::form::text_at(plain.to_owned(), 0., baseline, size, color, cx).relative());
+            }
+            let (linked, after) = after.split_once("</a>").unwrap_or((after, ""));
+            if !linked.is_empty() {
+                parts = parts.child(jolt_ui::form::text_at(linked.to_owned(), 0., baseline, size, link, cx).relative());
+            }
+            rest = after;
+        }
+        element = element.child(parts);
     }
     (element.into_any_element(), height)
 }
@@ -181,7 +198,11 @@ impl Row {
     /// A cell's comment (`Cell.comment`): under it, no gap above, 6 below; under a check box it
     /// starts at the box's text.
     pub fn comment(text: impl Into<SharedString>, under_toggle: bool) -> Self {
-        let offset = if under_toggle { INDENT } else { 0. };
+        Self::comment_at(text, if under_toggle { INDENT } else { 0. })
+    }
+
+    /// A comment `offset` pixels in, such as under a labeled row's component.
+    pub fn comment_at(text: impl Into<SharedString>, offset: f32) -> Self {
         Self { comment: Some((text.into(), offset)), ..Self::new(Vec::new()) }
     }
 
@@ -231,6 +252,19 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
     let mut previous_bottom = 0.;
     let count = rows.len();
     for (index, (row, label)) in rows.drain(..).enumerate() {
+        // A comment row (`buildCommentRow`) sits right under its row: no gap above; below, its
+        // own 6 pixels, then the row's bottom gap, or the comment row's
+        // `verticalCommentBottomGap` of 2 when the row has none, which the next row's top gap
+        // adds to.
+        if let Some((text, offset)) = row.comment {
+            let x = row.indent as f32 * INDENT + offset;
+            let (element, height) = comment(&text, cx);
+            placed.push((element, x, y, 600., height));
+            let below = if previous_bottom > 0. { previous_bottom } else { COMMENT_BOTTOM_GAP };
+            y += height + COMPONENT_GAP + below;
+            previous_bottom = 0.;
+            continue;
+        }
         // Between two rows only the larger of the gaps counts; none above the first or below
         // the last.
         let top_gap = if index == 0 { 0. } else { row.top_gap.max(previous_bottom) };
@@ -251,16 +285,6 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
             placed.push((line.into_any_element(), line_x, y + COMPONENT_GAP + 9., line_width, 1.));
             width = width.max(indent + label.width);
             y += height;
-            continue;
-        }
-        if let Some((text, offset)) = row.comment {
-            let x = row.indent as f32 * INDENT + offset;
-            let (element, height) = comment(&text, cx);
-            placed.push((element, x, y, 600., height));
-            // `buildCommentRow`: the comment's own 6 pixels below, and the row's
-            // `verticalCommentBottomGap` of 2, which the next row's top gap adds to.
-            y += height + COMPONENT_GAP + COMMENT_BOTTOM_GAP;
-            previous_bottom = 0.;
             continue;
         }
         let has_label = label.is_some();

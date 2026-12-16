@@ -95,10 +95,12 @@ grep -v -e '^#' -e '^\s*$' "$root/crates/jolt-settings/bundles.txt" | while read
   if [[ -n "$path" ]]; then copy "$path" "$settings_dst/$path"; else echo "warning: no bundle $bundle" >&2; fi
 done
 
-# JetBrains Mono (SIL Open Font License 1.1), the weights Jolt uses. OFL.txt and README.md next to
-# the fonts are kept: OFL.txt comes from each font's own repository.
+# JetBrains Mono (SIL Open Font License 1.1), every weight, as the editor's font settings offer
+# them. OFL.txt and README.md next to the fonts are kept: OFL.txt comes from each font's own
+# repository.
 fonts_dst="$root/crates/jolt-ui/fonts/jetbrains-mono"
-for weight in Regular Italic Bold BoldItalic SemiBold; do
+for weight in Thin ThinItalic ExtraLight ExtraLightItalic Light LightItalic Regular Italic Medium MediumItalic \
+  SemiBold SemiBoldItalic Bold BoldItalic ExtraBold ExtraBoldItalic; do
   copy "platform/jewel/int-ui/int-ui-standalone/src/main/resources/fonts/jetbrains-mono/JetBrainsMono-$weight.ttf" \
     "$fonts_dst/JetBrainsMono-$weight.ttf"
 done

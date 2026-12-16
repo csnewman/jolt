@@ -47,6 +47,13 @@ impl FontMetrics {
         }
     }
 
+    /// The baseline of a `JLabel`'s text centered in a view `height` tall from `y`: Swing's
+    /// `layoutCompoundLabel` halves the view and the text heights each as an integer, so an odd
+    /// leftover pixel goes above the text, not below it as plain centering would put it.
+    pub fn label_baseline(&self, y: i32, height: i32) -> i32 {
+        y + height / 2 - self.height / 2 + self.ascent
+    }
+
     /// `SimpleColoredComponent.getTextBaseLine` on the JetBrains Runtime: the baseline of text in a
     /// component `height` tall (trees, lists, tabs, breadcrumbs).
     pub fn colored_component_baseline(&self, height: i32) -> i32 {

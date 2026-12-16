@@ -67,6 +67,17 @@ pub fn load(cx: &mut App) {
             if let Some(ligatures) = editor.get("ligatures").and_then(Value::as_bool) {
                 theme.editor_ligatures = ligatures;
             }
+            if let Some(weight) = editor.get("weight").and_then(Value::as_f64) {
+                theme.editor_weight = gpui::FontWeight(weight as f32);
+            }
+            if let Some(weight) = editor.get("boldWeight").and_then(Value::as_f64) {
+                theme.editor_bold_weight = gpui::FontWeight(weight as f32);
+            }
+            theme.editor_fallback =
+                editor.get("fallback").and_then(Value::as_str).map(|family| SharedString::from(family.to_owned()));
+            if let Some(Value::Array(features)) = editor.get("characterVariants") {
+                theme.editor_features = features.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            }
         });
     }
     if let Some(Value::Object(ui)) = options.get("uiFont") {
@@ -135,6 +146,10 @@ pub fn save(cx: &App) {
             // Rounded to the field's precision, without the float's noise.
             "lineSpacing": theme.editor_line_spacing.map(|spacing| (f64::from(spacing) * 100.).round() / 100.),
             "ligatures": theme.editor_ligatures,
+            "weight": theme.editor_weight.0,
+            "boldWeight": theme.editor_bold_weight.0,
+            "fallback": theme.editor_fallback.as_ref().map(|family| family.as_ref()),
+            "characterVariants": theme.editor_features,
         }),
     );
     let custom = theme.ui_font_family.as_ref() != jolt_ui::fonts::UI_FONT_FAMILY || theme.ui_font_size != px(13.);
