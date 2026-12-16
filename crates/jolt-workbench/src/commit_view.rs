@@ -350,8 +350,14 @@ impl CommitView {
         let mut roots = Vec::new();
         let mut changes: Vec<&jolt_git::Change> = self.status.changes.iter().collect();
         changes.sort_by_key(|change| file_sort_key(&change.path));
-        if !changes.is_empty() {
-            roots.push(TreeNode::branch(Node::Changes, changes.iter().map(|change| TreeNode::leaf(Node::Change(change.path.clone()))).collect()));
+        // `TreeModelBuilder.setChangeLists`: the default changelist's node shows even with no
+        // changes in it, a leaf then, as Swing's tree model takes a node without children.
+        if self.repository.is_some() {
+            roots.push(if changes.is_empty() {
+                TreeNode::leaf(Node::Changes)
+            } else {
+                TreeNode::branch(Node::Changes, changes.iter().map(|change| TreeNode::leaf(Node::Change(change.path.clone()))).collect())
+            });
         }
         if !self.status.unversioned.is_empty() {
             let mut files: Vec<&PathBuf> = self.status.unversioned.iter().collect();
@@ -660,11 +666,17 @@ impl CommitView {
                 this.update(cx, handler).ok();
             }
         };
+        let has_selected_changes = match self.changes_tree.read(cx).selected() {
+            Some(node) => !matches!(node, Node::UnversionedFiles | Node::Unversioned(_)) && !self.files(node).is_empty(),
+            None => !self.status.changes.is_empty(),
+        };
         ActionToolbar::new("changes-toolbar")
             .button(ActionButton::new("changes-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx))))
-            .button(ActionButton::new("changes-revert", "expui/vcs/revert.svg"))
-            .button(ActionButton::new("changes-diff", "expui/vcs/diff.svg"))
-            .button(ActionButton::new("changes-shelve", "expui/vcs/shelve.svg"))
+            // `RollbackAction`: while the project has changes. Diff and `ShelveSilentlyAction`: with
+            // changes to act on, under the selection or else all of them.
+            .button(ActionButton::new("changes-revert", "expui/vcs/revert.svg").disabled(self.status.changes.is_empty()))
+            .button(ActionButton::new("changes-diff", "expui/vcs/diff.svg").disabled(!has_selected_changes))
+            .button(ActionButton::new("changes-shelve", "expui/vcs/shelve.svg").disabled(!has_selected_changes))
             // `ChangesView.ViewOptions`, a popup group: its button has the dropdown mark.
             .button(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true))
             .separator()
@@ -688,6 +700,9 @@ impl CommitView {
     /// in its status color and the folder it is in.
     fn change_cell(&self, node: &Node, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> AnyElement {
         let cell = self.change_text_cell(node, state.row_height, cx);
+        if !self.shows_inclusion(node) {
+            return cell.into_any_element();
+        }
         let check_node = node.clone();
         crate::changes_ui::inclusion_cell(self.inclusion(node), cell, state.row_height, move |cx| {
             view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
@@ -696,7 +711,14 @@ impl CommitView {
 
     /// A changes tree row's width: its check box and its text (`ChangesTreeCellRenderer`).
     fn change_cell_width(&self, node: &Node, window: &Window, cx: &App) -> f32 {
-        crate::changes_ui::CHECKBOX_WIDTH + self.change_text_cell(node, 0., cx).preferred_width(window, cx)
+        let checkbox = if self.shows_inclusion(node) { crate::changes_ui::CHECKBOX_WIDTH } else { 0. };
+        checkbox + self.change_text_cell(node, 0., cx).preferred_width(window, cx)
+    }
+
+    /// `ChangesListView.isInclusionVisible`: a changelist's nodes have a check box while it has
+    /// changes.
+    fn shows_inclusion(&self, node: &Node) -> bool {
+        !matches!(node, Node::Changes) || !self.status.changes.is_empty()
     }
 
     /// The text of a changes tree row (`ChangesBrowserNodeRenderer`).
@@ -706,9 +728,10 @@ impl CommitView {
         let thin_space = " \u{2009}";
         let cell = ColoredCell::new(row_height);
         match node {
-            Node::Changes => cell
-                .append(Fragment::bold("Changes", tree::foreground(theme)))
-                .append(Fragment::new(format!("{thin_space}{}", files_count(self.status.changes.len())), grey)),
+            // `ChangesBrowserNode.getCountText`: no count without files.
+            Node::Changes => cell.append(Fragment::bold("Changes", tree::foreground(theme))).when(!self.status.changes.is_empty(), |cell| {
+                cell.append(Fragment::new(format!("{thin_space}{}", files_count(self.status.changes.len())), grey))
+            }),
             Node::UnversionedFiles => cell
                 .append(Fragment::new("Unversioned Files", tree::foreground(theme)))
                 .append(Fragment::new(format!("{thin_space}{}", files_count(self.status.unversioned.len())), grey)),
