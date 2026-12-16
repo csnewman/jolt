@@ -998,22 +998,55 @@ pub(crate) fn paint_label_icon(origin: gpui::Point<Pixels>, size: f32, colors: &
 }
 
 /// `TagPainter.paintTag`: the tag outline of `expui/vcs/currentBranch.svg` scaled to `size`,
-/// filled with the background and drawn in the tag's color, with an optional dot.
+/// filled with the background and drawn in the tag's color, with an optional dot. `LabelIcon`
+/// paints with `STROKE_NORMALIZE` (`GraphicsUtil.setupAAPainting`), under which Java2D moves an
+/// antialiased path's points to a quarter past the pixel they round to, and a curve's control
+/// points with the ends they lead from and to.
 fn paint_tag(origin: gpui::Point<Pixels>, offset: f32, dot: bool, background: Hsla, color: Hsla, size: f32, window: &mut Window) {
     let s = size / 16.;
-    let at = |x: f32, y: f32| point(origin.x + px(x * s + offset), origin.y + px(y * s));
+    let normalize = |v: f32| (v + 0.25).floor() + 0.25;
+    let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
+    let point_at = |x: f32, y: f32| (ox + x * s + offset, oy + y * s);
+    // The outline: a start, then lines and curves (two control points and an end).
+    enum Segment {
+        Line(f32, f32),
+        Curve([f32; 6]),
+    }
+    let start = (13.4495, 7.5001);
+    let segments = [
+        Segment::Line(7.01028, 13.9394),
+        Segment::Curve([6.81502, 14.1347, 6.49843, 14.1347, 6.30317, 13.9394]),
+        Segment::Line(2.06053, 9.69679),
+        Segment::Curve([1.86527, 9.50152, 1.86527, 9.18494, 2.06053, 8.98968]),
+        Segment::Line(8.49978, 2.55035),
+        Segment::Curve([8.61106, 2.43907, 8.76824, 2.38667, 8.92404, 2.40893]),
+        Segment::Line(12.6363, 2.93926),
+        Segment::Curve([12.8563, 2.97069, 13.0292, 3.14354, 13.0606, 3.36352]),
+        Segment::Line(13.5909, 7.07584),
+        Segment::Curve([13.6132, 7.23163, 13.5608, 7.38882, 13.4495, 7.5001]),
+    ];
     let outline = |mut path: gpui::PathBuilder| {
-        path.move_to(at(13.4495, 7.5001));
-        path.line_to(at(7.01028, 13.9394));
-        path.cubic_bezier_to(at(6.30317, 13.9394), at(6.81502, 14.1347), at(6.49843, 14.1347));
-        path.line_to(at(2.06053, 9.69679));
-        path.cubic_bezier_to(at(2.06053, 8.98968), at(1.86527, 9.50152), at(1.86527, 9.18494));
-        path.line_to(at(8.49978, 2.55035));
-        path.cubic_bezier_to(at(8.92404, 2.40893), at(8.61106, 2.43907), at(8.76824, 2.38667));
-        path.line_to(at(12.6363, 2.93926));
-        path.cubic_bezier_to(at(13.0606, 3.36352), at(12.8563, 2.97069), at(13.0292, 3.14354));
-        path.line_to(at(13.5909, 7.07584));
-        path.cubic_bezier_to(at(13.4495, 7.5001), at(13.6132, 7.23163), at(13.5608, 7.38882));
+        let to = |(x, y): (f32, f32)| point(px(x), px(y));
+        let (sx, sy) = point_at(start.0, start.1);
+        let (mut adjust_x, mut adjust_y) = (normalize(sx) - sx, normalize(sy) - sy);
+        path.move_to(to((sx + adjust_x, sy + adjust_y)));
+        for segment in &segments {
+            match segment {
+                Segment::Line(x, y) => {
+                    let (x, y) = point_at(*x, *y);
+                    (adjust_x, adjust_y) = (normalize(x) - x, normalize(y) - y);
+                    path.line_to(to((x + adjust_x, y + adjust_y)));
+                }
+                Segment::Curve([x1, y1, x2, y2, x3, y3]) => {
+                    let (c1x, c1y) = point_at(*x1, *y1);
+                    let (c2x, c2y) = point_at(*x2, *y2);
+                    let (ex, ey) = point_at(*x3, *y3);
+                    let first = (c1x + adjust_x, c1y + adjust_y);
+                    (adjust_x, adjust_y) = (normalize(ex) - ex, normalize(ey) - ey);
+                    path.cubic_bezier_to(to((ex + adjust_x, ey + adjust_y)), to(first), to((c2x + adjust_x, c2y + adjust_y)));
+                }
+            }
+        }
         path.close();
         path.build()
     };
