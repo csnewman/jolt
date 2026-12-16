@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use jolt_editor::EditorSettings;
 
 use crate::pages::{AppearanceOptions, EditorAppearanceOptions};
+use crate::theme_sync::ThemeSync;
 
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
 /// Linux, `%APPDATA%\Jolt` on Windows.
@@ -81,6 +82,19 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Object(appearance)) = options.get("appearance") {
         cx.set_global(AppearanceOptions::from_json(appearance));
     }
+    if let Some(Value::Object(sync)) = options.get("themeSync") {
+        let mut settings = ThemeSync::default();
+        if let Some(enabled) = sync.get("enabled").and_then(Value::as_bool) {
+            settings.enabled = enabled;
+        }
+        if let Some(dark) = sync.get("preferredDark").and_then(Value::as_str) {
+            settings.preferred_dark = dark.to_owned();
+        }
+        if let Some(light) = sync.get("preferredLight").and_then(Value::as_str) {
+            settings.preferred_light = light.to_owned();
+        }
+        cx.set_global(settings);
+    }
     if let Some(Value::Object(editor)) = options.get("editor") {
         let mut settings = EditorSettings::default();
         if let Some(value) = editor.get("blinkCaret").and_then(Value::as_bool) {
@@ -108,6 +122,11 @@ pub fn save(cx: &App) {
     let theme = cx.theme();
     let mut options = Map::new();
     options.insert("theme".into(), json!(theme.id()));
+    let sync = ThemeSync::get(cx);
+    options.insert(
+        "themeSync".into(),
+        json!({ "enabled": sync.enabled, "preferredDark": sync.preferred_dark, "preferredLight": sync.preferred_light }),
+    );
     options.insert(
         "editorFont".into(),
         json!({

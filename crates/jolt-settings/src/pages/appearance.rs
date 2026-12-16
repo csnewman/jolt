@@ -199,6 +199,8 @@ pub struct AppearancePage {
     font_size: Entity<ComboBox>,
     families: Vec<SharedString>,
     custom_font: bool,
+    /// Sync with OS (`LafManager.autodetect`).
+    sync: bool,
     options: AppearanceOptions,
     zoom: Entity<ComboBox>,
     antialiasing_ide: Entity<ComboBox>,
@@ -257,6 +259,7 @@ impl AppearancePage {
             font_size,
             families,
             custom_font: custom.enabled,
+            sync: crate::theme_sync::ThemeSync::get(cx).enabled,
             options: cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default(),
             zoom,
             antialiasing_ide,
@@ -288,18 +291,32 @@ impl AppearancePage {
         let current = CustomFont::current(theme);
         let font_modified = custom.enabled != current.enabled
             || (custom.enabled && (custom.family != current.family || custom.size != current.size));
-        self.theme_id(cx) != theme.id()
+        let sync = crate::theme_sync::ThemeSync::get(cx);
+        (!self.sync && self.theme_id(cx) != theme.id())
+            || self.sync != sync.enabled
             || font_modified
             || self.options != cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default()
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         let custom = self.custom(cx);
-        let theme_id = self.theme_id(cx);
-        if theme_id != cx.theme().id()
-            && let Err(error) = Theme::set(theme_id, cx)
-        {
-            log::error!("cannot load theme {theme_id:?}: {error}");
+        let mut sync = crate::theme_sync::ThemeSync::get(cx);
+        sync.enabled = self.sync;
+        cx.set_global(sync);
+        if self.sync {
+            crate::theme_sync::sync(cx);
+        } else {
+            let theme_id = self.theme_id(cx);
+            if theme_id != cx.theme().id()
+                && let Err(error) = Theme::set(theme_id, cx)
+            {
+                log::error!("cannot load theme {theme_id:?}: {error}");
+            }
+        }
+        // The theme combo shows the theme in use.
+        let current = cx.theme().id().to_owned();
+        if let Some(index) = THEMES.iter().position(|id| *id == current) {
+            self.theme.update(cx, |combo, cx| combo.set_selected(index, cx));
         }
         let (family, size) = if custom.enabled {
             (custom.family.clone(), custom.size.parse::<f32>().unwrap_or(13.))
@@ -350,11 +367,22 @@ impl Render for AppearancePage {
         let sync = message(IDE, "preferred.theme.autodetect.selector", cx);
         let sync_width = CheckBox::width(&sync, window, cx);
         let theme_width = self.theme.read(cx).preferred_width(window, cx);
+        // While syncing, the theme follows the system and its combo is disabled.
+        let syncing = self.sync;
+        self.theme.update(cx, |combo, cx| combo.set_enabled(!syncing, cx));
+        let page = cx.weak_entity();
+        let sync_check = CheckBox::new("sync", sync, self.sync).on_toggle(move |checked, _, cx| {
+            page.update(cx, |page, cx| {
+                page.sync = checked;
+                cx.notify();
+            })
+            .ok();
+        });
         let theme_row = Row::labeled(
             message(IDE, "combobox.look.and.feel", cx),
             vec![
                 Cell::combo(self.theme.clone(), theme_width),
-                Cell::checkbox(CheckBox::new("sync", sync, false), sync_width).gap(SMALL_GAP),
+                Cell::checkbox(sync_check, sync_width).gap(SMALL_GAP),
                 Cell::icon(jolt_ui::icon("expui/general/settings.svg")),
             ],
         );

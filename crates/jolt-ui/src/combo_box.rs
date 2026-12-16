@@ -9,8 +9,9 @@
 //! list (`DarculaJBPopupComboPopup`) below it whose text lines up with the value.
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored, deferred, div, px,
+    App, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, actions, anchored, deferred, div,
+    px,
 };
 
 use crate::text_metrics::java_string_width;
@@ -30,6 +31,25 @@ const POPUP_INSET: f32 = 8.;
 const POPUP_SHIFT: f32 = 4.;
 /// The popup's text, 16 pixels from its edge.
 const POPUP_TEXT_X: f32 = 16.;
+
+actions!(combo_box, [SelectNext, SelectPrevious, SelectFirst, SelectLast, Confirm, Cancel, TogglePopup]);
+
+/// The keys of a focused combo box (`BasicComboBoxUI`'s actions): Down opens the popup, or moves
+/// down in it; Up moves up in it, or selects the previous item when it is closed; Space toggles
+/// it; Enter chooses the item under the keyboard and Escape closes it, both going on to the
+/// dialog when it is closed.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some("ComboBox");
+    cx.bind_keys([
+        KeyBinding::new("down", SelectNext, context),
+        KeyBinding::new("up", SelectPrevious, context),
+        KeyBinding::new("home", SelectFirst, context),
+        KeyBinding::new("end", SelectLast, context),
+        KeyBinding::new("enter", Confirm, context),
+        KeyBinding::new("escape", Cancel, context),
+        KeyBinding::new("space", TogglePopup, context),
+    ]);
+}
 
 pub enum ComboBoxEvent {
     Changed(usize),
@@ -106,6 +126,81 @@ impl ComboBox {
         (widest + 48.).max(52. + ARROW_WIDTH)
     }
 
+    fn open(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        self.hovered = Some(self.selected);
+        cx.notify();
+    }
+
+    fn move_hover(&mut self, to: impl Fn(usize, usize) -> usize, cx: &mut Context<Self>) {
+        let len = self.items.len();
+        if len == 0 {
+            return;
+        }
+        let from = self.hovered.unwrap_or(self.selected);
+        self.hovered = Some(to(from, len).min(len - 1));
+        cx.notify();
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.move_hover(|from, _| from + 1, cx);
+        } else {
+            self.open(cx);
+        }
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.move_hover(|from, _| from.saturating_sub(1), cx);
+        } else if self.selected > 0 {
+            self.choose(self.selected - 1, window, cx);
+        }
+    }
+
+    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.move_hover(|_, _| 0, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.move_hover(|_, len| len - 1, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            let index = self.hovered.unwrap_or(self.selected);
+            self.choose(index, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.open = false;
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn toggle_popup(&mut self, _: &TogglePopup, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.open = false;
+            cx.notify();
+        } else {
+            self.open(cx);
+        }
+    }
+
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         window.focus(&self.focus_handle, cx);
@@ -155,7 +250,7 @@ impl Render for ComboBox {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let focused = self.focus_handle.is_focused(window) || self.open;
+        let focused = self.enabled && (self.focus_handle.is_focused(window) || self.open);
         let text = |text: SharedString, x: f32, top: f32, height: i32, color: Hsla| {
             div()
                 .absolute()
@@ -179,6 +274,7 @@ impl Render for ComboBox {
         };
         let mut combo = div()
             .id("combo")
+            .key_context("ComboBox")
             .track_focus(&self.focus_handle)
             .relative()
             .flex_none()
@@ -204,6 +300,14 @@ impl Render for ComboBox {
                     .child(crate::icon("expui/general/chevronDown.svg").disabled(!self.enabled)),
             );
         if self.enabled {
+            combo = combo
+                .on_action(cx.listener(Self::select_next))
+                .on_action(cx.listener(Self::select_previous))
+                .on_action(cx.listener(Self::select_first))
+                .on_action(cx.listener(Self::select_last))
+                .on_action(cx.listener(Self::confirm))
+                .on_action(cx.listener(Self::cancel))
+                .on_action(cx.listener(Self::toggle_popup));
             combo = combo.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

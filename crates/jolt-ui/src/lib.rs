@@ -37,6 +37,7 @@ use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> {
     fonts::load(cx);
     scrollbar::watch_style(cx);
+    combo_box::bind_keys(cx);
     Theme::set(theme_id, cx)
 }
 

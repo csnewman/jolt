@@ -6,6 +6,7 @@ mod pages;
 pub mod registry;
 mod storage;
 mod text;
+mod theme_sync;
 
 use gpui::{
     App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
@@ -30,6 +31,8 @@ impl Global for DialogTitle {}
 pub fn init(cx: &mut App) {
     dialog::bind_keys(cx);
     storage::load(cx);
+    theme_sync::sync(cx);
+    theme_sync::watch(cx);
 }
 
 /// `ShowSettingsAction`: opens the Settings dialog centered over the active window, or brings the
