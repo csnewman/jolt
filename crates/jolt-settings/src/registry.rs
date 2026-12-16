@@ -4,6 +4,10 @@
 // - platform/platform-impl/src/com/intellij/openapi/options/ex/Weighted.java
 // - platform/platform-impl/resources/intellij.platform.ide.impl.xml (the groupConfigurable and page declarations)
 // - platform/lang-impl/resources/intellij.platform.lang.impl.xml (the page declarations)
+// - platform/external-system-impl/resources/META-INF/ExternalSystemExtensions.xml (Build Tools)
+// - platform/xdebugger-impl/ui/resources/intellij.platform.debugger.impl.ui.xml (Debugger)
+// - platform/platform-impl/presentation-assistant/resources/intellij.platform.ide.presentationAssistant.xml
+// - platform/settings-sync-core/resources/intellij.settingsSync.core.xml (Backup and Sync)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/configurable/VcsManagerConfigurable.java (its children)
 
 //! The Settings dialog's pages: IntelliJ's groups (`groupConfigurable`) and the platform pages Jolt
@@ -50,6 +54,8 @@ const PROJECT_PAGES: &[&str] = &[
     "reference.settings.ide.settings.file-colors",
     "project.scopes",
     "preferences.pathVariables",
+    "preferences.externalDependencies",
+    "build.tools",
     "preferences.sourceCode",
     "Errors",
     "fileTemplates",
@@ -70,6 +76,7 @@ const VCS: &str = "messages.VcsBundle";
 const GROUPS: &[GroupDecl] = &[
     GroupDecl { id: "appearance", parent: ROOT, weight: 70 },
     GroupDecl { id: "editor", parent: ROOT, weight: 60 },
+    GroupDecl { id: "build", parent: ROOT, weight: 30 },
     GroupDecl { id: "language", parent: ROOT, weight: 20 },
     GroupDecl { id: "tools", parent: ROOT, weight: 10 },
 ];
@@ -92,8 +99,16 @@ const PAGES: &[PageDecl] = &[
     page("project.scopes", "appearance", 111, IDE, "scopes.display.name"),
     page("reference.settings.ide.settings.notifications", "appearance", 110, IDE, "configurable.notifications.name"),
     page("reference.idesettings.quicklists", "appearance", 0, IDE, "configurable.quick.lists.name"),
+    page("preferences.externalDependencies", "appearance", 0, IDE, "configurable.ExternalDependenciesConfigurable.display.name"),
     page("trusted.hosts", "appearance", 0, IDE, "configurable.trusted.hosts.display.name"),
     page("preferences.pathVariables", "appearance", -10, APPLICATION, "title.path.variables"),
+    page(
+        "com.intellij.platform.ide.impl.presentationAssistant.PresentationAssistantConfigurable",
+        "appearance",
+        -15,
+        IDE,
+        "presentation.assistant.settings",
+    ),
     // Keymap.
     page("preferences.keymap", ROOT, 65, "messages.KeyMapBundle", "keymap.display.name"),
     // Editor.
@@ -132,6 +147,9 @@ const PAGES: &[PageDecl] = &[
     page("file.status.colors", "project.propVCSSupport.Mappings", 0, APPLICATION, "title.file.status.colors"),
     page("vcs.log", "project.propVCSSupport.Mappings", 0, "messages.VcsLogBundle", "vcs.log.settings.group.title"),
     page("vcs.Git", "project.propVCSSupport.Mappings", 0, "messages.GitBundle", "settings.git.option.group"),
+    // Build, Execution, Deployment.
+    page("build.tools", "build", 0, "messages.ExternalSystemBundle", "settings.build.tools.display.name"),
+    page("project.propDebugger", "build", 0, "messages.XDebuggerBundle", "debugger.configurable.display.name"),
     // Languages & Frameworks.
     page("analysis.ignore.defaults", "language", 0, "messages.LangBundle", "analysis.ignore.settings.defaults.display.name"),
     // Tools.
@@ -139,6 +157,8 @@ const PAGES: &[PageDecl] = &[
     page("diff.base", "tools", 0, "messages.DiffBundle", "configurable.DiffSettingsConfigurable.display.name"),
     page("preferences.externalTools", "tools", 0, "messages.ToolsBundle", "tools.settings.title"),
     page("reference.settings.ide.settings.web.browsers", "tools", 0, IDE, "browsers.settings"),
+    // Backup and Sync.
+    page("settings.sync", ROOT, 5, "messages.SettingsSyncBundle", "title.settings.sync"),
     // Advanced Settings.
     page("advanced.settings", ROOT, 0, APPLICATION, "title.advanced.settings"),
 ];
@@ -284,8 +304,10 @@ mod tests {
                 "Editor",
                 "Plugins",
                 "Version Control",
+                "Build, Execution, Deployment",
                 "Languages & Frameworks",
                 "Tools",
+                "Backup and Sync",
                 "Advanced Settings"
             ]
         );

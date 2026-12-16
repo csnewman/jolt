@@ -210,6 +210,8 @@ pub struct AppearancePage {
     antialiasing_editor: Entity<ComboBox>,
     /// The page's width, which the group titles' lines reach.
     width: f32,
+    /// The width the rows need (the panel's preferred width), from the last layout.
+    preferred_width: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -273,6 +275,7 @@ impl AppearancePage {
             antialiasing_ide,
             antialiasing_editor,
             width: 0.,
+            preferred_width: 0.,
             _subscriptions: subscriptions,
         }
     }
@@ -291,6 +294,10 @@ impl AppearancePage {
 
     pub fn set_width(&mut self, width: f32) {
         self.width = width;
+    }
+
+    pub fn preferred_width(&self) -> f32 {
+        self.preferred_width
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
@@ -557,7 +564,11 @@ impl Render for AppearancePage {
             .indent(1),
         ];
         let (form, width, height) = layout(rows, Some(fill), window, cx);
-        div().w(px(width)).h(px(height)).child(form)
+        if width != self.preferred_width {
+            self.preferred_width = width;
+            cx.notify();
+        }
+        div().w(px(width.max(fill))).h(px(height)).child(form)
     }
 }
 

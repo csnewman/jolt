@@ -272,8 +272,9 @@ impl Row {
     }
 }
 
-/// Lays the rows out from the panel's origin and returns them as one element with its size;
-/// `fill` is the panel's width, which group titles' lines reach.
+/// Lays the rows out from the panel's origin and returns them as one element with the width its
+/// rows need (the panel's preferred width) and its height; `fill` is the panel's width, which
+/// group titles' lines reach.
 pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (AnyElement, f32, f32) {
     // The labels' column (`LABEL_ALIGNED`): the widest label and its gap.
     let mut rows: Vec<(Row, Option<Cell>)> = rows
@@ -412,5 +413,5 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
     for (element, x, y, w, h) in placed.into_iter().chain(holes) {
         form = form.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).child(element));
     }
-    (form.into_any_element(), fill.unwrap_or(width).max(width), y)
+    (form.into_any_element(), width, y)
 }

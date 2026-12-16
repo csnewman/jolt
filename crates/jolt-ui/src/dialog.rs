@@ -18,7 +18,8 @@ use crate::button::{Button, HelpButton};
 use crate::{ActiveTheme, button};
 
 /// The title bar's height on macOS, where the content fills the window under a transparent title
-/// bar (`DialogRootPane`'s top inset).
+/// bar: `UIUtil.getTransparentTitleBarHeight`, `macOSWindow.Title.height`'s default since Big Sur,
+/// which `MacSystemTitleBarBorder` keeps as the root pane's top inset.
 pub const TITLE_BAR_HEIGHT: f32 = 29.;
 /// The content pane's border (`createContentPaneBorder`: `UIUtil.PANEL_REGULAR_INSETS`).
 pub const INSET_X: f32 = 12.;
@@ -144,7 +145,8 @@ impl DialogWrapper {
             titlebar: Some(TitlebarOptions {
                 title: Some(options.title.clone()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(12.), px((TITLE_BAR_HEIGHT - 14.) / 2.))),
+                // The system places the window buttons, as it does in a dialog's title bar row.
+                traffic_light_position: None,
             }),
             window_min_size: Some(window_size),
             is_minimizable: false,
@@ -153,6 +155,7 @@ impl DialogWrapper {
         let DialogOptions { title, content, buttons, help, focus, error, before_close, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
         cx.open_window(window_options, move |window, cx| {
+            show_native_title(window);
             let dialog = cx.new(|cx| Self {
                 title,
                 content,
@@ -196,8 +199,17 @@ impl DialogWrapper {
     }
 }
 
-/// The title macOS draws in a full-window-content title bar; gpui hides the native title of a
-/// transparent title bar, so it is drawn here.
+/// The room a dialog keeps for the system title bar row (`MacSystemTitleBarBorder`), which macOS
+/// draws over the content: the window buttons and the title, see [`show_native_title`]. The border
+/// fills the row with the panel background, which the dialog's own background already is.
+#[cfg(target_os = "macos")]
+pub fn title_bar(_title: SharedString, _cx: &App) -> impl IntoElement {
+    div().h(px(TITLE_BAR_HEIGHT)).w_full().flex_none()
+}
+
+/// Elsewhere the title is drawn here, centered in the row, until the window decorations of Linux
+/// and Windows are ported.
+#[cfg(not(target_os = "macos"))]
 pub fn title_bar(title: SharedString, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
@@ -207,10 +219,35 @@ pub fn title_bar(title: SharedString, cx: &App) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .font_family(".SystemUIFont")
         .font_weight(FontWeight::BOLD)
         .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
         .child(title)
+}
+
+/// Shows the window title that macOS draws in the title bar row. A dialog's title bar is
+/// transparent and its content fills the window (`ToolbarServiceImpl.setTransparentTitleBar`), but
+/// unless content is merged into the row (`MacWindowTitleBar.merge`) the system keeps drawing the
+/// title (`apple.awt.windowTitleVisible`); gpui hides it for a transparent title bar.
+pub fn show_native_title(window: &Window) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use objc2_app_kit::NSWindowTitleVisibility;
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        // SAFETY: the handle's view is the window's live content view, on the main thread.
+        unsafe {
+            let native: *mut AnyObject = msg_send![view, window];
+            if let Some(native) = native.as_ref() {
+                let _: () = msg_send![native, setTitleVisibility: NSWindowTitleVisibility::Visible];
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
 }
 
 impl Render for DialogWrapper {

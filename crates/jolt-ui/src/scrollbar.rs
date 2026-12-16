@@ -24,7 +24,7 @@ use std::time::Duration;
 use gpui::{
     App, AppContext as _, Bounds, BorderStyle, Context, DispatchPhase, Entity, Hsla, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, Styled, Window, canvas, div, point, px, quad, size,
+    ScrollHandle, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px, quad, size,
 };
 use jolt_theme::Color;
 
@@ -685,6 +685,78 @@ pub fn for_handle(handle: &ScrollHandle, cx: &mut App) -> Entity<Scrollbar> {
             window.refresh();
         })
     })
+}
+
+/// A horizontal bar for a scroll handle: dragging the thumb or clicking the track scrolls it.
+pub fn for_handle_horizontal(handle: &ScrollHandle, cx: &mut App) -> Entity<Scrollbar> {
+    let handle = handle.clone();
+    cx.new(move |_| {
+        Scrollbar::new(Axis::Horizontal, false, move |offset, window, _| {
+            handle.set_offset(point(-offset, handle.offset().y));
+            window.refresh();
+        })
+    })
+}
+
+/// A pane scrolled both ways (`JBScrollPane`, both bars as needed): `content`, scrolled by
+/// `handle` and filling a relatively positioned parent, with `vertical` at its right edge and
+/// `horizontal` at its bottom. An opaque bar takes its room from the viewport, and while both
+/// bars show they leave the corner between them empty (`JBScrollPane.Layout`).
+pub fn scroll_pane(
+    id: impl Into<gpui::ElementId>,
+    content: impl IntoElement,
+    handle: &ScrollHandle,
+    vertical: &Entity<Scrollbar>,
+    horizontal: &Entity<Scrollbar>,
+    cx: &App,
+) -> gpui::Div {
+    let (vertical_range, horizontal_range) = (vertical.read(cx).range(), horizontal.read(cx).range());
+    let shows = |range: &Rc<Cell<ScrollRange>>| {
+        let range = range.get();
+        range.content > range.viewport
+    };
+    let (vertical_shows, horizontal_shows) = (shows(&vertical_range), shows(&horizontal_range));
+    let right = if vertical.read(cx).takes_space(cx) { THICKNESS } else { px(0.) };
+    let bottom = if horizontal.read(cx).takes_space(cx) { THICKNESS } else { px(0.) };
+    let handle = handle.clone();
+    let bars = (vertical.clone(), horizontal.clone());
+    div()
+        .relative()
+        .on_mouse_move(move |_, _, cx| {
+            bars.0.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
+            bars.1.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
+        })
+        .child(
+            div()
+                .id(id)
+                .absolute()
+                .top_0()
+                .left_0()
+                .right(right)
+                .bottom(bottom)
+                .overflow_scroll()
+                .track_scroll(&handle)
+                .child(content),
+        )
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, _, _| {
+                    let max = handle.max_offset();
+                    let offset = handle.offset();
+                    let (width, height) = (bounds.size.width, bounds.size.height);
+                    vertical_range.set(ScrollRange { content: height + max.y, viewport: height, offset: -offset.y });
+                    horizontal_range.set(ScrollRange { content: width + max.x, viewport: width, offset: -offset.x });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .right(right)
+            .bottom(bottom),
+        )
+        .child(div().absolute().top_0().right_0().w(THICKNESS).bottom(if horizontal_shows { THICKNESS } else { px(0.) }).child(vertical.clone()))
+        .child(div().absolute().left_0().bottom_0().h(THICKNESS).right(if vertical_shows { THICKNESS } else { px(0.) }).child(horizontal.clone()))
 }
 
 /// A vertically scrolled pane (`JBScrollPane`): `content`, scrolled by `handle` and filling a

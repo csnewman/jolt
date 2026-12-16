@@ -101,7 +101,16 @@ pub struct TreeLayout {
     pub left_indent: i32,
     pub right_indent: i32,
     pub row_height: f32,
+    /// The empty rows below the last (`Tree.getEffectiveAdditionalRowsCount`).
+    pub additional_rows: usize,
+    /// An empty row's height (`Tree.getDefaultRowHeight`): the tree's row height, or
+    /// `Tree.rowHeight` when its rows take their renderer's height.
+    pub default_row_height: f32,
 }
+
+/// `ide.tree.additional.rows.count`'s default: a tree keeps one empty row below its last, "to
+/// improve readability and reduce clutter at the bottom of the tree".
+pub const ADDITIONAL_ROWS: usize = 1;
 
 impl TreeLayout {
     /// The theme's tree: `Tree.border`, the indents and `Tree.rowHeight`.
@@ -115,7 +124,16 @@ impl TreeLayout {
             left_indent: tree::left_child_indent(theme),
             right_indent: tree::right_child_indent(theme),
             row_height: f32::from(tree::row_height(theme)),
+            additional_rows: ADDITIONAL_ROWS,
+            default_row_height: f32::from(tree::row_height(theme)),
         }
+    }
+
+    /// The room the empty rows below the last take (`Tree.getAdditionalRowsHeight`): no more than
+    /// the viewport less a row, so that a row always shows.
+    pub fn additional_height(&self, viewport: f32) -> f32 {
+        let extra = self.default_row_height * self.additional_rows as f32;
+        extra.min((viewport - self.default_row_height).max(0.))
     }
 
     /// The theme's tree with other insets (a component's own border).
@@ -791,7 +809,7 @@ impl<T: TreeId> Render for Tree<T> {
                         .with_width_from_item(Some(index))
                 })
                 .pt(px(layout.inset_top))
-                .pb(px(layout.inset_bottom))
+                .pb(px(layout.inset_bottom + layout.additional_height(self.size.height)))
                 // An opaque scroll bar takes its width from the viewport.
                 .pr(bar_room)
                 .size_full(),
@@ -835,7 +853,26 @@ mod tests {
     use super::*;
 
     fn layout(inset_left: f32) -> TreeLayout {
-        TreeLayout { inset_left, inset_top: 0., inset_bottom: 0., left_indent: 7, right_indent: 11, row_height: 24. }
+        TreeLayout {
+            inset_left,
+            inset_top: 0.,
+            inset_bottom: 0.,
+            left_indent: 7,
+            right_indent: 11,
+            row_height: 24.,
+            additional_rows: ADDITIONAL_ROWS,
+            default_row_height: 24.,
+        }
+    }
+
+    #[test]
+    fn additional_row_fits_the_viewport() {
+        // One `Tree.rowHeight` row below the last, as the Settings tree's 22 rows of 25 make it
+        // 574 tall in a 573 viewport; never more than the viewport less a row.
+        let settings = TreeLayout { row_height: 25., ..layout(0.) };
+        assert_eq!(22. * settings.row_height + settings.additional_height(573.), 574.);
+        assert_eq!(settings.additional_height(30.), 6.);
+        assert_eq!(settings.additional_height(10.), 0.);
     }
 
     #[test]

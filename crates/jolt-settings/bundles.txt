@@ -3,13 +3,16 @@
 ApplicationBundle
 CodeInsightBundle
 DiffBundle
+ExternalSystemBundle
 FileTypesBundle
 IdeBundle
 KeyMapBundle
 LangBundle
 OptionsBundle
+SettingsSyncBundle
 ToolsBundle
 UIBundle
 VcsBundle
 VcsLogBundle
+XDebuggerBundle
 GitBundle

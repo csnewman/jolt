@@ -109,6 +109,8 @@ pub struct EditorAppearancePage {
     numeration: Entity<ComboBox>,
     /// The page's width, which the group titles' lines reach.
     width: f32,
+    /// The width the rows need (the panel's preferred width), from the last layout.
+    preferred_width: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,7 +145,7 @@ impl EditorAppearancePage {
                 cx.notify();
             }),
         ];
-        Self { settings, options, period, easing, numeration, width: 0., _subscriptions: subscriptions }
+        Self { settings, options, period, easing, numeration, width: 0., preferred_width: 0., _subscriptions: subscriptions }
     }
 
     /// The page's editor settings, the blinking period from its field when it parses and is in
@@ -160,6 +162,10 @@ impl EditorAppearancePage {
 
     pub fn set_width(&mut self, width: f32) {
         self.width = width;
+    }
+
+    pub fn preferred_width(&self) -> f32 {
+        self.preferred_width
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
@@ -237,7 +243,11 @@ impl Render for EditorAppearancePage {
             Row::new(vec![self.checkbox("selection-ws", "checkbox.show.selection.whitespaces", o.selection_whitespaces, o.whitespaces, |p, v| p.options.selection_whitespaces = v, window, cx)]).indent(2),
         ];
         let (form, width, height) = layout(rows, Some(self.width), window, cx);
-        div().w(px(width)).h(px(height)).child(form)
+        if width != self.preferred_width {
+            self.preferred_width = width;
+            cx.notify();
+        }
+        div().w(px(width.max(self.width))).h(px(height)).child(form)
     }
 }
 

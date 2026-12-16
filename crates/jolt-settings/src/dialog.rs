@@ -34,8 +34,6 @@ pub const TITLE: &str = "Settings";
 /// `SettingsNonModalDialog`'s initial size: the whole window, the title bar included.
 pub const WIDTH: Pixels = px(900.);
 pub const HEIGHT: Pixels = px(700.);
-/// The macOS title bar the content starts below (the root pane's top inset).
-pub const TITLE_BAR_HEIGHT: Pixels = px(jolt_ui::dialog::TITLE_BAR_HEIGHT);
 
 /// `SettingsTreeView`: rows sized by their renderer, a 21 pixel label inside an `empty(2, 10)`
 /// border; each level 16 pixels in from a 3 pixel margin; the node icon (the chevron, or an
@@ -125,6 +123,7 @@ pub struct SettingsDialog {
     /// The page's scroll pane and its bar.
     page_scroll: ScrollHandle,
     page_scrollbar: Entity<Scrollbar>,
+    page_horizontal_scrollbar: Entity<Scrollbar>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -151,6 +150,7 @@ impl SettingsDialog {
             Tree::new(layout, |_, _, _, _| div().into_any_element(), cx).style(TreeStyle::Wide).always_focused(true)
         });
         let page_scrollbar = scrollbar::for_handle(&page_scroll, cx);
+        let page_horizontal_scrollbar = scrollbar::for_handle_horizontal(&page_scroll, cx);
         let search_index = crate::pages::search_index(cx);
         let mut dialog = Self {
             search_index,
@@ -162,6 +162,7 @@ impl SettingsDialog {
             unfiltered_expansion: None,
             page_scroll,
             page_scrollbar,
+            page_horizontal_scrollbar,
             tree,
             selected: "",
             history: Vec::new(),
@@ -645,18 +646,28 @@ impl Render for SettingsDialog {
                             .flex_col()
                             .child(self.render_banner(window, cx))
                             .child({
-                                // An opaque bar takes its room from the page while it shows.
+                                // The page is as wide as the viewport, or as its panel prefers when
+                                // that is wider, and then scrolls sideways (`JBScrollPane`); an
+                                // opaque bar takes its room from the viewport while it shows.
                                 let bar_room = if self.page_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
-                                let page = div()
-                                    .id("settings-page")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.page_scroll)
-                                    .child(self.render_page(width - left_width - 1. - f32::from(bar_room), cx));
-                                scrollbar::vertical_pane(page, &self.page_scroll, &self.page_scrollbar, cx)
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
+                                let viewport = width - left_width - 1. - f32::from(bar_room);
+                                let preferred = self.pages.get(self.selected).map_or(0., |page| match page.margin() {
+                                    crate::pages::Margin::Dsl => page.preferred_width(cx) + 2. * PAGE_SIDE,
+                                    crate::pages::Margin::None => 0.,
+                                });
+                                let page_width = viewport.max(preferred);
+                                let page = div().w(px(page_width)).child(self.render_page(page_width, cx));
+                                scrollbar::scroll_pane(
+                                    "settings-page",
+                                    page,
+                                    &self.page_scroll,
+                                    &self.page_scrollbar,
+                                    &self.page_horizontal_scrollbar,
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_h_0()
+                                .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
                             }),
                     ),
             )

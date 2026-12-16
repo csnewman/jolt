@@ -92,6 +92,17 @@ impl Page {
         }
     }
 
+    /// The width the page's rows need (its panel's preferred width): the page scrolls sideways
+    /// when it is shown narrower. The Git page's rows fill the width they are given, and the Font
+    /// page doesn't scroll (`Configurable.NoScroll`).
+    pub fn preferred_width(&self, cx: &App) -> f32 {
+        match self {
+            Self::Appearance(page) => page.read(cx).preferred_width(),
+            Self::EditorAppearance(page) => page.read(cx).preferred_width(),
+            Self::Git(_) | Self::Font(_) => 0.,
+        }
+    }
+
     pub fn margin(&self) -> Margin {
         match self {
             Self::Appearance(_) | Self::EditorAppearance(_) | Self::Git(_) => Margin::Dsl,

@@ -78,13 +78,20 @@ pub fn open(project: Option<(SharedString, PathBuf)>, cx: &mut App) {
         titlebar: Some(TitlebarOptions {
             title: Some(title),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(12.), (dialog::TITLE_BAR_HEIGHT - px(14.)) / 2.)),
+            // The system places the window buttons and draws the title (`MacWindowTitleBar`).
+            traffic_light_position: None,
         }),
         // `SettingsDialog`: the root pane's minimum size.
         window_min_size: Some(size(px(900.), px(700.))),
+        // The window floats (the pin is on): `SettingsNonModalDialog`'s float mode is a `JDialog`
+        // owned by the IDE frame, which has no minimize button.
+        is_minimizable: false,
         ..Default::default()
     };
-    let task = cx.open_window(options, |window, cx| cx.new(|cx| SettingsDialog::new(window, cx)));
+    let task = cx.open_window(options, |window, cx| {
+        jolt_ui::dialog::show_native_title(window);
+        cx.new(|cx| SettingsDialog::new(window, cx))
+    });
     cx.spawn(async move |cx| match task.await {
         Ok(handle) => cx.update(|cx| {
             // The tree has the focus when the dialog opens.
