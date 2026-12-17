@@ -19,6 +19,7 @@ pub mod islands_tab;
 pub mod java2d;
 pub mod link_label;
 pub mod list_popup;
+pub mod name_matcher;
 pub mod notification_balloon;
 pub mod popup_menu;
 pub mod current_theme;
