@@ -5,7 +5,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (caret metrics)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (line numbers, separator)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorCopyPastProvider.java
-// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (mouse press and popup)
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (mouse press, popup and getDefaultCursor)
 // - platform/platform-impl/src/com/intellij/openapi/editor/ex/util/EditorUtil.java (isCaretInsideSelection)
 
 //! A text editor: the gutter with line numbers, then the text, painted for the visible lines only
@@ -1396,6 +1396,7 @@ impl Render for Editor {
         let (status_hover, status_pressed, status_radius) =
             (frame.colors.status_hover, frame.colors.status_pressed, frame.colors.status_button_radius);
         let embedded = self.embedded.clone();
+        let dragging = self.drag.is_some();
         let main = div()
             .id("editor")
             .track_focus(&self.focus_handle)
@@ -1410,17 +1411,30 @@ impl Render for Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_drag))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(move |_, _, cx| {
                 stripe.update(cx, |stripe, cx| stripe.pane_mouse_moved(cx));
                 horizontal.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             })
             // In the legacy style the horizontal bar is opaque and takes its height from the view.
             .child(
-                div()
-                    .size_full()
-                    .pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
-                    .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| frame.paint(bounds, window, cx)).size_full()),
+                div().size_full().pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) }).child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let layout = frame.layout(bounds, gutter, dragging, window);
+                            (frame, layout)
+                        },
+                        move |bounds, (frame, layout), window, cx| frame.paint(bounds, gutter, layout, window, cx),
+                    )
+                    .size_full(),
+                ),
             )
             // An embedded editor has none of the file editor's decorations.
             .when(embedded.is_none(), |main| {
@@ -1473,26 +1487,53 @@ impl Render for Editor {
     }
 }
 
+/// The text viewport and visible selection serve both painting and mouse hit testing.
+struct TextLayout {
+    first: usize,
+    last: usize,
+    text: gpui::Hitbox,
+    selection: Vec<Row>,
+    selected_text: Vec<gpui::Hitbox>,
+}
+
 impl Frame {
-    fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn layout(&self, bounds: Bounds<Pixels>, gutter: GutterLayout, dragging: bool, window: &mut Window) -> TextLayout {
+        let line_height = self.metrics.line_height_px();
+        let first = (self.scroll.y / line_height).floor().max(0.) as usize;
+        let last = (((self.scroll.y + bounds.size.height) / line_height).ceil() as usize).min(self.document.line_count());
+        let text_area = Bounds::from_corners(point(bounds.origin.x + px(gutter.width), bounds.origin.y), bounds.bottom_right());
+        let text = window.insert_hitbox(text_area, gpui::HitboxBehavior::Normal);
+        let mut layout = TextLayout { first, last, text, selection: Vec::new(), selected_text: Vec::new() };
+        if let Some((start, end)) = self.selection {
+            layout.selection = self.rows(start, end, first, last, bounds, text_area, true, window);
+            // EditorImpl.getDefaultCursor: the I-beam becomes an arrow over selected text,
+            // except during a drag. Clip the hits like the selection, clear of the gutter.
+            if !dragging {
+                for row in &layout.selection {
+                    let rect = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
+                    let hit = rect.intersect(&text_area);
+                    if hit.size.width > px(0.) && hit.size.height > px(0.) {
+                        layout.selected_text.push(window.insert_hitbox(hit, gpui::HitboxBehavior::Normal));
+                    }
+                }
+            }
+        }
+        layout
+    }
+
+    fn paint(self, bounds: Bounds<Pixels>, gutter: GutterLayout, layout: TextLayout, window: &mut Window, cx: &mut App) {
         // Typed text and input methods reach the editor through its input handler.
         window.handle_input(&self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
+        let TextLayout { first, last, text, selection, selected_text } = layout;
+        window.set_cursor_style(gpui::CursorStyle::IBeam, &text);
+        for hit in &selected_text {
+            window.set_cursor_style(gpui::CursorStyle::Arrow, hit);
+        }
+        let text_area = text.bounds;
         let line_height = self.metrics.line_height_px();
-        let line_count = self.document.line_count();
         let embedded = self.embedded.is_some();
         let line_numbers = EditorSettings::get(cx).line_numbers && !embedded;
-        let annotations = self.annotation.as_ref().map(|(annotation, widths)| annotation.area(widths)).unwrap_or_default();
-        let gutter = if embedded {
-            GutterLayout::none()
-        } else if line_numbers {
-            GutterLayout::new(string_width(self.number_advance(&line_count.to_string(), window)), annotations)
-        } else {
-            GutterLayout::without_line_numbers(annotations)
-        };
-        let first = (self.scroll.y / line_height).floor().max(0.) as usize;
-        let last = (((self.scroll.y + bounds.size.height) / line_height).ceil() as usize).min(line_count);
         let line_top = |line: usize| bounds.origin.y + line_height * line as f32 - self.scroll.y;
-        let text_area = Bounds::from_corners(point(bounds.origin.x + px(gutter.width), bounds.origin.y), bounds.bottom_right());
         let text_x = text_area.origin.x - self.scroll.x;
 
         // The caret row, across the gutter and the text (`paintCaretRowBackground` and the caret
@@ -1514,10 +1555,9 @@ impl Frame {
                 self.fill_rows(&rows, color, text_area, window);
             }
         }
-        if let Some((start, end)) = self.selection {
-            let rows = self.rows(start, end, first, last, bounds, text_area, true, window);
+        if !selection.is_empty() {
             let color = if self.focused { self.colors.selection } else { self.colors.selection_inactive };
-            self.fill_rows(&rows, color, text_area, window);
+            self.fill_rows(&selection, color, text_area, window);
         }
 
         // The gutter's separator (`paintWhitespaceSeparator`).
@@ -1741,12 +1781,6 @@ impl Frame {
         let run = TextRun { len: text.len(), font: self.font.clone(), color, background_color: None, underline: None, strikethrough: None };
         window.text_system().shape_line(text, font_size, &[run], None)
     }
-
-    fn number_advance(&self, text: &str, window: &Window) -> f32 {
-        let text_system = window.text_system();
-        let id = text_system.resolve_font(&self.font);
-        text.chars().map(|ch| text_system.advance(id, self.number_font_size, ch).map(|a| f32::from(a.width)).unwrap_or(0.)).sum()
-    }
 }
 
 /// The vertical and horizontal scroll ranges (`EditorSizeManager.getPreferredSize`): the lines and
@@ -1828,7 +1862,7 @@ fn char_byte(text: &str, char_index: usize) -> usize {
     text.char_indices().nth(char_index).map_or(text.len(), |(byte, _)| byte)
 }
 
-/// The gutter layout for a document, outside a paint.
+/// The same gutter layout for painting, scrolling, and hit testing.
 fn gutter_layout(document: &Document, embedded: bool, annotations: Annotations, cx: &App) -> GutterLayout {
     if embedded {
         return GutterLayout::none();
