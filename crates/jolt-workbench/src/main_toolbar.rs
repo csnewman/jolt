@@ -69,11 +69,39 @@ pub fn stored_color_index(root: &std::path::Path) -> Option<usize> {
     digits.parse::<i64>().ok().filter(|index| (0..COLOR_COUNT as i64).contains(index)).map(|index| index as usize)
 }
 
-/// What a click on the VCS widget does, given the widget's bounds in the window
-/// (`ExpandableComboAction`'s popup, shown under it).
-pub type VcsWidgetClick = std::rc::Rc<dyn Fn(gpui::Bounds<Pixels>, &mut Window, &mut App)>;
+/// The main toolbar's widgets and buttons that open something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarWidget {
+    /// `ProjectToolbarWidgetAction`.
+    Project,
+    /// The VCS widget (`GitToolbarWidgetAction`).
+    Vcs,
+    /// `RedesignedRunConfigurationSelector`.
+    RunConfiguration,
+    /// The run widget's More Actions (`MoreRunToolbarActions`).
+    RunMore,
+    /// `SearchEverywhereAction`.
+    SearchEverywhere,
+    /// `SettingsEntryPointAction`.
+    Settings,
+}
 
-pub fn render(model: &MainToolbarModel, on_vcs_widget: VcsWidgetClick, window: &Window, cx: &App) -> impl IntoElement + use<> {
+/// What a click on a widget does, given the widget's bounds in the window (its popup shows under
+/// it, `showUnderneathOf`).
+pub type WidgetClick = std::rc::Rc<dyn Fn(ToolbarWidget, gpui::Bounds<Pixels>, &mut Window, &mut App)>;
+
+/// `element` with its bounds kept as it paints, clicked through `on_click`.
+fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div {
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+    let painted = bounds.clone();
+    let click = on_click.clone();
+    element
+        .relative()
+        .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .on_mouse_up(MouseButton::Left, move |_, window, cx| click(widget, bounds.get(), window, cx))
+}
+
+pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let active = window.is_window_active();
     let run_color = run_widget::run_icon_color(theme);
@@ -99,22 +127,18 @@ pub fn render(model: &MainToolbarModel, on_vcs_widget: VcsWidgetClick, window: &
         // The header leaves `macWindowButtonsGap` free; the left toolbar (`MainToolbarLeft`) starts
         // there, its widgets side by side.
         .child(div().w(px(TRAFFIC_LIGHTS_WIDTH)).flex_none())
-        .child(combo_cell(
-            "project-widget",
-            theme,
-            Some(project_avatar(&model.project_name, model.color_index(), window, cx).into_any_element()),
-            texts.project.clone(),
+        .child(clickable(
+            combo_cell(
+                "project-widget",
+                theme,
+                Some(project_avatar(&model.project_name, model.color_index(), window, cx).into_any_element()),
+                texts.project.clone(),
+            ),
+            ToolbarWidget::Project,
+            &on_click,
         ))
         .children(texts.branch.clone().map(|branch| {
-            // The widget's bounds as it paints, for the popup under it.
-            let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
-            let painted = bounds.clone();
-            let click = on_vcs_widget.clone();
-            combo_cell_with("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch, move |combo| {
-                combo.on_click(move |_, window, cx| click(bounds.get(), window, cx))
-            })
-            .relative()
-            .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            clickable(combo_cell("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch), ToolbarWidget::Vcs, &on_click)
         }))
         .child(div().flex_1())
         // The right toolbar (`MainToolbarRight`): the run widget (`RunToolbarMainActionGroup`) first,
@@ -124,12 +148,20 @@ pub fn render(model: &MainToolbarModel, on_vcs_widget: VcsWidgetClick, window: &
                 .flex()
                 .flex_none()
                 .pr(run_widget::TOOLBAR_RIGHT_INSET)
-                .child(run_configuration_selector(theme, texts.run_configuration.clone(), texts.run_configuration_width, cx))
+                .child(clickable(
+                    run_configuration_selector(theme, texts.run_configuration.clone(), texts.run_configuration_width, cx),
+                    ToolbarWidget::RunConfiguration,
+                    &on_click,
+                ))
                 // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
                 // cannot run. The run widget draws its icons as strokes.
                 .child(run_widget_button("run", run::RUN, theme, |b| b.stroke(run_color).disabled(true)))
                 .child(run_widget_button("debug", run::DEBUG, theme, |b| b.stroke(run_color).disabled(true)))
-                .child(run_widget_button("run-more", general::MORE_VERTICAL, theme, |b| b.stroke(icon_color)))
+                .child(clickable(
+                    run_widget_button("run-more", general::MORE_VERTICAL, theme, |b| b.stroke(icon_color)),
+                    ToolbarWidget::RunMore,
+                    &on_click,
+                ))
                 // `InactiveStopActionPlaceholder`: an empty button as large as Stop, so the widget does
                 // not change width when something starts.
                 .child(cell(
@@ -137,8 +169,8 @@ pub fn render(model: &MainToolbarModel, on_vcs_widget: VcsWidgetClick, window: &
                     div().w(run_widget::button_size(theme).width).h(run_widget::button_size(theme).height),
                 )),
         )
-        .child(main_toolbar_button("search-everywhere", general::SEARCH_20, theme))
-        .child(main_toolbar_button("settings", general::SETTINGS_20, theme))
+        .child(clickable(main_toolbar_button("search-everywhere", general::SEARCH_20, theme), ToolbarWidget::SearchEverywhere, &on_click))
+        .child(clickable(main_toolbar_button("settings", general::SETTINGS_20, theme), ToolbarWidget::Settings, &on_click))
 }
 
 /// Where the frame gradient peaks (`ProjectWidgetGradientLocationService`):

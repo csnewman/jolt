@@ -34,6 +34,12 @@ impl ActionRegistry {
                 Child::Action(id) => id,
             };
             let Some(def) = self.get(id) else { continue };
+            // An action registered with the `Separator` class (as Backup and Sync's separator in
+            // the settings entry point is) is a separator where it is added.
+            if def.class.as_deref() == Some("com.intellij.openapi.actionSystem.Separator") {
+                out.push(MenuEntry::Separator);
+                continue;
+            }
             match &def.kind {
                 // An action without a text gets one when it shows (`copyFrom`, `update`): it
                 // stays, with an empty text, for whoever presents the menu.

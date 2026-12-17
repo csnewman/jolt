@@ -14,6 +14,7 @@ jolt-editor.workspace = true
 jolt-git.workspace = true
 jolt-icons.workspace = true
 jolt-settings.workspace = true
+jolt-theme.workspace = true
 jolt-ui.workspace = true
 regex.workspace = true
 serde_json.workspace = true

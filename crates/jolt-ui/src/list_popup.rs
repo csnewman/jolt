@@ -37,6 +37,10 @@ const SEPARATOR_INSET_Y: f32 = 4.;
 const SEPARATOR_INSET_X: f32 = 8.;
 /// `Popup.Body.bottomInsetNoAd`.
 const BOTTOM_INSET: f32 = 8.;
+/// The number column's room before its "W" (`JBUI.insetsLeft(4)`) and after it
+/// (`ActionsList.mnemonicsInsets`).
+const MNEMONIC_LEFT: f32 = 4.;
+const MNEMONIC_RIGHT: f32 = 8.;
 
 /// An entry of the list.
 #[derive(Clone, Debug)]
@@ -58,6 +62,46 @@ pub struct ListItem {
     pub selected_icon: Option<SharedString>,
     /// It opens a next step (`hasSubstep`): the arrow at its end, Right chooses it.
     pub submenu: bool,
+}
+
+/// A popup's entries from a group's menu entries (`ActionGroupPopup`'s list): each item with its
+/// icon, shortcut and state, a group that opens a popup as an item with an arrow.
+pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
+    use crate::popup_menu::{MenuEntry, MenuIcon};
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            MenuEntry::Separator => ListEntry::Separator,
+            MenuEntry::Item(item) => ListEntry::Item(ListItem {
+                submenu: item.submenu.is_some(),
+                icon: match item.icon {
+                    MenuIcon::Path(path) => Some(path),
+                    _ => None,
+                },
+                id: item.id,
+                text: item.text,
+                shortcut: item.shortcut,
+                enabled: item.enabled,
+                column: None,
+                selected_icon: None,
+            }),
+        })
+        .collect()
+}
+
+/// `ActionStepBuilder`'s separators: none first or last, and none right after another.
+pub fn trim_separators(entries: Vec<ListEntry>) -> Vec<ListEntry> {
+    let mut trimmed: Vec<ListEntry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if matches!(entry, ListEntry::Separator) && trimmed.last().is_none_or(|last| matches!(last, ListEntry::Separator)) {
+            continue;
+        }
+        trimmed.push(entry);
+    }
+    if matches!(trimmed.last(), Some(ListEntry::Separator)) {
+        trimmed.pop();
+    }
+    trimmed
 }
 
 impl ListItem {
@@ -144,6 +188,9 @@ pub struct ListStyle {
     pub own_window: bool,
     /// A step of a popup that has a parent (`WizardPopup`'s child): Left closes it, as Escape does.
     pub nested: bool,
+    /// `ActionSelectionAid.NUMBERING`: the items numbered 1 to 9, then 0, in a column before their
+    /// texts, a digit choosing its item.
+    pub numbering: bool,
 }
 
 /// A row renderer built on `SimpleColoredComponent`: its icon gap, and the room before the items'
@@ -174,6 +221,8 @@ pub struct ListPopup {
     title: Option<SharedString>,
     entries: Vec<ListEntry>,
     selected: Option<usize>,
+    /// Told of each item the selection moves to (`addListSelectionListener`).
+    on_select: Option<std::rc::Rc<dyn Fn(&SharedString, &mut App)>>,
     /// Where it shows, in the window (`showInBestPositionFor`).
     position: Point<Pixels>,
     focus_handle: FocusHandle,
@@ -191,12 +240,63 @@ impl ListPopup {
     pub fn new(title: Option<SharedString>, entries: Vec<ListEntry>, position: Point<Pixels>, cx: &mut Context<Self>) -> Self {
         let entries = tidy(entries);
         let selected = entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.enabled));
-        Self { style: ListStyle::default(), title, entries, selected, position, focus_handle: cx.focus_handle() }
+        Self { style: ListStyle::default(), title, entries, selected, on_select: None, position, focus_handle: cx.focus_handle() }
     }
 
     pub fn with_style(mut self, style: ListStyle) -> Self {
         self.style = style;
         self
+    }
+
+    /// The item `id` selected first, where it can be (`preselectAction`).
+    pub fn with_selected(mut self, id: &str) -> Self {
+        if let Some(index) = self.entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.enabled && item.id == id)) {
+            self.selected = Some(index);
+        }
+        self
+    }
+
+    /// `on_select` runs as the selection moves to an item.
+    pub fn with_on_select(mut self, on_select: impl Fn(&SharedString, &mut App) + 'static) -> Self {
+        self.on_select = Some(std::rc::Rc::new(on_select));
+        self
+    }
+
+    fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.selected == Some(index) {
+            return;
+        }
+        self.selected = Some(index);
+        if let (Some(on_select), Some(ListEntry::Item(item))) = (self.on_select.clone(), self.entries.get(index)) {
+            let id = item.id.clone();
+            cx.defer(move |cx| on_select(&id, cx));
+        }
+        cx.notify();
+    }
+
+    /// `ActionStepBuilder.appendAction`'s number for the item at `index`: 1 to 9 for the first
+    /// nine items, 0 for the tenth, none after.
+    fn mnemonic(&self, index: usize) -> Option<char> {
+        if !self.style.numbering {
+            return None;
+        }
+        let position = self.entries[..index].iter().filter(|entry| matches!(entry, ListEntry::Item(_))).count();
+        match position {
+            0..=8 => char::from_digit(position as u32 + 1, 10),
+            9 => Some('0'),
+            _ => None,
+        }
+    }
+
+    /// The number column's width (`PopupListElementRenderer`'s New UI mnemonic label): an "W"
+    /// wide, with 4 before it and `ActionsList.mnemonicsInsets` (8 after).
+    fn mnemonic_room(&self, window: &Window, cx: &App) -> f32 {
+        if !self.style.numbering {
+            return 0.;
+        }
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        f32::from(java_string_width("W", &font, theme.ui_font_size, window)) + MNEMONIC_LEFT + MNEMONIC_RIGHT
     }
 
     pub fn size_for_window(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
@@ -240,8 +340,7 @@ impl ListPopup {
             (Some(p), true) => (p + 1) % selectable.len(),
             (Some(p), false) => (p + selectable.len() - 1) % selectable.len(),
         };
-        self.selected = Some(selectable[next]);
-        cx.notify();
+        self.set_selected(selectable[next], cx);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -267,6 +366,15 @@ impl ListPopup {
             }
             // `WizardPopup.goBack`.
             "left" if self.style.nested => cx.emit(ListPopupEvent::Dismissed),
+            // `ListPopupImpl`'s digit mnemonics: the item with the number is chosen.
+            key if self.style.numbering && key.len() == 1 && key.chars().all(|c| c.is_ascii_digit()) => {
+                let digit = key.chars().next();
+                let index = (0..self.entries.len()).find(|&index| self.mnemonic(index) == digit);
+                if let Some(index) = index {
+                    self.set_selected(index, cx);
+                    self.choose(index, cx);
+                }
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -332,6 +440,7 @@ impl ListPopup {
                         SELECTION_INSET
                             + INNER_INSET
                             + self.icon_room()
+                            + self.mnemonic_room(window, cx)
                             + text
                             + item.shortcut.as_ref().map_or(0., |shortcut| width_of(shortcut, &font))
                             + next_step_width(item)
@@ -388,6 +497,9 @@ impl Render for ListPopup {
         };
         let width = size.width;
         let icon_room = self.icon_room();
+        let mnemonic_room = self.mnemonic_room(window, cx);
+        // `JBUI.CurrentTheme.Popup.mnemonicForeground`.
+        let mnemonic_color = theme.color_chain(&["Popup.mnemonicForeground", "Component.infoForeground"], 0x868A91);
         let column_x = self.column_x(window, cx);
         let selected_foreground = theme.color_or("List.selectionForeground", 0xD1D3D9);
         let column_color = theme.color_or("Label.infoForeground", 0x73767C);
@@ -418,7 +530,14 @@ impl Render for ListPopup {
                         foreground
                     };
                     let content_x = SELECTION_INSET + INNER_INSET;
-                    let text_x = content_x + icon_room;
+                    let text_x = content_x + icon_room + mnemonic_room;
+                    // The number, right-aligned in its column, in the selection's color while selected.
+                    let mnemonic = self.mnemonic(index).map(|digit| {
+                        let digit = digit.to_string();
+                        let digit_width = f32::from(java_string_width(&digit, &font, font_size, window));
+                        let color = if selected { selected_foreground } else { mnemonic_color };
+                        text(digit.into(), text_x - MNEMONIC_RIGHT - digit_width, color)
+                    });
                     div()
                         .id(("list-popup-item", index))
                         .relative()
@@ -445,6 +564,7 @@ impl Render for ListPopup {
                                     .child(icon(path).disabled(!item.enabled))
                             },
                         ))
+                        .children(mnemonic)
                         .child(text(item.text.clone(), text_x, color))
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
                         // where the description's padding ends: an offset from the renderer's own
@@ -468,10 +588,7 @@ impl Render for ListPopup {
                             )
                         })
                         .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                            if this.selected != Some(index) {
-                                this.selected = Some(index);
-                                cx.notify();
-                            }
+                            this.set_selected(index, cx);
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
                         .into_any_element()
@@ -544,4 +661,116 @@ fn next_step_width(item: &ListItem) -> f32 {
         (true, true) => 6.,
     };
     gap + ICON_SIZE - BUTTON_SEPARATOR_WIDTH
+}
+
+/// A list popup in a window of its own (`HeavyWeightWindow`), as IntelliJ shows popups that may
+/// reach past the frame: opened at a screen point, closed when chosen from, dismissed or left.
+pub struct PopupWindow {
+    handle: std::rc::Rc<std::cell::Cell<Option<gpui::WindowHandle<ListPopup>>>>,
+}
+
+impl PopupWindow {
+    /// Opens `entries` in a popup whose top left is `origin` on the screen; `on_choose` gets the
+    /// chosen item's id once the popup has closed.
+    pub fn open(
+        title: Option<SharedString>,
+        entries: Vec<ListEntry>,
+        style: ListStyle,
+        origin: Point<Pixels>,
+        parent: &Window,
+        on_choose: impl FnOnce(SharedString, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
+        use gpui::AppContext as _;
+        let popup = cx.new(|cx| ListPopup::new(title, entries, Point::default(), cx).with_style(style));
+        Self::open_popup(
+            popup,
+            origin,
+            parent,
+            move |chosen, cx| {
+                if let Some(id) = chosen {
+                    on_choose(id, cx)
+                }
+            },
+            cx,
+        )
+    }
+
+    /// Opens `popup` whose top left is `origin` on the screen; `on_close` gets the chosen item's
+    /// id, or none when the popup was dismissed, once it has closed.
+    pub fn open_popup(
+        popup: gpui::Entity<ListPopup>,
+        origin: Point<Pixels>,
+        parent: &Window,
+        on_close: impl FnOnce(Option<SharedString>, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
+        popup.update(cx, |popup, _| popup.style.own_window = true);
+        let size = popup.read(cx).size_for_window(parent, cx);
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
+            titlebar: None,
+            focus: true,
+            kind: gpui::WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let handle: std::rc::Rc<std::cell::Cell<Option<gpui::WindowHandle<ListPopup>>>> = std::rc::Rc::default();
+        let close = {
+            let handle = handle.clone();
+            move |cx: &mut App| {
+                if let Some(window) = handle.take() {
+                    cx.defer(move |cx| {
+                        window.update(cx, |_, window, _| window.remove_window()).ok();
+                    });
+                }
+            }
+        };
+        let on_close = std::rc::Rc::new(std::cell::RefCell::new(Some(on_close)));
+        let chosen_close = close.clone();
+        let chosen = on_close.clone();
+        cx.subscribe(&popup, move |_, event: &ListPopupEvent, cx| {
+            chosen_close(cx);
+            if let Some(on_close) = chosen.borrow_mut().take() {
+                on_close(if let ListPopupEvent::Chosen(id) = event { Some(id.clone()) } else { None }, cx);
+            }
+        })
+        .detach();
+        let root = popup.clone();
+        let left_close = move |cx: &mut App| {
+            close(cx);
+            if let Some(on_close) = on_close.borrow_mut().take() {
+                on_close(None, cx);
+            }
+        };
+        let task = cx.open_window(options, move |window, cx| {
+            root.update(cx, |_, cx| {
+                // Clicking elsewhere closes it (`cancelOnClickOutside`).
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    if !window.is_window_active() {
+                        left_close(cx);
+                    }
+                })
+                .detach();
+            });
+            let focus = root.focus_handle(cx);
+            window.focus(&focus, cx);
+            root
+        });
+        let opened = handle.clone();
+        cx.spawn(async move |_| {
+            if let Ok(window) = task.await {
+                opened.set(Some(window));
+            }
+        })
+        .detach();
+        Self { handle }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.handle.get().is_some()
+    }
 }

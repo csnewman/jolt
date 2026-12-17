@@ -65,6 +65,8 @@ pub struct Workbench {
     bottom_weight: f32,
     /// A tool window's popup menu while it shows.
     context_menu: jolt_ui::popup_menu::ContextMenu,
+    /// The popup a main toolbar button opened.
+    toolbar_popup: Option<jolt_ui::list_popup::PopupWindow>,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
     hovered_tool_window: Option<&'static str>,
     /// The window's notification balloons.
@@ -199,6 +201,7 @@ impl Workbench {
             right_weight: 0.25,
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
+            toolbar_popup: None,
             hovered_tool_window: None,
             notifications,
             tool_window_balloon,
@@ -389,6 +392,218 @@ impl Workbench {
 
     /// `ExpandableComboAction`: the Branches popup under the toolbar's widget (`showUnderneathOf`,
     /// its content lined up with the widget's).
+    /// A main toolbar widget was clicked: its popup, under it.
+    fn toolbar_widget_clicked(
+        &mut self,
+        widget: main_toolbar::ToolbarWidget,
+        bounds: gpui::Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use main_toolbar::ToolbarWidget;
+        match widget {
+            // `GitToolbarWidgetAction`: the Branches popup.
+            ToolbarWidget::Vcs => self.show_branches_popup_under(bounds, window, cx),
+            ToolbarWidget::Settings => self.show_settings_entry_point(bounds, window, cx),
+            ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
+            ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
+            ToolbarWidget::Project | ToolbarWidget::SearchEverywhere => {}
+        }
+    }
+
+    /// Where a popup under a toolbar button shows, on the screen
+    /// (`AbstractPopup.defaultPointUnderneathOf`: 2 to the right of its bottom left; buttons don't
+    /// align their popups by content).
+    fn under_button(bounds: gpui::Bounds<Pixels>, window: &Window) -> gpui::Point<Pixels> {
+        const DEFAULT_OFFSET_X: f32 = 2.;
+        window.bounds().origin + gpui::point(bounds.left() + px(DEFAULT_OFFSET_X), bounds.bottom())
+    }
+
+    /// `SettingsEntryPointAction`: its update actions, the settings entry point's group, then the
+    /// main toolbar's customization; Settings and Theme run so far.
+    fn show_settings_entry_point(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuItem};
+        let mut entries = ActionGroups::entries("UpdateEntryPointGroup", cx);
+        entries.push(MenuEntry::Separator);
+        let mut settings = ActionGroups::entries("SettingsEntryPointGroup", cx);
+        for entry in &mut settings {
+            let MenuEntry::Item(item) = entry else { continue };
+            match item.id.as_ref() {
+                // `ShowSettingsAction`: `CommonBundle.settingsAction` and `AllIcons.General.Settings`.
+                "ShowSettings" => {
+                    item.text = "Settings".into();
+                    item.icon = jolt_icons::action_icon("AllIcons.General.Settings")
+                        .map_or(jolt_ui::popup_menu::MenuIcon::None, |path| jolt_ui::popup_menu::MenuIcon::Path(path.into()));
+                }
+                // `RunAnythingAction.computeModifierShortcutText`: its double Ctrl gesture.
+                "RunAnything" => item.shortcut = Some("\u{2303}\u{2303}".into()),
+                _ => {}
+            }
+            // `SettingsEntryPointGroup.postProcessVisibleChildren`: an ellipsis after each text.
+            if !(item.text.ends_with("...") || item.text.ends_with('\u{2026}')) {
+                item.text = format!("{}\u{2026}", item.text).into();
+            }
+        }
+        entries.extend(settings);
+        entries.push(MenuEntry::Separator);
+        // `CustomizeMainToolbarGroup`, a popup group (`group.CustomizeMainToolbarGroup.text`).
+        let customize = ActionGroups::entries("CustomizeMainToolbarGroup", cx);
+        entries.push(MenuEntry::Item(MenuItem {
+            submenu: Some(customize),
+            ..MenuItem::new("CustomizeMainToolbarGroup", "Customize Main Toolbar")
+        }));
+        // `SmartUpdateAction` hides itself without an update to make, and Backup and Sync needs a
+        // JetBrains account service, which Jolt leaves out.
+        entries.retain(
+            |entry| !matches!(entry, MenuEntry::Item(item) if matches!(item.id.as_ref(), "smart.update" | "SettingsSyncStatusAction")),
+        );
+        for entry in &mut entries {
+            if let MenuEntry::Item(item) = entry {
+                // `QuickChangeLookAndFeel.isEnabled`: not while the theme follows the OS.
+                item.enabled = match item.id.as_ref() {
+                    "ShowSettings" => true,
+                    "ChangeLaf" => !jolt_settings::ThemeSync::get(cx).enabled,
+                    _ => false,
+                };
+            }
+        }
+        let entries = jolt_ui::list_popup::trim_separators(jolt_ui::list_popup::from_menu(entries));
+        let project = (self.toolbar.project_name.clone(), self.root.clone());
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        let popup = jolt_ui::list_popup::PopupWindow::open(
+            None,
+            entries,
+            Default::default(),
+            Self::under_button(bounds, window),
+            window,
+            move |id, cx| match id.as_ref() {
+                "ShowSettings" => jolt_settings::open(Some(project), cx),
+                "ChangeLaf" => {
+                    cx.update_window(handle, |_, window, cx| {
+                        workbench.update(cx, |this, cx| this.show_theme_switcher(window, cx)).ok();
+                    })
+                    .ok();
+                }
+                _ => {}
+            },
+            cx,
+        );
+        self.toolbar_popup = Some(popup);
+    }
+
+    /// The run widget's popups' least width (`MINIMAL_POPUP_WIDTH`, `setMinimumSize`).
+    fn run_widget_popup_style() -> jolt_ui::list_popup::ListStyle {
+        const MINIMAL_POPUP_WIDTH: f32 = 310.;
+        jolt_ui::list_popup::ListStyle { min_width: MINIMAL_POPUP_WIDTH, ..Default::default() }
+    }
+
+    /// `RunConfigurationsActionGroup` with no configurations: Current File, then Edit
+    /// Configurations (not ported yet, so disabled).
+    fn show_run_configurations(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::list_popup::{ListEntry, ListItem};
+        let entries = vec![
+            ListEntry::Item(ListItem::new("RunConfiguration.CurrentFile", "Current File")),
+            ListEntry::Separator,
+            ListEntry::Item(ListItem { enabled: false, ..ListItem::new("editRunConfigurations", "Edit Configurations\u{2026}") }),
+        ];
+        let popup = jolt_ui::list_popup::PopupWindow::open(
+            None,
+            entries,
+            Self::run_widget_popup_style(),
+            Self::under_button(bounds, window),
+            window,
+            |_, _| {},
+            cx,
+        );
+        self.toolbar_popup = Some(popup);
+    }
+
+    /// The run widget's More Actions with none to show: `ActionStepBuilder.buildGroup`'s filler
+    /// (`Utils.EMPTY_MENU_FILLER`, "Nothing here"), an item that does nothing.
+    fn show_run_more(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::list_popup::{ListEntry, ListItem};
+        let entries = vec![ListEntry::Item(ListItem::new("EmptyMenuFiller", "Nothing here"))];
+        let popup = jolt_ui::list_popup::PopupWindow::open(
+            None,
+            entries,
+            Self::run_widget_popup_style(),
+            Self::under_button(bounds, window),
+            window,
+            |_, _| {},
+            cx,
+        );
+        self.toolbar_popup = Some(popup);
+    }
+
+    /// `QuickChangeLookAndFeel`: the shown themes in their groups, numbered, the current one
+    /// selected, centered in the window (`showCenteredInCurrentWindow`). Moving the selection
+    /// switches to its theme half a second later (`ide.instant.theme.switch`); choosing keeps it,
+    /// and closing the popup otherwise goes back to the theme it opened with.
+    fn show_theme_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
+        /// `QuickChangeLookAndFeelService.switchAlarm`'s delay.
+        const SWITCH_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+        let initial = cx.theme().id().to_owned();
+        let mut entries = Vec::new();
+        for group in jolt_theme::shown_themes(jolt_theme::Os::current()) {
+            if !entries.is_empty() {
+                entries.push(ListEntry::Separator);
+            }
+            entries.extend(group.into_iter().map(|theme| ListEntry::Item(ListItem::new(theme.id, theme.name))));
+        }
+        // `ShowPluginsWithSearchOptionAction` ("laf.action.install.theme"): no plugins to get yet.
+        entries.push(ListEntry::Separator);
+        entries.push(ListEntry::Item(ListItem { enabled: false, ..ListItem::new("InstallTheme", "Get More Themes\u{2026}") }));
+        let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let pending = generation.clone();
+        let popup = cx.new(|cx| {
+            ListPopup::new(Some("Theme".into()), entries, gpui::Point::default(), cx)
+                .with_style(ListStyle { numbering: true, ..Default::default() })
+                .with_selected(&initial)
+                .with_on_select(move |id, cx| {
+                    let id = id.to_string();
+                    let ticket = pending.get() + 1;
+                    pending.set(ticket);
+                    let pending = pending.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(SWITCH_DELAY).await;
+                        cx.update(|cx| {
+                            if pending.get() == ticket && cx.theme().id() != id {
+                                switch_theme(&id, cx);
+                            }
+                        })
+                    })
+                    .detach();
+                })
+        });
+        // `AbstractPopup.getCenterOf` with `getPreferredContentSize`: the content measured with the
+        // popup's border, which the platform's rounded frame replaces once it shows, centered in
+        // whole pixels (`StartupUiUtil.getCenterPoint`).
+        let size = popup.read(cx).size_for_window(window, cx);
+        // `PopupBorder`: `JBUI.CurrentTheme.Popup.borderWidth`.
+        let border = cx.theme().int("Popup.borderWidth", 1) as f32;
+        let frame = window.bounds();
+        let center = |frame: f32, content: f32| ((frame as i32 - (content + 2. * border) as i32) / 2) as f32;
+        let origin = frame.origin
+            + gpui::point(px(center(f32::from(frame.size.width), size.width)), px(center(f32::from(frame.size.height), size.height)));
+        let popup = PopupWindow::open_popup(
+            popup,
+            origin,
+            window,
+            move |chosen, cx| {
+                // No switch still waiting goes ahead.
+                generation.set(generation.get() + 1);
+                let theme = chosen.map_or(initial, |id| id.to_string());
+                if cx.theme().id() != theme {
+                    switch_theme(&theme, cx);
+                }
+            },
+            cx,
+        );
+        self.toolbar_popup = Some(popup);
+    }
+
     fn show_branches_popup_under(&mut self, widget: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         let position = gpui::point(widget.left() + main_toolbar::popup_x_offset(cx.theme()), widget.bottom());
@@ -2255,12 +2470,11 @@ impl Render for Workbench {
         let font_size = theme.ui_font_size;
         let foreground = window_theme::foreground(theme);
 
-        // `GitToolbarWidgetAction`: the Branches popup under the widget.
         let workbench = cx.weak_entity();
-        let on_vcs_widget: main_toolbar::VcsWidgetClick = std::rc::Rc::new(move |bounds, window, cx| {
-            workbench.update(cx, |this, cx| this.show_branches_popup_under(bounds, window, cx)).ok();
+        let on_widget: main_toolbar::WidgetClick = std::rc::Rc::new(move |widget, bounds, window, cx| {
+            workbench.update(cx, |this, cx| this.toolbar_widget_clicked(widget, bounds, window, cx)).ok();
         });
-        let toolbar = main_toolbar::render(&self.toolbar, on_vcs_widget, window, cx);
+        let toolbar = main_toolbar::render(&self.toolbar, on_widget, window, cx);
         let left = self.render_docked(Anchor::Left, window, cx);
         let right = self.render_docked(Anchor::Right, window, cx);
         let bottom = self.render_docked(Anchor::Bottom, window, cx);
@@ -2669,6 +2883,17 @@ fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHand
         );
     })
     .ok();
+}
+
+/// `QuickChangeLookAndFeelService.switchLafAndUpdateUI`: the theme set, saved, and every window
+/// drawn again in it.
+fn switch_theme(id: &str, cx: &mut App) {
+    if let Err(error) = jolt_ui::Theme::set(id, cx) {
+        log::error!("cannot load theme {id:?}: {error}");
+        return;
+    }
+    jolt_settings::save(cx);
+    cx.refresh_windows();
 }
 
 pub(crate) fn notify(window: &Window, notification: Notification, cx: &mut App) {

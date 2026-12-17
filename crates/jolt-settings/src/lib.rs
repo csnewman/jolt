@@ -22,6 +22,7 @@ use gpui::{
 pub use dialog::SettingsDialog;
 pub use pages::GitOptions;
 pub use storage::{DoNotAsk, ProjectProperties, save, saved_theme};
+pub use theme_sync::ThemeSync;
 
 /// The open Settings window, if any: `ShowSettings` brings it forward rather than opening another.
 #[derive(Default)]
