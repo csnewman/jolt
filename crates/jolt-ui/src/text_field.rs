@@ -384,9 +384,11 @@ impl Render for TextField {
                         let align = if align_right { (bounds.size.width - shaped.width - px(1.)).max(px(0.)) } else { px(0.) };
                         let x = bounds.origin.x + align - scroll_x;
                         if focused && start_byte != end_byte && !text.is_empty() {
+                            // `FieldView.modelToView`: the line's rectangle, as tall as the font
+                            // (`FontMetrics.getHeight`, with its leading).
                             let (x0, x1) = (shaped.x_for_index(start_byte), shaped.x_for_index(end_byte));
                             window.paint_quad(fill(
-                                Bounds::new(point(x + x0, top), size(x1 - x0, metrics.line_height())),
+                                Bounds::new(point(x + x0, top), size(x1 - x0, px(metrics.height as f32))),
                                 style.selection,
                             ));
                         }

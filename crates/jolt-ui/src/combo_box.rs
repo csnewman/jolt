@@ -91,6 +91,18 @@ actions!(combo_box, [SelectNext, SelectPrevious, SelectFirst, SelectLast, Confir
 const SIMPLE_RENDERER_PADDING_X: f32 = 7.;
 const SIMPLE_RENDERER_PADDING_Y: f32 = 1.;
 
+/// The renderer whose sizes a combo box takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renderer {
+    /// A Kotlin UI DSL `listCellRenderer` row.
+    ListCellRenderer,
+    /// `SimpleListCellRenderer.create`, inside the list cells' paddings.
+    Simple,
+    /// `DarculaComboBoxRenderer`, the new UI's `createRenderer` when none is set: a label with no
+    /// border when it draws the closed combo box (`index < 0`).
+    Default,
+}
+
 /// The gap between a `listCellRenderer` row's texts (`LcrRowImpl.DEFAULT_GAP`).
 const LCR_GAP: f32 = 6.;
 
@@ -133,7 +145,7 @@ pub struct ComboBox {
     editor_kind: EditorKind,
     /// Items drawn by a `SimpleListCellRenderer`, a label inside the list cells' paddings, rather
     /// than a `listCellRenderer` row.
-    simple_renderer: bool,
+    renderer: Renderer,
     flat: Option<Flat>,
     /// `JComponent.outline = error`.
     error: bool,
@@ -164,7 +176,7 @@ impl ComboBox {
             icons: Vec::new(),
             editor: None,
             editor_kind: EditorKind::TextField,
-            simple_renderer: false,
+            renderer: Renderer::ListCellRenderer,
             flat: None,
             error: false,
         }
@@ -185,7 +197,13 @@ impl ComboBox {
 
     /// The items drawn by a `SimpleListCellRenderer` (`SimpleListCellRenderer.create`).
     pub fn set_simple_renderer(&mut self) {
-        self.simple_renderer = true;
+        self.renderer = Renderer::Simple;
+    }
+
+    /// The items drawn by the combo box UI's own renderer, as when no renderer is set
+    /// (`DarculaComboBoxUI.createRenderer`).
+    pub fn set_default_renderer(&mut self) {
+        self.renderer = Renderer::Default;
     }
 
     /// An editable combo box showing `text`, with `items` to choose from, edited in a text field
@@ -283,8 +301,10 @@ impl ComboBox {
         if self.width > 0. {
             return self.width;
         }
-        if self.simple_renderer {
-            return self.simple_renderer_width(window, cx);
+        match self.renderer {
+            Renderer::Simple => return self.label_renderer_width(SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_Y, window, cx),
+            Renderer::Default => return self.label_renderer_width(0., 0., window, cx),
+            Renderer::ListCellRenderer => {}
         }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -306,18 +326,18 @@ impl ComboBox {
         (display + 9. + 6. + 2. * INSETS + arrow_button).max(49. + INSETS + arrow_button)
     }
 
-    /// The preferred width with a `SimpleListCellRenderer` (`DarculaComboBoxUI.getSizeWithButton`
-    /// over `BasicComboBoxUI.getMinimumSize`): the renderer's widest item, inside the list cells'
-    /// paddings (`UIUtil.getListCellHPadding`, `getListCellVPadding`), with the combo's padding
+    /// The preferred width with a label renderer (`DarculaComboBoxUI.getSizeWithButton` over
+    /// `BasicComboBoxUI.getMinimumSize`): the renderer's widest item inside its border (a
+    /// `SimpleListCellRenderer`'s list cell paddings, `UIUtil.getListCellHPadding` and
+    /// `getListCellVPadding`; none for `DarculaComboBoxRenderer`), with the combo's padding
     /// (`ComboBox.padding`, `getDisplaySize`), the insets and a square arrow button as wide as that
     /// is tall (`ComboBox.squareButton`), then the padding's left once more.
-    fn simple_renderer_width(&self, window: &Window, cx: &App) -> f32 {
+    fn label_renderer_width(&self, cell_padding_x: f32, cell_padding_y: f32, window: &Window, cx: &App) -> f32 {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text = self.items.iter().map(|item| f32::from(java_string_width(item, &font, size, window))).fold(0., f32::max);
-        let (cell_padding_x, cell_padding_y) = (SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_Y);
         let (renderer_width, renderer_height) = (text + 2. * cell_padding_x, metrics.height as f32 + 2. * cell_padding_y);
         let padding = theme.insets("ComboBox.padding", jolt_theme::Insets::new(1, 9, 1, 6));
         let (pad_top, pad_left, pad_bottom, pad_right) =

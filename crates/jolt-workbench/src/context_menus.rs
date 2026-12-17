@@ -335,7 +335,9 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         }
         // `GitTag` (`GitRepositoryAction`): any repository.
         "Git.Tag" => item.enabled = true,
-        "Git.Reset" | "Git.Configure.Remotes" | "Git.Clone" => {}
+        // `GitResetHead` (`GitRepositoryAction`): any repository.
+        "Git.Reset" => item.enabled = true,
+        "Git.Configure.Remotes" | "Git.Clone" => {}
         "Git.Fetch" => {}
         "Git.Unstash" => {}
         // `GitMergeCommitAction`: merging, with no conflicts left (else Resolve Conflicts shows).
@@ -566,7 +568,7 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
         }
         "Vcs.UpdateProject" | "CheckinProject" | "Git.Commit.Stage" | "GitCheckoutFromInputAction" => present_branches_popup(item, context),
         "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" | "Git.Merge.Commit" | "Git.CreateNewBranch"
-        | "Git.Stash" | "Vcs.Push" | "Git.Pull" | "Git.Merge" | "Git.Tag" => present_git(item, context),
+        | "Git.Stash" | "Vcs.Push" | "Git.Pull" | "Git.Merge" | "Git.Tag" | "Git.Reset" => present_git(item, context),
         "Git.Rebase" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => present_git(item, context),
         // The operations' other actions show only during their operation, disabled until ported.
         "Git.CherryPick.Continue" => present_git(item, context),

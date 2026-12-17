@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
+use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
 use jolt_editor::{Document, Editor};
 use jolt_git::{RefKind, Repository};
 use jolt_ui::button::Button;
@@ -22,8 +22,8 @@ use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form::BorderedField;
 use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item, Layout};
+use jolt_ui::gui_form::{bounds, label, label_item, label_size, nested_bounds, place};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
-use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, Insets};
 
 const ROOT_LABEL: &str = "Git Root:";
@@ -143,26 +143,15 @@ impl TagDialog {
         }
     }
 
-    fn label_size(text: &str, window: &Window, cx: &App) -> jolt_ui::Size {
-        let theme = cx.theme();
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let width = f32::from(java_string_width(text, &font, theme.ui_font_size, window)) as i32;
-        jolt_ui::Size::new(width, metrics.height)
-    }
-
     /// The form's grid (`GridLayoutManager(6, 2)`, and the commit row's `(1, 2)`), its components
     /// with their sizes.
     fn grid(&self, window: &Window, cx: &App) -> (GridLayoutManager, Vec<Item>) {
-        let label = |row: usize, anchor: i32, text: &str| {
-            let size = Self::label_size(text, window, cx);
-            Item::new(C::new(row, 0, 1, 1, anchor, C::FILL_NONE, C::SIZEPOLICY_FIXED, C::SIZEPOLICY_FIXED), size, size)
-        };
+        let label = |row: usize, anchor: i32, text: &str| label_item(row, anchor, text, window, cx);
         let field_height = jolt_ui::form::FIELD_HEIGHT as i32;
         // `JTextField`: the field's minimum, 49 wide (`TextField.minimumSize` and its insets).
         let field = jolt_ui::Size::new(49, field_height);
         let combo = jolt_ui::Size::new(self.root.read(cx).preferred_width(window, cx) as i32, field_height);
-        let branch = Self::label_size(&self.current_branch, window, cx);
+        let branch = label_size(&self.current_branch, window, cx);
         let force = jolt_ui::Size::new(CheckBox::width(FORCE, window, cx) as i32, jolt_ui::checkbox::HEIGHT as i32);
         let validate = jolt_ui::Size::new(Button::width(VALIDATE, window, cx) as i32, jolt_ui::button::HEIGHT as i32);
         let metrics = {
@@ -232,49 +221,11 @@ impl TagDialog {
     }
 }
 
-/// An element at a layout's bounds.
-fn place(bounds: Option<jolt_ui::grid_layout_manager::Rectangle>, element: impl IntoElement) -> Option<AnyElement> {
-    let bounds = bounds?;
-    Some(
-        div()
-            .absolute()
-            .left(px(bounds.x as f32))
-            .top(px(bounds.y as f32))
-            .w(px(bounds.width as f32))
-            .h(px(bounds.height as f32))
-            .child(element)
-            .into_any_element(),
-    )
-}
-
 impl Render for TagDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.layout(window, cx);
-        let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
-        let border = theme.color_or("Component.borderColor", 0x40434A);
-        // A `JLabel`'s text, centered in its bounds as Swing lays a label out.
-        let label = |text: SharedString, bounds: Option<jolt_ui::grid_layout_manager::Rectangle>| {
-            let height = bounds.map_or(0, |bounds| bounds.height);
-            place(
-                bounds,
-                div()
-                    .relative()
-                    .size_full()
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(metrics.top_for_baseline(metrics.label_baseline(0, height)))
-                            .line_height(metrics.line_height())
-                            .whitespace_nowrap()
-                            .text_color(foreground)
-                            .child(text),
-                    ),
-            )
-        };
-        let b = |index: usize| layout.bounds.get(index).copied().flatten();
+        let border = cx.theme().color_or("Component.borderColor", 0x40434A);
+        let b = |index: usize| bounds(&layout, index);
         let width = |index: usize| b(index).map_or(0., |bounds| bounds.width as f32);
         let exists = self.exists(cx);
         if !exists {
@@ -289,26 +240,13 @@ impl Render for TagDialog {
             })
         };
         // The commit row's own grid: the field, then Validate (enabled while there is text).
-        let commit_row = layout.nested.get(10).cloned().flatten();
-        let commit_origin = b(10);
-        let (commit_field, validate) = match (commit_row, commit_origin) {
-            (Some(row), Some(origin)) => {
-                let shift = |bounds: Option<jolt_ui::grid_layout_manager::Rectangle>| {
-                    bounds.map(|bounds| jolt_ui::grid_layout_manager::Rectangle { x: bounds.x + origin.x, y: bounds.y + origin.y, ..bounds })
-                };
-                let field_bounds = shift(row.bounds.first().copied().flatten());
-                let button_bounds = shift(row.bounds.get(1).copied().flatten());
-                let this = cx.weak_entity();
-                let button = Button::new("tag-validate", VALIDATE).enabled(!self.commit_text(cx).is_empty()).on_click(move |_, _, cx| {
-                    this.update(cx, |dialog, cx| dialog.validate_commit(cx)).ok();
-                });
-                (
-                    place(field_bounds, BorderedField::new(self.commit.clone(), field_bounds.map_or(0., |b| b.width as f32))),
-                    place(button_bounds, button),
-                )
-            }
-            _ => (None, None),
-        };
+        let field_bounds = nested_bounds(&layout, 10, 0);
+        let this = cx.weak_entity();
+        let button = Button::new("tag-validate", VALIDATE).enabled(!self.commit_text(cx).is_empty()).on_click(move |_, _, cx| {
+            this.update(cx, |dialog, cx| dialog.validate_commit(cx)).ok();
+        });
+        let commit_field = place(field_bounds, BorderedField::new(self.commit.clone(), field_bounds.map_or(0., |b| b.width as f32)));
+        let validate = place(nested_bounds(&layout, 10, 1), button);
         // The message's scroll pane: its border's line 2 in, the text area inside.
         let message = place(
             b(7),
@@ -321,15 +259,15 @@ impl Render for TagDialog {
         div()
             .relative()
             .size_full()
-            .children(label(ROOT_LABEL.into(), b(0)))
+            .children(label(ROOT_LABEL, b(0), cx))
             .children(place(b(1), self.root.clone()))
-            .children(label(BRANCH_LABEL.into(), b(2)))
-            .children(label(self.current_branch.clone(), b(3)))
-            .children(label(NAME_LABEL.into(), b(4)))
+            .children(label(BRANCH_LABEL, b(2), cx))
+            .children(label(self.current_branch.clone(), b(3), cx))
+            .children(label(NAME_LABEL, b(4), cx))
             .children(place(b(5), BorderedField::new(self.name.clone(), width(5))))
-            .children(label(MESSAGE_LABEL.into(), b(6)))
+            .children(label(MESSAGE_LABEL, b(6), cx))
             .children(message)
-            .children(label(COMMIT_LABEL.into(), b(8)))
+            .children(label(COMMIT_LABEL, b(8), cx))
             .children(place(b(9), force))
             .children(commit_field)
             .children(validate)

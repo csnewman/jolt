@@ -156,6 +156,14 @@ be rediscovered.
 - **Fork:** rebuild these dialogs on `form_layout`, with one spacing configuration, and drop the
   older layout managers.
 
+### Reset Head never reports an invalid commit
+
+- **IntelliJ:** `GitResetDialog.validateFields` sets the error text and disables Reset when the
+  commit failed validation, then goes on to clear the error and enable Reset again (there is no
+  `return`), so the dialog never shows the error.
+- **Jolt:** `reset_dialog` keeps Reset enabled and shows no error, as the dialog does.
+- **Fork:** show the error and keep Reset disabled until the commit is valid.
+
 ## Markup
 
 ### HTML in texts

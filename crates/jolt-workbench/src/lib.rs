@@ -27,6 +27,7 @@ mod rebase_dialog;
 mod rebase_process;
 mod ref_dialog;
 mod rename_dialog;
+mod reset_dialog;
 mod rollback_dialog;
 mod stage_tree;
 mod stash_dialog;

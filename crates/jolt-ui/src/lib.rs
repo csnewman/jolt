@@ -14,6 +14,7 @@ pub mod content_tab;
 pub mod form;
 pub mod form_layout;
 pub mod grid_layout_manager;
+pub mod gui_form;
 pub mod input_popup;
 pub mod integer_metrics;
 pub mod islands_tab;

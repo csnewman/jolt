@@ -391,6 +391,60 @@ impl Workbench {
         crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), Some(position), window, cx);
     }
 
+    /// `GitResetHead`: the Reset Head dialog, then `git reset`, a failure reported; the views read
+    /// the repository again.
+    fn reset_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let content = cx.new(|cx| crate::reset_dialog::ResetDialog::new(&repository, cx));
+        let content_size = content.read(cx).preferred_size(window, cx);
+        let focus = content.read(cx).focus(cx);
+        let result = content.clone();
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: None,
+            title: "Reset Head".into(),
+            content: content.into(),
+            content_size,
+            // `validateFields` sets its error and enables Reset again at once: Reset stays enabled.
+            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Reset")],
+            help: true,
+            focus: Some(focus),
+            error: None,
+            before_close: None,
+        };
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| {
+                if closed != jolt_ui::dialog::DialogResult::Button(1) {
+                    return;
+                }
+                let (mode, commit) = result.read(cx).request(cx);
+                let task = {
+                    let repository = repository.clone();
+                    cx.background_spawn(async move { repository.reset_head(mode, &commit) })
+                };
+                cx.spawn(async move |cx| {
+                    let result = task.await;
+                    cx.update(|cx| {
+                        if let Err(error) = result {
+                            cx.update_window(handle, |_, window, cx| notify_error(window, "git.reset.failed", "Resetting HEAD\u{2026}", &error.to_string(), cx))
+                                .ok();
+                        }
+                        workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
+                    });
+                })
+                .detach();
+            },
+            cx,
+        );
+    }
+
     /// `GitTag`: the Tag dialog, then `git tag` (`GitTagDialog.runAction`), reported as it reports.
     fn tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
@@ -1308,6 +1362,7 @@ impl Workbench {
             }
             "GitCheckoutFromInputAction" => self.checkout_revision(window, cx),
             "Git.Tag" => self.tag(window, cx),
+            "Git.Reset" => self.reset_head(window, cx),
             // `CommonCheckinProjectAction`: the commit tool window, shown and active.
             "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),
             _ => return false,
