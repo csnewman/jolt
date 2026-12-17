@@ -531,6 +531,8 @@ impl PushDialog {
             None if !self.has_remotes => fragments.push(Fragment::new("Define remote", link).underline(state.selected)),
             None => fragments.push(Fragment::new("Cannot push", error)),
         }
+        // `doPaintIcon` with the icon on the right: after the text's end and the gap, at the left
+        // ipad.
         let text_end = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(&fragments, window, cx);
         let label = self.target.as_ref().filter(|target| target.new_branch).map(|_| {
             // `BranchLabels`: `RelativeFont.TINY.small()`, three steps smaller than the tree's font.
@@ -545,7 +547,7 @@ impl PushDialog {
             let height = icon.icon_size(window, cx).height;
             div()
                 .absolute()
-                .left(px(text_end + ICON_TEXT_GAP))
+                .left(px(text_end + ICON_TEXT_GAP + REPOSITORY_IPAD))
                 .top(px(((state.row_height - height) / 2.).floor()))
                 .child(icon)
         });
