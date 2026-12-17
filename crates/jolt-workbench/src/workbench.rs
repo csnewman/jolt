@@ -67,6 +67,8 @@ pub struct Workbench {
     context_menu: jolt_ui::popup_menu::ContextMenu,
     /// The popup a main toolbar button opened.
     toolbar_popup: Option<jolt_ui::list_popup::PopupWindow>,
+    /// Double Shift, which opens Search Everywhere.
+    double_shift: crate::search_everywhere::DoubleShift,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
     hovered_tool_window: Option<&'static str>,
     /// The window's notification balloons.
@@ -204,6 +206,7 @@ impl Workbench {
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
             toolbar_popup: None,
+            double_shift: Default::default(),
             hovered_tool_window: None,
             notifications,
             tool_window_balloon,
@@ -2631,6 +2634,13 @@ impl Render for Workbench {
                 this.tool_window_balloon
                     .update(cx, |balloon, cx| balloon.mouse_down(event.position, event.button, event.modifiers.shift, cx));
             }))
+            // `ModifierKeyDoubleClickHandler`: double Shift opens Search Everywhere.
+            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                if this.double_shift.modifiers_changed(event.modifiers) {
+                    this.show_search_everywhere("AllTab", window, cx);
+                }
+            }))
+            .capture_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, _, _| this.double_shift.key_pressed()))
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 // `BalloonImpl`'s `hideOnAction`.
                 this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));

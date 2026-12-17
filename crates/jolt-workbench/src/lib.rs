@@ -76,6 +76,7 @@ impl OpenProjects {
 pub fn init(cx: &mut App) {
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::table::bind_keys(cx);
+    search_everywhere::bind_keys(cx);
 }
 
 /// `OpenFileAction` on macOS: the native chooser of a folder, whose project then opens (or

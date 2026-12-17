@@ -186,6 +186,15 @@ impl State {
                     // As the platform delivers it: bindings first, then text input.
                     window.dispatch_keystroke(keystroke, cx);
                 }
+                // modifiers [shift] [ctrl] [alt] [cmd]: the modifiers held change to these, as the
+                // platform reports a modifier key going down or up.
+                "modifiers" => {
+                    let held = |name: &str| args.iter().any(|arg| *arg == name);
+                    let modifiers =
+                        Modifiers { shift: held("shift"), control: held("ctrl"), alt: held("alt"), platform: held("cmd"), function: false };
+                    let event = gpui::ModifiersChangedEvent { modifiers, capslock: Default::default() };
+                    window.dispatch_event(PlatformInput::ModifiersChanged(event), cx);
+                }
                 "type" => {
                     let text = line.split_once(' ').map_or("", |(_, text)| text).to_owned();
                     for ch in text.chars() {

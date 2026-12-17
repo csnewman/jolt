@@ -66,6 +66,90 @@ pub(crate) fn tabs() -> Vec<Tab> {
     .collect()
 }
 
+gpui::actions!(search_everywhere, [NextTab, PreviousTab, SelectNext, SelectPrevious, OpenSelected, Close]);
+
+const KEY_CONTEXT: &str = "SearchEverywhere";
+
+/// The popup's keys: Tab and Shift+Tab switch tabs (`SearchEverywhereNextTab`, `PrevTab`), the
+/// arrows move the selection, Enter opens it, Escape closes the popup.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("tab", NextTab, Some(KEY_CONTEXT)),
+        gpui::KeyBinding::new("shift-tab", PreviousTab, Some(KEY_CONTEXT)),
+        gpui::KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
+        gpui::KeyBinding::new("up", SelectPrevious, Some(KEY_CONTEXT)),
+        gpui::KeyBinding::new("enter", OpenSelected, Some(KEY_CONTEXT)),
+        gpui::KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
+    ]);
+}
+
+/// `ModifierKeyDoubleClickHandler` for Shift: pressed, released, pressed and released again,
+/// each within 300ms of the last, with no other modifier; a key just before the first press (under
+/// 100ms) or between them spoils it.
+#[derive(Default)]
+pub(crate) struct DoubleShift {
+    shift: bool,
+    first_pressed: bool,
+    first_released: bool,
+    second_pressed: bool,
+    last: Option<std::time::Instant>,
+    other_key: Option<std::time::Instant>,
+}
+
+impl DoubleShift {
+    const STEP: std::time::Duration = std::time::Duration::from_millis(300);
+    const OTHER_KEY: std::time::Duration = std::time::Duration::from_millis(100);
+
+    fn reset(&mut self) {
+        self.first_pressed = false;
+        self.first_released = false;
+        self.second_pressed = false;
+    }
+
+    /// Another key went down.
+    pub fn key_pressed(&mut self) {
+        self.other_key = Some(std::time::Instant::now());
+        self.reset();
+    }
+
+    /// The modifiers changed; whether that completes the gesture.
+    pub fn modifiers_changed(&mut self, modifiers: gpui::Modifiers) -> bool {
+        let now = std::time::Instant::now();
+        let was = std::mem::replace(&mut self.shift, modifiers.shift);
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            self.reset();
+            return false;
+        }
+        if was == modifiers.shift {
+            return false;
+        }
+        if self.first_pressed && self.last.is_some_and(|last| now - last > Self::STEP) {
+            self.reset();
+        }
+        if modifiers.shift {
+            if !self.first_pressed {
+                if self.other_key.is_some_and(|other| now - other < Self::OTHER_KEY) {
+                    return false;
+                }
+                self.first_pressed = true;
+            } else if self.first_released {
+                self.second_pressed = true;
+            } else {
+                self.reset();
+            }
+        } else if self.first_pressed && !self.first_released {
+            self.first_released = true;
+        } else if self.second_pressed {
+            self.reset();
+            return true;
+        } else {
+            self.reset();
+        }
+        self.last = Some(now);
+        false
+    }
+}
+
 /// What opens a file the popup chose, in the project's window.
 pub(crate) type OpenFile = std::rc::Rc<dyn Fn(std::path::PathBuf, &mut App)>;
 
@@ -160,6 +244,13 @@ impl SearchEverywhere {
         let path = self.root.join(&result.path);
         (self.open_file)(path, cx);
         window.remove_window();
+    }
+
+    /// The next or previous tab, round (`SeTabSwitchAction`), searching it again.
+    fn switch_tab(&mut self, next: bool, cx: &mut Context<Self>) {
+        let count = self.tabs.len();
+        self.selected = if next { (self.selected + 1) % count } else { (self.selected + count - 1) % count };
+        self.search(cx);
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -549,15 +640,13 @@ impl Render for SearchEverywhere {
             .size_full()
             .flex()
             .flex_col()
-            // `AbstractPopup`'s Escape closes the popup; the list's keys move its selection and
-            // Enter opens the selected result (`SeResultListKeyHandler`).
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
-                "escape" => window.remove_window(),
-                "down" => this.move_selection(true, cx),
-                "up" => this.move_selection(false, cx),
-                "enter" => this.open_selected(window, cx),
-                _ => {}
-            }))
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.switch_tab(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.switch_tab(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_selection(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.move_selection(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenSelected, window, cx| this.open_selected(window, cx)))
+            .on_action(|_: &Close, window, _| window.remove_window())
             .bg(theme.color_or("Popup.background", 0x2B2D30))
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
