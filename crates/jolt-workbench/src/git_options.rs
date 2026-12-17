@@ -55,6 +55,18 @@ pub(crate) trait GitOption: Copy + PartialEq + 'static {
     fn description(self) -> &'static str;
     /// `isOptionSuitable`: whether `other` goes with this option.
     fn allows(self, other: Self) -> bool;
+    /// `hasSeparatorAbove`: a separator before it in the popup.
+    fn separator_above(self) -> bool {
+        false
+    }
+    /// Whether it shows as a tag once chosen (`GitRebaseDialog` tags only `REBASE_FLAGS`).
+    fn tagged(self) -> bool {
+        true
+    }
+    /// Whether the popup offers it at all (`isOptionEnabled`), whatever is chosen.
+    fn available(self) -> bool {
+        true
+    }
 }
 
 /// The chosen options, and the popup choosing them while it shows.
@@ -105,18 +117,20 @@ impl<T: GitOption> Options<T> {
     /// `GitOptionsPopupBuilder`'s rows: a check mark on the chosen ones, each option's
     /// description and its flag.
     fn entries(&self) -> Vec<ListEntry> {
-        T::ALL
-            .iter()
-            .map(|&option| {
-                let chosen = self.chosen.contains(&option);
-                let enabled = chosen || self.chosen.iter().all(|other| other.allows(option));
-                let mut item = ListItem::new(option.flag(), option.description()).enabled(enabled).column(option.flag());
-                if chosen {
-                    item = item.icon("darcula/checkmark.svg");
-                }
-                ListEntry::Item(item)
-            })
-            .collect()
+        let mut entries = Vec::new();
+        for &option in T::ALL {
+            if option.separator_above() {
+                entries.push(ListEntry::Separator);
+            }
+            let chosen = self.chosen.contains(&option);
+            let enabled = option.available() && (chosen || self.chosen.iter().all(|other| other.allows(option)));
+            let mut item = ListItem::new(option.flag(), option.description()).enabled(enabled).column(option.flag());
+            if chosen {
+                item = item.icon("darcula/checkmark.svg");
+            }
+            entries.push(ListEntry::Item(item));
+        }
+        entries
     }
 
     /// The popup (`GitOptionsPopupBuilder.createPopup`), in a window of its own under the link;
@@ -266,7 +280,7 @@ impl<T: GitOption> Options<T> {
         let insets = jolt_ui::button::INSETS;
         let mut x = 0.;
         let mut tags = div().absolute().left_0().top(px(top)).h(px(height)).w_full();
-        for &option in &self.chosen {
+        for &option in self.chosen.iter().filter(|option| option.tagged()) {
             let text = option.flag();
             let text_width = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
             // `TagButton`: a button's width with `margin.right`'s room for the close button.
@@ -325,13 +339,18 @@ impl<T: GitOption> Options<T> {
 
     /// The tags' row's room under the field, while options are chosen.
     pub fn tags_height(&self) -> f32 {
-        if self.chosen.is_empty() { 0. } else { GAP + jolt_ui::button::HEIGHT }
+        if self.chosen.iter().any(|option| option.tagged()) { GAP + jolt_ui::button::HEIGHT } else { 0. }
     }
 }
 
 /// `CmdLabel`: the command in a frame open to the right (an even-odd ring of the field's
 /// outline), `width` wide, its label 6 in and centered.
 pub(crate) fn render_command(text: &'static str, width: f32, cx: &App) -> AnyElement {
+    command_label(text, 0., width, cx).into_any_element()
+}
+
+/// A `CmdLabel` at `x`, for the caller to add its components to (`addComponent`).
+pub(crate) fn command_label(text: &'static str, x: f32, width: f32, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     let border = theme.color_or("Component.borderColor", 0x40434A);
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
@@ -340,7 +359,7 @@ pub(crate) fn render_command(text: &'static str, width: f32, cx: &App) -> AnyEle
     let label_top = (height as i32 - label_height) / 2;
     div()
         .absolute()
-        .left_0()
+        .left(px(x))
         .top_0()
         .w(px(width))
         .h(px(height))
@@ -357,8 +376,10 @@ pub(crate) fn render_command(text: &'static str, width: f32, cx: &App) -> AnyEle
                 .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
                 .child(text),
         )
-        .into_any_element()
 }
+
+/// `CmdLabel.addComponent`'s gap before each component after the text.
+pub(crate) const CMD_COMPONENT_GAP: f32 = CMD_TEXT_X;
 
 /// The flat combo boxes of a command's field: one with lines all round (a remote's), and the last
 /// one, open at the left, with room for its focus at the right (a branch's).

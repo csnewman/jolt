@@ -66,8 +66,8 @@ pub struct DialogButtonOption {
 type EnabledCheck = dyn Fn(&App) -> bool;
 /// What is wrong with the dialog's input, read as it renders (`setErrorText`).
 pub type ErrorCheck = dyn Fn(&App) -> Option<SharedString>;
-/// The content's preferred height, read as the dialog renders (`pack` after the content changes).
-pub type PackCheck = dyn Fn(&App) -> f32;
+/// The content's preferred size, read as the dialog renders (`pack` after the content changes).
+pub type PackCheck = dyn Fn(&App) -> Size<f32>;
 /// Whether the dialog may close with a result, asked before it does (`doOKAction` keeping the
 /// dialog open); it gets the dialog's window.
 pub type CloseCheck = dyn Fn(DialogResult, &mut Window, &mut App) -> bool;
@@ -143,6 +143,7 @@ pub struct DialogWrapper {
     left_buttons: Vec<DialogButton>,
     /// The content's preferred height as the dialog last packed to it, and how to read it again.
     content_height: f32,
+    content_width: f32,
     pack: Option<std::rc::Rc<PackCheck>>,
     /// The open options popup of an option button: the button's index.
     options_popup: crate::popup_menu::ContextMenu,
@@ -243,6 +244,7 @@ impl DialogWrapper {
                 do_not_ask,
                 left_buttons,
                 content_height: content_size.height,
+                content_width: content_size.width,
                 pack,
                 options_popup: Default::default(),
                 error,
@@ -388,12 +390,14 @@ impl Render for DialogWrapper {
         };
         let error_height = ERROR_TOP + metrics.height as f32 + ERROR_BOTTOM;
         // The dialog grows by the error's height while it shows one (`ErrorText`'s listener).
-        // `pack`: the window follows the content's preferred height.
+        // `pack`: the window follows the content's preferred size.
         if let Some(pack) = self.pack.clone() {
             let wanted = pack(cx);
-            if wanted != self.content_height {
-                self.size.height += px(wanted - self.content_height);
-                self.content_height = wanted;
+            if wanted.height != self.content_height || wanted.width != self.content_width {
+                self.size.height += px(wanted.height - self.content_height);
+                self.size.width += px(wanted.width - self.content_width);
+                self.content_height = wanted.height;
+                self.content_width = wanted.width;
                 let grown = if self.error_shown { px(error_height) } else { px(0.) };
                 let size = size(self.size.width, self.size.height + grown);
                 window.defer(cx, move |window, _| window.resize(size));

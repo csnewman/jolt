@@ -23,6 +23,8 @@ mod project_view;
 mod pull_dialog;
 mod push_dialog;
 mod push_operation;
+mod rebase_dialog;
+mod rebase_process;
 mod ref_dialog;
 mod rename_dialog;
 mod rollback_dialog;

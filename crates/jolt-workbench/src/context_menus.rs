@@ -326,8 +326,14 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
             item.enabled = matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached);
             return vcs.state != RepositoryState::Merging;
         }
-        "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset"
-        | "Git.Configure.Remotes" | "Git.Clone" => {}
+        // `GitBranchesAction`: any repository.
+        "Git.Branches" => item.enabled = true,
+        // `GitRebase`: hidden while rebasing, enabled on a branch or a detached head.
+        "Git.Rebase" => {
+            item.enabled = matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached);
+            return vcs.state != RepositoryState::Rebasing;
+        }
+        "Git.Tag" | "Git.Reset" | "Git.Configure.Remotes" | "Git.Clone" => {}
         "Git.Fetch" => {}
         "Git.Unstash" => {}
         // `GitMergeCommitAction`: merging, with no conflicts left (else Resolve Conflicts shows).
@@ -344,7 +350,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
             if vcs.state != RepositoryState::Rebasing {
                 return false;
             }
-            item.enabled = item.submenu.is_some() || item.id.as_ref() == "Git.Rebase.Abort";
+            item.enabled = true;
         }
         "Git.Revert.Abort" => {
             item.enabled = true;
@@ -559,8 +565,9 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
         "Vcs.UpdateProject" | "CheckinProject" | "Git.Commit.Stage" | "GitCheckoutFromInputAction" => present_branches_popup(item, context),
         "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" | "Git.Merge.Commit" | "Git.CreateNewBranch"
         | "Git.Stash" | "Vcs.Push" | "Git.Pull" | "Git.Merge" => present_git(item, context),
+        "Git.Rebase" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => present_git(item, context),
         // The operations' other actions show only during their operation, disabled until ported.
-        "Git.Rebase.Continue" | "Git.Rebase.Skip" | "Git.CherryPick.Continue" => present_git(item, context),
+        "Git.CherryPick.Continue" => present_git(item, context),
         _ => return None,
     })
 }

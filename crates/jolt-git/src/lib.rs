@@ -298,6 +298,22 @@ pub enum StashPopFailure {
 
 /// A merge's or rebase's outcome from its output: done, or stopped at conflicts (a line with one
 /// of `conflicts`), at files it would overwrite, or at an error.
+/// A rebase's result: `GitRebaseProblemDetector`'s conflict messages.
+fn rebase_outcome(output: std::io::Result<Output>) -> std::result::Result<(), UpdateFailure> {
+    update_outcome(
+        output,
+        &[
+            "Merge conflict in",
+            "after resolving the conflicts, mark the corrected paths",
+            "After resolving the conflicts, mark them with",
+            "Resolve all conflicts manually, mark them as resolved with",
+            "You must edit all merge conflicts",
+            "Failed to merge in the changes",
+            "could not apply",
+        ],
+    )
+}
+
 fn update_outcome(output: std::io::Result<Output>, conflicts: &[&str]) -> std::result::Result<(), UpdateFailure> {
     let output = output.map_err(|error| UpdateFailure::Error(format!("cannot run git: {error}")))?;
     if output.status.success() {
@@ -1053,20 +1069,29 @@ impl Repository {
 
     /// `GitRebaser.rebase`: `git rebase <upstream>`, with the comment character no message uses.
     pub fn rebase_update(&self, upstream: &str) -> std::result::Result<(), UpdateFailure> {
-        let output = self.git().args(["-c", "core.commentChar=\u{1}", "rebase", upstream]).env("GIT_EDITOR", "true").output();
-        // `GitRebaseProblemDetector`'s conflict messages.
-        update_outcome(
-            output,
-            &[
-                "Merge conflict in",
-                "after resolving the conflicts, mark the corrected paths",
-                "After resolving the conflicts, mark them with",
-                "Resolve all conflicts manually, mark them as resolved with",
-                "You must edit all merge conflicts",
-                "Failed to merge in the changes",
-                "could not apply",
-            ],
-        )
+        self.rebase_with(&[upstream.to_owned()])
+    }
+
+    /// `GitImpl.rebase`: `git rebase` with the arguments (`GitRebaseParams.asCommandLineArguments`),
+    /// its comment char one no message starts with, and no editor to wait for.
+    pub fn rebase_with(&self, args: &[String]) -> std::result::Result<(), UpdateFailure> {
+        let output = self.git().args(["-c", "core.commentChar=\u{1}", "rebase"]).args(args).env("GIT_EDITOR", "true").output();
+        rebase_outcome(output)
+    }
+
+    /// `GitImpl.rebaseContinue`: `git rebase --continue`.
+    pub fn rebase_continue(&self) -> std::result::Result<(), UpdateFailure> {
+        self.rebase_with(&["--continue".to_owned()])
+    }
+
+    /// `GitImpl.rebaseSkip`: `git rebase --skip`.
+    pub fn rebase_skip(&self) -> std::result::Result<(), UpdateFailure> {
+        self.rebase_with(&["--skip".to_owned()])
+    }
+
+    /// `GitRevisionNumber.resolve`: whether the revision names a commit.
+    pub fn resolves(&self, revision: &str) -> bool {
+        self.run(self.git().args(["rev-parse", "--verify", "-q", &format!("{revision}^{{commit}}")])).is_ok()
     }
 
     /// `GitRebaseOverMergeProblem.hasProblem`: whether `current` has merge commits over `base`

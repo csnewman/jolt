@@ -887,7 +887,7 @@ impl Workbench {
             }),
             do_not_ask: None,
             left_buttons: Vec::new(),
-            pack: Some(std::rc::Rc::new(move |cx| packed.read(cx).preferred_height())),
+            pack: Some(std::rc::Rc::new(move |cx| gpui::size(content_size.width, packed.read(cx).preferred_height()))),
             // `GitPullDialog.updateTitle`: the local branch it pulls to.
             title: current.map_or_else(|| "Pull".into(), |branch| format!("Pull to {branch}").into()),
             content: content.clone().into(),
@@ -932,7 +932,7 @@ impl Workbench {
             }),
             do_not_ask: None,
             left_buttons: Vec::new(),
-            pack: Some(std::rc::Rc::new(move |cx| packed.read(cx).preferred_height(cx))),
+            pack: Some(std::rc::Rc::new(move |cx| gpui::size(content_size.width, packed.read(cx).preferred_height(cx)))),
             // `updateDialogTitle`.
             title: current.map_or_else(|| "Merge Changes".into(), |branch| format!("Merge into {branch}").into()),
             content: content.clone().into(),
@@ -954,6 +954,54 @@ impl Workbench {
                 if closed == jolt_ui::dialog::DialogResult::Button(1) {
                     let request = content.read(cx).request(cx);
                     run_merge(repository, request, handle, workbench, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// `GitRebase`: the Rebase dialog, then the rebase (`GitRebaseUtils.rebase`).
+    fn rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let content = cx.new(|cx| crate::rebase_dialog::RebaseDialog::new(&repository, self.root.clone(), cx));
+        let content_size = content.read(cx).preferred_size();
+        let focus = content.read(cx).focus(cx);
+        let (link, packed, accept, enabled) = (content.clone(), content.clone(), content.clone(), content.downgrade());
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: Some(jolt_ui::dialog::SouthAdditional {
+                width: crate::rebase_dialog::RebaseDialog::link_width(window, cx),
+                render: std::rc::Rc::new(move |window, cx| link.update(cx, |dialog, cx| dialog.render_link(window, cx))),
+            }),
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: Some(std::rc::Rc::new(move |cx| packed.read(cx).preferred_size())),
+            title: "Rebase".into(),
+            content: content.clone().into(),
+            content_size,
+            buttons: vec![
+                jolt_ui::dialog::DialogButton::new("Cancel"),
+                // `updateOkActionEnabled`.
+                jolt_ui::dialog::DialogButton::default("Rebase")
+                    .enabled_when(move |cx| enabled.upgrade().is_some_and(|dialog| dialog.read(cx).can_rebase(cx))),
+            ],
+            help: true,
+            focus: Some(focus),
+            error: None,
+            before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
+                closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(cx))
+            })),
+        };
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| {
+                if closed == jolt_ui::dialog::DialogResult::Button(1) {
+                    let request = content.read(cx).request(cx);
+                    let step = crate::rebase_process::RebaseStep::Start { args: request.args, base: request.base, branch: request.branch };
+                    crate::rebase_process::run(repository, step, handle, workbench, cx);
                 }
             },
             cx,
@@ -1186,6 +1234,12 @@ impl Workbench {
             "Git.Pull" => self.pull(window, cx),
             "Git.Merge" => self.merge(window, cx),
             "Git.Branches" => self.show_branches_popup(window, cx),
+            "Git.Rebase" => self.rebase(window, cx),
+            "Git.Rebase.Continue" | "Git.Rebase.Skip" => {
+                let Some(repository) = jolt_git::Repository::discover(&self.root) else { return true };
+                let step = if id == "Git.Rebase.Skip" { crate::rebase_process::RebaseStep::Skip } else { crate::rebase_process::RebaseStep::Continue };
+                crate::rebase_process::run(repository, step, window.window_handle(), cx.weak_entity(), cx);
+            }
             "GitCheckoutFromInputAction" => self.checkout_revision(window, cx),
             // `CommonCheckinProjectAction`: the commit tool window, shown and active.
             "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),

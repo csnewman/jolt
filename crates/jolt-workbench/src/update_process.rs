@@ -25,7 +25,7 @@ use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html}
 
 use crate::git_operations::VCS_NOTIFICATIONS;
 
-const IMPORTANT: &str = "Vcs Important Notifications";
+pub(crate) const IMPORTANT: &str = "Vcs Important Notifications";
 
 /// `UpdateMethod`: how the branch takes the upstream's commits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

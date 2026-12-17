@@ -47,7 +47,8 @@ pub fn field_style(cx: &App) -> TextFieldStyle {
         font: crate::fonts::ui_font(&theme.ui_font_family),
         font_size: theme.ui_font_size,
         color: theme.color_or("TextField.foreground", 0xD1D3D9),
-        placeholder_color: theme.color_or("TextField.inactiveForeground", 0x73767C),
+        // A field's empty text (`StatusText`'s grayed attributes): the info color.
+        placeholder_color: theme.color_or("Component.infoForeground", 0x73767C),
         selection: theme.color_or("TextField.selectionBackground", 0x2A4371),
         caret: theme.color_or("TextField.caretForeground", 0xBBBBBB),
         top_aligned: false,
