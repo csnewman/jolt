@@ -217,7 +217,10 @@ impl SearchEverywhere {
         let query = self.query(cx);
         self.selection = 0;
         self.results.clear();
+        // Only the files' tabs search files yet (`FileSearchEverywhereContributor`, in All too).
+        let files_tab = matches!(self.tab_id(), "AllTab" | "FileSearchEverywhereContributor");
         if !query.is_empty()
+            && files_tab
             && let Some(files) = self.files.borrow().as_ref()
         {
             let matcher = jolt_ui::name_matcher::build_matcher(&format!("*{query}"), jolt_ui::name_matcher::MatchingMode::IgnoreCase);
