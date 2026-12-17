@@ -15,7 +15,7 @@ use crate::theme_sync::ThemeSync;
 
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
 /// Linux, `%APPDATA%\Jolt` on Windows.
-pub(crate) fn config_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Jolt"))
     } else if cfg!(target_os = "windows") {

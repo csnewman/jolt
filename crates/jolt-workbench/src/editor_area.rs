@@ -8,6 +8,10 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayout.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (invokePopup)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/ContextMenuPopupHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/generation/actions/GenerateAction.java
+// - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/ShowIntentionActionsHandler.kt
+// - platform/scratch/backend/src/com/intellij/ide/scratch/ScratchFromSelectionIntention.java
+// - platform/platform-impl/src/com/intellij/ide/actions/SearchWebAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/CopyReferenceAction.java
 // - platform/refactoring/src/com/intellij/ide/actions/FqnUtil.java
 
@@ -344,12 +348,57 @@ impl EditorArea {
         );
     }
 
-    fn perform(&mut self, action: &jolt_ui::PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+    fn perform(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return cx.propagate() };
         match action.id.as_ref() {
             "Annotate" => self.toggle_annotation(cx),
             "RevealIn" => crate::context_menus::reveal(&tab.path),
             "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
+            "$SearchWeb" => {
+                let TabContent::Editor(editor) = &tab.content else { return };
+                if let Some(text) = editor.read(cx).selected_text() {
+                    // SearchWebAction performs Copy before opening the search.
+                    let url = crate::editor_actions::web_search_url(&text);
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    cx.open_url(&url);
+                }
+            }
+            "Generate" | "ShowIntentionActions" => {
+                use jolt_ui::list_popup::{self, ListEntry, ListItem};
+                let TabContent::Editor(editor) = &tab.content else { return };
+                let editor = editor.clone();
+                let position = editor.read(cx).popup_position(cx);
+                let (title, entries) = if action.id == "Generate" {
+                    // GenerateGroup has no applicable generators in a plain text editor.
+                    (Some("Generate".into()), list_popup::empty_menu())
+                } else if editor.read(cx).selection().is_some() {
+                    (None, vec![ListEntry::Item(ListItem::new("ScratchFromSelection", "Create new scratch file from selection"))])
+                } else {
+                    editor.update(cx, |editor, cx| editor.information_hint("No context actions available at this location", cx));
+                    return;
+                };
+                let path = tab.path.clone();
+                ContextMenu::show_list(
+                    self,
+                    |this| &mut this.context_menu,
+                    title,
+                    entries,
+                    position,
+                    move |this, id, window, cx| {
+                        if id == "ScratchFromSelection"
+                            && let Some(text) = editor.read(cx).selected_text()
+                        {
+                            match crate::editor_actions::create_scratch(&path, &text) {
+                                Ok(file) => this.open(file, window, cx),
+                                Err(error) => editor
+                                    .update(cx, |editor, cx| editor.information_hint(format!("Cannot create scratch file: {error}"), cx)),
+                            }
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            }
             "CopyReference" => {
                 let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
                 // CopyReferenceAction without a language provider: FqnUtil's project-relative

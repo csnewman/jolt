@@ -1,5 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ui/popup/PopupFactoryImpl.java (guessBestPopupLocation)
+// - platform/platform-impl/src/com/intellij/codeInsight/hint/HintManagerImpl.java
+// - platform/platform-impl/src/com/intellij/codeInsight/hint/HintUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorCaretPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (caret metrics)
@@ -105,6 +108,8 @@ pub const ACTIONS: &[&str] = &[
     "EditorDeleteToWordStart",
     "EditorDeleteToWordEnd",
     "EditorDeleteLine",
+    "ShowIntentionActions",
+    "Generate",
     "EditorDuplicate",
     "EditorToggleCase",
     "EditorSortLines",
@@ -142,6 +147,7 @@ pub enum EditorEvent {
 impl gpui::EventEmitter<EditorEvent> for Editor {}
 
 pub struct Editor {
+    hint: Option<SharedString>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
@@ -349,6 +355,7 @@ impl Editor {
         let focus_handle = cx.focus_handle().tab_stop(true);
         cx.on_focus(&focus_handle, window, |this, _, cx| this.restart_blink(cx)).detach();
         cx.on_blur(&focus_handle, window, |this, _, cx| {
+            this.hint = None;
             this.blink_epoch += 1;
             cx.notify();
         })
@@ -386,6 +393,7 @@ impl Editor {
         });
         Self {
             document,
+            hint: None,
             focus_handle,
             scroll: Point::default(),
             caret: Position::default(),
@@ -509,6 +517,7 @@ impl Editor {
     }
 
     fn move_caret(&mut self, position: Position, cx: &mut Context<Self>) {
+        self.hint = None;
         let line = position.line.min(self.document.line_count().saturating_sub(1));
         let column = position.column.min(self.document.line_len(line));
         self.caret = Position { line, column };
@@ -540,6 +549,7 @@ impl Editor {
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let line_height = self.metrics(cx).line_height_px();
+        self.hint = None;
         let delta = event.delta.pixel_delta(line_height);
         self.scroll.x -= delta.x;
         self.scroll.y -= delta.y;
@@ -807,6 +817,31 @@ impl Editor {
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             searching: self.search.is_some(),
         })
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selection()?;
+        Some(self.document.text(self.char_index(start), self.char_index(end)))
+    }
+
+    /// PopupFactoryImpl.guessBestPopupLocation places lists under the caret,
+    /// falling back to a point inside the viewport when the caret is off screen.
+    pub fn popup_position(&self, cx: &App) -> Point<Pixels> {
+        let (bounds, _) = self.painted.get();
+        let metrics = self.metrics(cx);
+        let width = px(self.gutter(cx).width);
+        let visual = crate::line_actions::visual_column(&self.document.line_slice(self.caret.line, 0, self.caret.column));
+        let x = width + px(visual as f32 * metrics.space_width) - self.scroll.x;
+        let y = metrics.line_height_px() * (self.caret.line + 1) as f32 - self.scroll.y;
+        if x < width || x >= bounds.size.width || y < px(0.) || y - metrics.line_height_px() >= bounds.size.height {
+            return bounds.origin + point(width + (bounds.size.width - width) / 3., bounds.size.height / 2.);
+        }
+        bounds.origin + point(x, y)
+    }
+
+    pub fn information_hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.hint = Some(text.into());
+        cx.notify();
     }
 
     /// The selected range, start before end, if anything is selected.
@@ -1395,6 +1430,26 @@ impl Render for Editor {
             (frame.colors.status_hover, frame.colors.status_pressed, frame.colors.status_button_radius);
         let embedded = self.embedded.clone();
         let dragging = self.drag.is_some();
+        // HintManagerImpl.showInformationHint, HintUtil.createHintBorder.
+        let hint = self.hint.clone().map(|message| {
+            let theme = cx.theme();
+            let mut at = self.popup_position(cx);
+            at.y -= self.metrics(cx).line_height_px();
+            let border =
+                theme.scheme_color("HINT_BORDER").unwrap_or_else(|| gpui::rgb(if theme.is_dark() { 0x5A5D63 } else { 0xC9CCD6 }).into());
+            gpui::deferred(
+                gpui::anchored().position(at).anchor(gpui::Anchor::BottomLeft).position_mode(gpui::AnchoredPositionMode::Window).child(
+                    div()
+                        .bg(theme.color_or("Editor.ToolTip.background", 0x26282C))
+                        .border_1()
+                        .border_color(border)
+                        .p(px(2.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
+                        .child(message),
+                ),
+            )
+        });
         let main = div()
             .id("editor")
             .track_focus(&self.focus_handle)
@@ -1403,8 +1458,14 @@ impl Render for Editor {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .children(hint)
             .on_scroll(cx.listener(Self::on_scroll))
             .key_context("Editor")
+            .on_key_down(cx.listener(|this, _, _, cx| {
+                if this.hint.take().is_some() {
+                    cx.notify()
+                }
+            }))
             .on_action(cx.listener(Self::perform))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))

@@ -180,9 +180,14 @@ fn present_editor(item: &mut MenuItem, selection: bool) -> bool {
             return selection;
         }
         "$Paste" | "EditorPasteSimple" | "CopyReference" | "Copy.Paste.Special" => item.enabled = true,
-        "FindSelectionInPath" | "$SearchWeb" | "LocalHistory.ShowSelectionHistory" => return selection,
+        "$SearchWeb" => {
+            item.enabled = selection;
+            return selection;
+        }
+        "FindSelectionInPath" | "LocalHistory.ShowSelectionHistory" => return selection,
         "EditorToggleColumnMode" => item.icon = MenuIcon::Unchecked,
-        "ShowIntentionActions" | "RenameElement" | "Generate" | "PasteMultiple" | "CompareClipboardWithSelection" => {}
+        "ShowIntentionActions" | "Generate" => item.enabled = true,
+        "RenameElement" | "PasteMultiple" | "CompareClipboardWithSelection" => {}
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.enabled = true,
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
         "GotoDeclaration"

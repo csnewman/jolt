@@ -127,6 +127,11 @@ pub fn trim_separators(entries: Vec<ListEntry>) -> Vec<ListEntry> {
     trimmed
 }
 
+/// ActionStepBuilder.buildGroup uses Utils.EMPTY_MENU_FILLER for empty groups.
+pub fn empty_menu() -> Vec<ListEntry> {
+    vec![ListEntry::Item(ListItem::new("EmptyMenuFiller", "Nothing here"))]
+}
+
 impl ListItem {
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
         Self {

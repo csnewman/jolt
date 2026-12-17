@@ -584,8 +584,7 @@ impl Workbench {
     /// The run widget's More Actions with none to show: `ActionStepBuilder.buildGroup`'s filler
     /// (`Utils.EMPTY_MENU_FILLER`, "Nothing here"), an item that does nothing.
     fn show_run_more(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::list_popup::{ListEntry, ListItem};
-        let entries = vec![ListEntry::Item(ListItem::new("EmptyMenuFiller", "Nothing here"))];
+        let entries = jolt_ui::list_popup::empty_menu();
         let popup = jolt_ui::list_popup::PopupWindow::open(
             None,
             entries,

@@ -318,3 +318,18 @@ be rediscovered.
 - **Jolt** compares `encode_utf16()` iterators in `jolt_editor::line_actions::permute` to keep that order.
 - **Fork** could use Rust's string ordering for Unicode scalar order, or offer a natural sort option
   for lists containing numbers.
+
+### Web search overwrites the clipboard
+
+- **IntelliJ** calls the copy provider before searching for the selected text in
+  `platform/platform-impl/src/com/intellij/ide/actions/SearchWebAction.java`.
+- **Jolt** reproduces the clipboard change in `EditorArea::perform`. It uses HTTPS
+  for the browser URL and preserves `URLUtil.encodeURIComponent` escaping.
+- **Fork** could send the selection straight to the browser and preserve the clipboard.
+
+### Generate opens an empty list in a plain text file
+
+- **IntelliJ** checks for registered children of GenerateGroup in `GenerateAction.java`
+  before filtering them for the editor. `ActionStepBuilder` then inserts “Nothing here”.
+- **Jolt** shows the same selectable filler in `EditorArea::perform` via `list_popup::empty_menu`.
+- **Fork** could disable Generate when there are no applicable providers.

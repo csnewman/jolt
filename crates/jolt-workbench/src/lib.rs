@@ -9,6 +9,7 @@ mod commit_details;
 mod commit_view;
 mod context_menus;
 mod dialogs;
+mod editor_actions;
 mod editor_area;
 mod git_operations;
 mod git_options;
