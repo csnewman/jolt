@@ -1393,6 +1393,13 @@ impl Workbench {
             "Git.Tag" => self.tag(window, cx),
             "Git.Reset" => self.reset_head(window, cx),
             "Git.Configure.Remotes" => self.configure_remotes(window, cx),
+            // `VcsShowLogAction`: the tool window with the main log.
+            "Vcs.Show.Log" => self.show_tool_window(VCS_TOOL_WINDOW, window, cx),
+            // `RefreshAction`: every file marked dirty, and the changes read again.
+            "ChangesView.Refresh" => {
+                self.commit_view.update(cx, |view, cx| view.refresh(cx));
+                self.refresh_vcs(cx);
+            }
             // `CommonCheckinProjectAction`: the commit tool window, shown and active.
             "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),
             _ => return false,

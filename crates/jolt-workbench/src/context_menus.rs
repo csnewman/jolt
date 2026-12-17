@@ -563,6 +563,11 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
             item.enabled = true;
             true
         }
+        // `VcsShowLogAction` and `RefreshAction`: a project with a repository.
+        "Vcs.Show.Log" | "ChangesView.Refresh" => {
+            item.enabled = true;
+            true
+        }
         // `GitFetch`: with a remote.
         "Git.Fetch" => {
             item.enabled = vcs.repository.has_remotes();
