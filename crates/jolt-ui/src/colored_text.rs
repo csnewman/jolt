@@ -167,37 +167,50 @@ impl ColoredCell {
 }
 
 impl RenderOnce for ColoredCell {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(self.height as i32);
         let text_x = Self::text_x_after(self.ipad.0, self.icon.is_some());
         let icon_y = ((self.height as i32 - ICON_SIZE as i32) / 2) as f32;
-        // The second pass: each search match's highlight, its text then drawn over it
-        // (`JBColor(Gray._50, Gray._0)`).
+        // `doPaintText` draws the plain fragments first, then in a second pass each search match's
+        // highlight and its text over it (`JBColor(Gray._50, Gray._0)`), the highlight covering
+        // the edges of the glyphs around it. Each pass lays every fragment out, the other pass's
+        // ones transparent.
         let match_color = if theme.is_dark() { gpui::black() } else { gpui::rgb(0x323232).into() };
+        let transparent = gpui::transparent_black();
         let mut highlights = Vec::new();
         let mut x = text_x;
-        for fragment in &mut self.fragments {
+        for fragment in &self.fragments {
             let width = fragments_width(std::slice::from_ref(fragment), window, cx);
             if fragment.search_match {
                 highlights.extend(search_match(x, x + width, self.height as i32, window.scale_factor(), cx));
-                fragment.color = match_color;
             }
             x += width;
         }
+        let pass = |matches: bool| -> Vec<Fragment> {
+            self.fragments
+                .iter()
+                .map(|fragment| {
+                    let color = match (fragment.search_match, matches) {
+                        (true, true) => match_color,
+                        (false, false) => fragment.color,
+                        _ => transparent,
+                    };
+                    Fragment { color, ..fragment.clone() }
+                })
+                .collect()
+        };
+        let second_pass = (!highlights.is_empty()).then(|| pass(true));
+        let first_pass = if second_pass.is_some() { pass(false) } else { self.fragments.clone() };
+        let place = |text: gpui::Div| text.absolute().left(px(text_x)).top(metrics.top_for_baseline(baseline)).line_height(metrics.line_height());
         div()
             .relative()
             .size_full()
             .when_some(self.icon, |cell, path| cell.child(div().absolute().left(px(self.ipad.0)).top(px(icon_y)).child(icon(path))))
+            .child(place(fragments(first_pass, window, cx)))
             .children(highlights)
-            .child(
-                fragments(self.fragments, window, cx)
-                    .absolute()
-                    .left(px(text_x))
-                    .top(metrics.top_for_baseline(baseline))
-                    .line_height(metrics.line_height()),
-            )
+            .children(second_pass.map(|second| place(fragments(second, window, cx))))
     }
 }
 

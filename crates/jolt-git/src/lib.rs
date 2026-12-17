@@ -833,6 +833,12 @@ impl Repository {
         Ok(())
     }
 
+    /// `GitImpl.checkout` with `detach`: `git checkout --detach <reference>`.
+    pub fn checkout_detached(&self, reference: &str) -> Result<()> {
+        self.run(self.git().args(["checkout", "--detach", reference]))?;
+        Ok(())
+    }
+
     /// `git rebase <upstream> <branch>`: checks the branch out and rebases it.
     pub fn rebase(&self, upstream: &str, branch: &str) -> Result<()> {
         self.run(self.git().args(["rebase", upstream, branch]))?;

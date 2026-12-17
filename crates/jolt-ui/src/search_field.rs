@@ -122,7 +122,12 @@ impl RenderOnce for SearchFieldWithExtension {
                 .bottom(margins.bottom)
                 .child(editor)
         });
-        let clear_holder = clear.as_ref().and_then(|clear| field_extensions::render_holder("search-clear", clear, layout.holders[1]));
+        // The layout ran for a field 0 wide: an extension after the text sits that far from the
+        // right edge.
+        let clear_holder = clear
+            .as_ref()
+            .and_then(|clear| field_extensions::render_holder("search-clear", clear, layout.holders[1]))
+            .map(|holder| div().absolute().top_0().right_0().w(px(0.)).h_full().child(holder));
         div().size_full().p(px(BORDER_INSET)).child(
             div()
                 .size_full()

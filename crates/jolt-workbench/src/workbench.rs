@@ -375,6 +375,47 @@ impl Workbench {
         crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), window, cx);
     }
 
+    /// `GitCheckoutFromInputAction`: the reference asked for (`GitRefDialog`), then checked out
+    /// with HEAD detached.
+    fn checkout_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let message = "Enter reference (branch, tag) name or commit hash:";
+        let content = cx.new(|cx| crate::ref_dialog::RefDialog::new(message, window, cx));
+        let content_size = content.read(cx).preferred_size(window, cx);
+        let focus = content.read(cx).focus(cx);
+        let result = content.clone();
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: None,
+            title: "Checkout".into(),
+            content: content.into(),
+            content_size,
+            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
+            help: false,
+            focus: Some(focus),
+            error: None,
+            before_close: None,
+        };
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| {
+                if closed != jolt_ui::dialog::DialogResult::Button(1) {
+                    return;
+                }
+                let reference = result.read(cx).reference(cx);
+                let action = crate::branch_actions::BranchAction::CheckoutDetached(reference);
+                crate::branch_actions::run(repository.clone(), action, handle, workbench.clone(), cx);
+            },
+            cx,
+        );
+    }
+
     /// `GitRenameBranchAction`: the branch dialog in its rename mode, then the rename.
     pub(crate) fn rename_branch(&mut self, repository: jolt_git::Repository, branch: String, has_upstream: bool, window: &mut Window, cx: &mut Context<Self>) {
         let refs = repository.refs().unwrap_or_default();
@@ -1136,6 +1177,7 @@ impl Workbench {
             "Git.Pull" => self.pull(window, cx),
             "Git.Merge" => self.merge(window, cx),
             "Git.Branches" => self.show_branches_popup(window, cx),
+            "GitCheckoutFromInputAction" => self.checkout_revision(window, cx),
             // `CommonCheckinProjectAction`: the commit tool window, shown and active.
             "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),
             _ => return false,

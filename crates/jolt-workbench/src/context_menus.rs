@@ -565,7 +565,11 @@ fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
             item.icon = action_icon("com.intellij.vcs.git.icons.GitIcons.Worktree");
         }
         // `GitCheckoutFromInputAction`.
-        "GitCheckoutFromInputAction" => item.text = "Checkout Tag or Revision\u{2026}".into(),
+        "GitCheckoutFromInputAction" => {
+            item.text = "Checkout Tag or Revision\u{2026}".into();
+            // `disableActionIfAnyRepositoryIsFresh`.
+            item.enabled = vcs.repository.head().is_some();
+        }
         _ => return present_git(item, context),
     }
     true

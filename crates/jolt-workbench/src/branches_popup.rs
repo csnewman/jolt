@@ -1349,10 +1349,11 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
     // `GridBagLayout` centers each cell's component in the row, halving the room left as an
     // integer: the icon and text panel as tall as the text component
-    // (`SimpleColoredComponent.computePreferredHeight`: its ipad and at least 16 for the text),
-    // the tracked branch's label as its font.
+    // (`SimpleColoredComponent.computePreferredHeight`: its ipad (1, 1), its own border
+    // (`empty(1)`) and at least 16 for the text), the tracked branch's label as its font.
     let row_height = height as i32;
-    let panel_height = ICON_SIZE.max(2 + metrics.height.max(MIN_TEXT_HEIGHT));
+    let text_border = jolt_ui::colored_text::TEXT_BORDER as i32;
+    let panel_height = ICON_SIZE.max(2 + 2 * text_border + metrics.height.max(MIN_TEXT_HEIGHT));
     let panel_top = ((row_height - panel_height) / 2) as f32;
     let icon_top = panel_top + ((panel_height - ICON_SIZE) / 2) as f32;
     let label_y = (row_height - metrics.height) / 2;

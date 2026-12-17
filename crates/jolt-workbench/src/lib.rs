@@ -22,6 +22,7 @@ mod project_view;
 mod pull_dialog;
 mod push_dialog;
 mod push_operation;
+mod ref_dialog;
 mod rename_dialog;
 mod rollback_dialog;
 mod stage_tree;
