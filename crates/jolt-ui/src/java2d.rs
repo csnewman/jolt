@@ -118,6 +118,39 @@ pub fn paint_path(segments: &[Segment], paint: Paint, clip: Bounds<Pixels>, wind
     window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
 }
 
+/// Fills `segments` in `color` with the even-odd rule (`Path2D.WIND_EVEN_ODD`), as a ring of two
+/// closed paths, clipped to `clip`.
+pub fn fill_even_odd(segments: &[Segment], color: Hsla, clip: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let scale = window.scale_factor();
+    let left = (f32::from(clip.origin.x) * scale).round();
+    let top = (f32::from(clip.origin.y) * scale).round();
+    let width = (f32::from(clip.size.width) * scale).round() as i32;
+    let height = (f32::from(clip.size.height) * scale).round() as i32;
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let d = path_data(segments, scale, (left, top), false);
+    let rgba = color.to_rgb();
+    let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><path d="{d}" fill="#{:02X}{:02X}{:02X}" fill-opacity="{}" fill-rule="evenodd"/></svg>"##,
+        channel(rgba.r),
+        channel(rgba.g),
+        channel(rgba.b),
+        rgba.a.clamp(0., 1.)
+    );
+    let Some(image) = rasterize(svg, width, height, cx) else { return };
+    let bounds = Bounds::new(gpui::point(px(left / scale), px(top / scale)), gpui::size(px(width as f32 / scale), px(height as f32 / scale)));
+    window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
+}
+
+/// A quadratic curve as the cubic one it is, from `from`.
+pub fn quad(from: (f32, f32), control: (f32, f32), to: (f32, f32)) -> Segment {
+    let c1 = (from.0 + 2. / 3. * (control.0 - from.0), from.1 + 2. / 3. * (control.1 - from.1));
+    let c2 = (to.0 + 2. / 3. * (control.0 - to.0), to.1 + 2. / 3. * (control.1 - to.1));
+    Segment::Cubic([c1.0, c1.1, c2.0, c2.1, to.0, to.1])
+}
+
 /// `segments` painted with `paint` into an image of `width` by `height` logical pixels at the
 /// window's `scale`, the path's origin at the image's, as when the image goes at a whole device
 /// pixel: for what is drawn from a painted component's pixels, such as its shadow.

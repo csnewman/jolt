@@ -148,6 +148,12 @@ pub struct Editor {
     embedded: Option<SharedString>,
     /// Text annotations in the gutter, with their columns' widths.
     annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
+    /// An `EditorTextField`'s font, from the look and feel, its lines a font height apart; else the
+    /// editor font.
+    field_font: Option<(gpui::Font, Pixels)>,
+    /// `EditorEx.setOneLineMode`: Enter, Up, Down, the page keys and Tab are left to the component
+    /// around it.
+    one_line: bool,
 }
 
 /// A search over the editor (`SearchResults`): its matches as character ranges and the current
@@ -322,7 +328,7 @@ impl Editor {
         })
         .detach();
         let this = cx.weak_entity();
-        let line_height = Self::metrics(cx).line_height_px();
+        let line_height = Self::editor_metrics(cx).line_height_px();
         let stripe = cx.new(|_| {
             let this = this.clone();
             ErrorStripe::new(
@@ -373,6 +379,8 @@ impl Editor {
             _search_bar_events: None,
             embedded: None,
             annotation: None,
+            field_font: None,
+            one_line: false,
         }
     }
 
@@ -415,7 +423,31 @@ impl Editor {
         cx.notify();
     }
 
-    fn metrics(cx: &App) -> EditorMetrics {
+    /// Gives the editor an `EditorTextField`'s font (`setFontInheritedFromLAF`), lines a font
+    /// height apart.
+    pub fn set_field_font(&mut self, font: gpui::Font, size: Pixels, cx: &mut Context<Self>) {
+        self.field_font = Some((font, size));
+        cx.notify();
+    }
+
+    /// `setOneLineMode(true)`.
+    pub fn set_one_line(&mut self, cx: &mut Context<Self>) {
+        self.one_line = true;
+        cx.notify();
+    }
+
+    fn metrics(&self, cx: &App) -> EditorMetrics {
+        match &self.field_font {
+            Some((font, size)) => EditorMetrics::new(&font.family, *size, 1., cx),
+            None => Self::editor_metrics(cx),
+        }
+    }
+
+    fn font(&self, cx: &App) -> (gpui::Font, Pixels) {
+        self.field_font.clone().unwrap_or_else(|| (cx.theme().editor_font(), cx.theme().editor_font_size))
+    }
+
+    fn editor_metrics(cx: &App) -> EditorMetrics {
         let theme = cx.theme();
         let spacing = theme
             .editor_line_spacing
@@ -434,7 +466,7 @@ impl Editor {
 
     /// Scrolls just enough to show the caret line.
     fn scroll_to_caret(&mut self, cx: &App) {
-        let line_height = Self::metrics(cx).line_height_px();
+        let line_height = self.metrics(cx).line_height_px();
         let (bounds, _) = self.painted.get();
         let top = line_height * self.caret.line as f32;
         if top < self.scroll.y {
@@ -446,7 +478,7 @@ impl Editor {
     }
 
     fn clamp_scroll(&mut self, cx: &App) {
-        let metrics = Self::metrics(cx);
+        let metrics = self.metrics(cx);
         let (bounds, widest) = self.painted.get();
         let gutter = self.gutter(cx);
         let range = scroll_ranges(&self.document, &metrics, bounds, widest, px(gutter.width), self.scroll);
@@ -455,7 +487,7 @@ impl Editor {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let line_height = Self::metrics(cx).line_height_px();
+        let line_height = self.metrics(cx).line_height_px();
         let delta = event.delta.pixel_delta(line_height);
         self.scroll.x -= delta.x;
         self.scroll.y -= delta.y;
@@ -636,7 +668,7 @@ impl Editor {
     /// `ScrollPositionCalculatorImpl.getVerticalOffset` for `ScrollType.CENTER`: the caret line a
     /// third of the way down the view, or centered when the view is too short for that.
     fn scroll_caret_to_center(&mut self, cx: &App) {
-        let line_height = Self::metrics(cx).line_height;
+        let line_height = self.metrics(cx).line_height;
         let (bounds, _) = self.painted.get();
         let height = f32::from(bounds.size.height) as i32;
         let y = line_height * self.caret.line as i32;
@@ -738,13 +770,14 @@ impl Editor {
 
     /// The text position under a window point.
     fn position_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Position {
-        let metrics = Self::metrics(cx);
+        let metrics = self.metrics(cx);
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
         let y = point.y - bounds.origin.y + self.scroll.y;
         let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(self.document.line_count() - 1);
         let x = point.x - bounds.origin.x - px(gutter.width) + self.scroll.x;
-        Position { line, column: column_for_x(&self.document, line, x, &metrics, window, cx) }
+        let (font, size) = self.font(cx);
+        Position { line, column: column_for_x(&self.document, line, x, &metrics, font, size, window) }
     }
 
     /// A right click: in the gutter, its popup menu.
@@ -999,9 +1032,21 @@ impl Editor {
             Some(base) => (base, true),
             None => (id, false),
         };
+        // One line: the actions that would leave it, or add one, are the component's
+        // (`EnterAction`, `MoveCaretUpOrDownHandler`, `PageUpAction`, `TabAction` and the others
+        // disabled in one-line mode).
+        let leaves_line = matches!(
+            base,
+            "EditorEnter" | "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown" | "EditorTab" | "EditorIndentSelection"
+                | "EditorUnindentSelection" | "EditorToggleColumnMode"
+        ) || base == "EditorDuplicate" && self.selection().is_none();
+        if self.one_line && leaves_line {
+            cx.propagate();
+            return;
+        }
         let page = {
             let (bounds, _) = self.painted.get();
-            ((bounds.size.height / Self::metrics(cx).line_height_px()).floor() as usize).max(1)
+            ((bounds.size.height / self.metrics(cx).line_height_px()).floor() as usize).max(1)
         };
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
@@ -1163,7 +1208,7 @@ impl Editor {
     fn frame(&self, window: &Window, cx: &Context<Self>) -> Frame {
         let (matches, match_fills, current_match) = self.visible_search(window, cx);
         let theme = cx.theme();
-        let metrics = Self::metrics(cx);
+        let metrics = self.metrics(cx);
         let number_font_size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
         Frame {
             embedded: self.embedded.clone(),
@@ -1172,8 +1217,8 @@ impl Editor {
             caret: self.caret,
             caret_visible: self.caret_shown && self.focus_handle.is_focused(window),
             colors: Colors::new(theme),
-            font: theme.editor_font(),
-            font_size: theme.editor_font_size,
+            font: self.font(cx).0,
+            font_size: self.font(cx).1,
             metrics,
             number_font_size,
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
@@ -1199,7 +1244,7 @@ impl Editor {
             return (Vec::new(), Vec::new(), None);
         }
         let _ = window;
-        let line_height = Self::metrics(cx).line_height_px();
+        let line_height = self.metrics(cx).line_height_px();
         let (bounds, _) = self.painted.get();
         let lines = self.document.line_count();
         let first = ((self.scroll.y / line_height).floor().max(1.) as usize - 1).min(lines - 1);
@@ -1780,18 +1825,17 @@ impl DisplayLine {
     }
 }
 
-fn column_for_x(document: &Document, line: usize, x: Pixels, metrics: &EditorMetrics, window: &Window, cx: &App) -> usize {
-    let theme = cx.theme();
+fn column_for_x(document: &Document, line: usize, x: Pixels, metrics: &EditorMetrics, font: gpui::Font, size: Pixels, window: &Window) -> usize {
     let display = DisplayLine::new(document, line, x.max(px(0.)), px(0.), metrics);
     let run = TextRun {
         len: display.text.len(),
-        font: theme.editor_font(),
+        font,
         color: hsla(jolt_theme::Color::from_rgb(0)),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    let shaped = window.text_system().shape_line(display.text.clone().into(), theme.editor_font_size, &[run], None);
+    let shaped = window.text_system().shape_line(display.text.clone().into(), size, &[run], None);
     display.column_for_x(x.max(px(0.)), &shaped).min(document.line_len(line))
 }
 
@@ -1881,7 +1925,7 @@ impl EntityInputHandler for Editor {
     ) -> Option<Bounds<Pixels>> {
         // Where an input method puts its candidate window: the start of the range, by columns.
         let position = self.position_of(self.document.utf16_to_char(range_utf16.start));
-        let metrics = Self::metrics(cx);
+        let metrics = self.metrics(cx);
         let gutter = self.gutter(cx);
         let x = element_bounds.origin.x + px(gutter.width) + px(position.column as f32 * metrics.space_width) - self.scroll.x;
         let y = element_bounds.origin.y + metrics.line_height_px() * position.line as f32 - self.scroll.y;
