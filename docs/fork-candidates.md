@@ -190,8 +190,10 @@ be rediscovered.
 - **IntelliJ:** `NotificationsManagerImpl.createBalloon` wraps content wider than `MaxWidth` in a
   `<div style="width:240px">`, but its editor kit leaves Swing's CSS without W3C length units, so
   a `px` is 1.3 pixels and the text wraps at 312.
-- **Jolt:** `MAX_WIDTH_STYLE` in `jolt-ui/src/notification_balloon.rs` is 240 × 1.3.
-- **Fork:** pick the wrap width on purpose.
+- **Jolt:** `MAX_WIDTH_STYLE` in `jolt-ui/src/notification_balloon.rs` is 240 × 1.3. The same
+  scale makes `JBHtmlPane`'s inline code padding (`padding: 1px 4px`) 1 and 5 pixels once
+  `InlineViewEx` truncates it: `CODE_PADDING_X` in `jolt-ui/src/tool_window_balloon.rs`.
+- **Fork:** pick the wrap width and the padding on purpose.
 
 ### Pruned branches on one line
 
