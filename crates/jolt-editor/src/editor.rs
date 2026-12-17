@@ -1028,10 +1028,33 @@ impl Editor {
 
     /// Replaces characters `start..end` with `text`, leaving the caret after it.
     fn edit(&mut self, start: usize, end: usize, text: &str, typing: bool, cx: &mut Context<Self>) {
+        self.edit_with_caret(start, end, text.to_owned(), typing, None, cx);
+    }
+
+    fn replace_lines(&mut self, change: crate::line_actions::Replacement, cx: &mut Context<Self>) {
+        let crate::line_actions::Replacement { start, end, text, caret, anchor } = change;
+        self.edit_with_caret(start, end, text, false, Some((caret, anchor)), cx);
+    }
+
+    fn edit_with_caret(
+        &mut self,
+        start: usize,
+        end: usize,
+        inserted: String,
+        typing: bool,
+        after: Option<(Position, Option<Position>)>,
+        cx: &mut Context<Self>,
+    ) {
         let removed = self.document.text(start, end);
-        let edit =
-            Edit { start, removed, inserted: text.to_owned(), caret_before: self.caret, anchor_before: self.anchor, after: None, typing };
-        self.apply(start, end, text, cx);
+        if removed == inserted
+            && let Some((caret, anchor)) = after
+        {
+            self.anchor = anchor;
+            self.move_caret(caret, cx);
+            return;
+        }
+        let edit = Edit { start, removed, inserted, caret_before: self.caret, anchor_before: self.anchor, after, typing };
+        self.apply(start, end, &edit.inserted, after, cx);
         match self.undo.last_mut() {
             // Consecutive typing is one undo step.
             Some(last)
@@ -1039,24 +1062,26 @@ impl Editor {
                     && last.typing
                     && edit.removed.is_empty()
                     && last.start + last.inserted.chars().count() == start
-                    && !text.contains('\n') =>
+                    && !edit.inserted.contains('\n') =>
             {
-                last.inserted.push_str(text);
+                last.inserted.push_str(&edit.inserted);
             }
             _ => self.undo.push(edit),
         }
         self.redo.clear();
     }
 
-    fn apply(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
+    fn apply(&mut self, start: usize, end: usize, text: &str, after: Option<(Position, Option<Position>)>, cx: &mut Context<Self>) {
         let (first_line, last_line) = (self.position_of(start).line, self.position_of(end).line);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         if let Some((annotation, _)) = self.annotation.as_mut() {
             Rc::make_mut(annotation).edit(first_line, last_line, text.matches('\n').count());
         }
-        self.anchor = None;
+        // Scroll once to the final caret. A whole-document sort must not scroll to EOF
+        // or make the find bar choose a match there before following the moved line.
+        let (caret, anchor) = after.unwrap_or_else(|| (self.position_of(start + text.chars().count()), None));
+        self.anchor = anchor;
         self.preferred_column = None;
-        let caret = self.position_of(start + text.chars().count());
         self.move_caret(caret, cx);
         // The find bar's results follow the text (`LivePreviewController` document listener).
         if let Some(state) = self.search.as_mut() {
@@ -1073,42 +1098,15 @@ impl Editor {
     fn undo(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.undo.pop() else { return };
         let end = edit.start + edit.inserted.chars().count();
-        self.apply(edit.start, end, &edit.removed, cx);
-        self.anchor = edit.anchor_before;
-        self.move_caret(edit.caret_before, cx);
+        self.apply(edit.start, end, &edit.removed, Some((edit.caret_before, edit.anchor_before)), cx);
         self.redo.push(edit);
     }
 
     fn redo(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.redo.pop() else { return };
         let end = edit.start + edit.removed.chars().count();
-        self.apply(edit.start, end, &edit.inserted, cx);
-        if let Some((caret, anchor)) = edit.after {
-            self.anchor = anchor;
-            self.move_caret(caret, cx);
-        }
+        self.apply(edit.start, end, &edit.inserted, edit.after, cx);
         self.undo.push(edit);
-    }
-
-    fn replace_lines(&mut self, change: crate::line_actions::Replacement, cx: &mut Context<Self>) {
-        let crate::line_actions::Replacement { start, end, text, caret, anchor } = change;
-        let removed = self.document.text(start, end);
-        if removed != text {
-            let edit = Edit {
-                start,
-                removed,
-                inserted: text,
-                caret_before: self.caret,
-                anchor_before: self.anchor,
-                after: Some((caret, anchor)),
-                typing: false,
-            };
-            self.apply(start, end, &edit.inserted, cx);
-            self.undo.push(edit);
-            self.redo.clear();
-        }
-        self.anchor = anchor;
-        self.move_caret(caret, cx);
     }
 
     /// Runs an editor action (`PerformAction` with one of [`ACTIONS`]).
