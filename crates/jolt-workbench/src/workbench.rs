@@ -391,6 +391,64 @@ impl Workbench {
         crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), Some(position), window, cx);
     }
 
+    /// `GitTag`: the Tag dialog, then `git tag` (`GitTagDialog.runAction`), reported as it reports.
+    fn tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let content = cx.new(|cx| crate::tag_dialog::TagDialog::new(&repository, window, cx));
+        let content_size = content.read(cx).preferred_size(window, cx);
+        let focus = content.read(cx).focus(cx);
+        let (error, enabled, result) = (content.downgrade(), content.downgrade(), content.clone());
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: None,
+            title: "Tag".into(),
+            content: content.into(),
+            content_size,
+            buttons: vec![
+                jolt_ui::dialog::DialogButton::new("Cancel"),
+                jolt_ui::dialog::DialogButton::default("Create Tag")
+                    .enabled_when(move |cx| enabled.upgrade().is_some_and(|dialog| dialog.read(cx).status(cx).1)),
+            ],
+            help: true,
+            focus: Some(focus),
+            // `setErrorText`.
+            error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|dialog| dialog.read(cx).status(cx).0))),
+            before_close: None,
+        };
+        let handle = window.window_handle();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| {
+                if closed != jolt_ui::dialog::DialogResult::Button(1) {
+                    return;
+                }
+                let request = result.read(cx).request(cx);
+                let task = {
+                    let repository = repository.clone();
+                    let (name, force, object, message) = (request.name.clone(), request.force, request.object, request.message);
+                    cx.background_spawn(async move { repository.create_tag(&name, force, &message, &object) })
+                };
+                let name = request.name;
+                cx.spawn(async move |cx| {
+                    let result = task.await;
+                    cx.update(|cx| {
+                        cx.update_window(handle, |_, window, cx| match result {
+                            Ok(()) => notify_success(window, "git.tag.created", &name, &format!("Created tag {name} successfully."), cx),
+                            Err(error) => notify_error(window, "git.tag.not.created", "Could not create tag", &error.to_string(), cx),
+                        })
+                        .ok();
+                    });
+                })
+                .detach();
+            },
+            cx,
+        );
+    }
+
     /// `GitCheckoutFromInputAction`: the reference asked for (`GitRefDialog`), then checked out
     /// with HEAD detached.
     fn checkout_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1249,6 +1307,7 @@ impl Workbench {
                 crate::rebase_process::run(repository, step, window.window_handle(), cx.weak_entity(), cx);
             }
             "GitCheckoutFromInputAction" => self.checkout_revision(window, cx),
+            "Git.Tag" => self.tag(window, cx),
             // `CommonCheckinProjectAction`: the commit tool window, shown and active.
             "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),
             _ => return false,

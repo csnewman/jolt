@@ -31,6 +31,7 @@ mod rollback_dialog;
 mod stage_tree;
 mod stash_dialog;
 mod status_bar;
+mod tag_dialog;
 mod tool_window;
 mod update_process;
 mod update_project;
