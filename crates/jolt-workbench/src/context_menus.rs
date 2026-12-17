@@ -622,10 +622,10 @@ pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jol
             MenuEntry::Separator => Some(ListEntry::Separator),
             MenuEntry::Item(item) => match item.id.as_ref() {
                 "CopyAbsolutePath" | "CopyFileName" | "CopyContentRootPath" => {
-                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true, column: None, selected_icon: None }))
+                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true, column: None, selected_icon: None, submenu: false }))
                 }
                 "CopyPathFromRepositoryRootProvider" if context.vcs.is_some() => {
-                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true, column: None, selected_icon: None }))
+                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true, column: None, selected_icon: None, submenu: false }))
                 }
                 _ => None,
             },

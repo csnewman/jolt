@@ -608,6 +608,8 @@ pub(crate) struct BranchesPopup {
     submenu: Option<(Node, WindowHandle<ListPopup>)>,
     /// The header's Settings menu while it shows.
     settings_menu: Option<WindowHandle<ListPopup>>,
+    /// The tracked branch's actions, a step past the branch's.
+    tracked_menu: Option<WindowHandle<ListPopup>>,
     closed: bool,
     /// Whether the workbench's fetch runs, to read the refs again when it ends.
     fetching: bool,
@@ -815,6 +817,7 @@ impl BranchesPopup {
             window: Some(window.window_handle()),
             submenu: None,
             settings_menu: None,
+            tracked_menu: None,
             closed: false,
             fetching,
             focus_handle: cx.focus_handle(),
@@ -920,7 +923,7 @@ impl BranchesPopup {
             return;
         }
         self.close_submenu(cx);
-        let entries = branch_menu(ty, &name, &self.shared.borrow().model.refs, cx);
+        let entries = branch_menu(ty, &name, (ty, &name), &self.shared.borrow().model.refs, cx);
         let style = ListStyle { own_window: true, nested: true, ..Default::default() };
         let list = cx.new(|cx| ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style));
         let list_size = list.read(cx).size_for_window(window, cx);
@@ -939,7 +942,15 @@ impl BranchesPopup {
             ..Default::default()
         };
         let (ty_chosen, name_chosen) = (ty, name.clone());
+        let step = list.downgrade();
         cx.subscribe(&list, move |this, _, event: &ListPopupEvent, cx| match event {
+            // The tracked branch's actions open a step further.
+            ListPopupEvent::Chosen(id) if id.as_ref() == TRACKED_BRANCH => {
+                let tracked = this.shared.borrow().model.refs.upstreams.get(&name_chosen).cloned();
+                if let Some(tracked) = tracked {
+                    this.open_tracked(name_chosen.clone(), tracked, step.clone(), cx);
+                }
+            }
             ListPopupEvent::Chosen(id) => {
                 this.close(cx);
                 this.run_branch_action(id, ty_chosen, &name_chosen, cx);
@@ -980,7 +991,100 @@ impl BranchesPopup {
     }
 
     fn close_submenu(&mut self, cx: &mut App) {
+        self.close_tracked(cx);
         if let Some((_, handle)) = self.submenu.take() {
+            cx.defer(move |cx| {
+                handle.update(cx, |_, window, _| window.remove_window()).ok();
+            });
+        }
+    }
+
+    /// `GitTrackedBranchActionGroup`'s step: the tracked remote branch's actions, at the branch's
+    /// actions' right edge less `STEP_X_PADDING`, level with its row.
+    fn open_tracked(&mut self, local: String, tracked: String, step: WeakEntity<ListPopup>, cx: &mut Context<Self>) {
+        if self.tracked_menu.is_some() {
+            return;
+        }
+        let Some((_, parent)) = self.submenu else { return };
+        let Some(step) = step.upgrade() else { return };
+        let Some(row_top) = step.read(cx).selected_row_top(cx) else { return };
+        let Ok(parent_bounds) = parent.update(cx, |_, window, _| window.bounds()) else { return };
+        let entries = branch_menu(RefType::Remote, &tracked, (RefType::Local, &local), &self.shared.borrow().model.refs, cx);
+        let style = ListStyle { own_window: true, nested: true, ..Default::default() };
+        let list = cx.new(|cx| ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style));
+        let Ok(list_size) = parent.update(cx, |_, window, cx| list.read(cx).size_for_window(window, cx)) else { return };
+        let origin = point(parent_bounds.origin.x + parent_bounds.size.width - px(STEP_X_PADDING), parent_bounds.origin.y + px(row_top));
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(list_size.width), px(list_size.height))))),
+            titlebar: None,
+            focus: true,
+            kind: gpui::WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let chosen = tracked.clone();
+        cx.subscribe(&list, move |this, _, event: &ListPopupEvent, cx| match event {
+            ListPopupEvent::Chosen(id) => {
+                this.close(cx);
+                if UNWRAPPED_ACTIONS.contains(&id.as_ref()) {
+                    this.run_branch_action(id, RefType::Local, &local, cx);
+                } else {
+                    this.run_branch_action(id, RefType::Remote, &chosen, cx);
+                }
+            }
+            // Back to the branch's actions.
+            ListPopupEvent::Dismissed => {
+                this.close_tracked(cx);
+                if let Some((_, parent)) = this.submenu {
+                    cx.defer(move |cx| {
+                        parent
+                            .update(cx, |list, window, cx| {
+                                window.activate_window();
+                                window.focus(&list.focus_handle(cx), cx);
+                            })
+                            .ok();
+                    });
+                }
+            }
+        })
+        .detach();
+        let this = cx.weak_entity();
+        let root = list.clone();
+        let task = cx.open_window(options, move |window, cx| {
+            root.update(cx, |_, cx| {
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    if !window.is_window_active() {
+                        this.update(cx, |this, cx| this.focus_left(cx)).ok();
+                    }
+                })
+                .detach();
+            });
+            let focus = root.focus_handle(cx);
+            window.focus(&focus, cx);
+            root
+        });
+        let this = cx.weak_entity();
+        cx.spawn(async move |_, cx| {
+            let Ok(handle) = task.await else { return };
+            this.update(cx, |popup, cx| {
+                if popup.closed || popup.submenu.is_none() {
+                    cx.defer(move |cx| {
+                        handle.update(cx, |_, window, _| window.remove_window()).ok();
+                    });
+                } else {
+                    popup.tracked_menu = Some(handle);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close_tracked(&mut self, cx: &mut App) {
+        if let Some(handle) = self.tracked_menu.take() {
             cx.defer(move |cx| {
                 handle.update(cx, |_, window, _| window.remove_window()).ok();
             });
@@ -1019,9 +1123,13 @@ impl BranchesPopup {
                 let popup_active = active(this.window, cx);
                 let submenu_active = active(this.submenu.as_ref().map(|(_, handle)| (*handle).into()), cx);
                 let settings_active = active(this.settings_menu.map(Into::into), cx);
+                let tracked_active = active(this.tracked_menu.map(Into::into), cx);
                 if popup_active {
                     this.close_submenu(cx);
-                } else if !submenu_active && !settings_active {
+                } else if submenu_active {
+                    // Back in the branch's actions: the step past them closes.
+                    this.close_tracked(cx);
+                } else if !settings_active && !tracked_active {
                     this.close(cx);
                 }
             })
@@ -1389,9 +1497,16 @@ impl Render for BranchesPopup {
     }
 }
 
+/// The actions that aren't `GitSingleRefAction`s, which `GitTrackedBranchActionGroup` doesn't
+/// wrap: in the tracked branch's step they act on the local branch still.
+const UNWRAPPED_ACTIONS: &[&str] = &["Git.Checkout.Update", "Git.CreateNewWorkingTree"];
+
 /// A branch's actions (`Git.Branch`), each presented for the ref as its `update` does, the ones
-/// Jolt hasn't ported disabled.
-fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListEntry> {
+/// Jolt hasn't ported disabled; `selected` is the ref the popup selected (`SELECTED_REF_DATA_KEY`),
+/// which the unwrapped actions see.
+fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsState, cx: &App) -> Vec<ListEntry> {
+    let (selected_local, selected_name) = (selected.0.kind() == RefKind::LocalBranch, selected.1);
+    let selected_current = refs.is_current(selected.0.kind(), selected_name);
     let kind = ty.kind();
     let (local, remote, branch) = (kind == RefKind::LocalBranch, kind == RefKind::RemoteBranch, kind != RefKind::Tag);
     let current = refs.is_current(kind, name);
@@ -1417,8 +1532,8 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
             // `GitCheckoutWithUpdateAction`: disabled without a tracked branch.
             "Git.Checkout.Update" => {
                 item.text = "Checkout and Update".into();
-                item.enabled = refs.upstreams.contains_key(name);
-                local && !current && refs.has_remotes
+                item.enabled = refs.upstreams.contains_key(selected_name);
+                selected_local && !selected_current && refs.has_remotes
             }
             "Git.Ref.Compare.With" => {
                 item.text = format!("Compare with {cur}").into();
@@ -1440,7 +1555,7 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
                 !current
             }
             "Git.CreateNewWorkingTree" => {
-                item.text = format!("New Worktree from {x}\u{2026}").into();
+                item.text = format!("New Worktree from {}\u{2026}", quoted(selected_name)).into();
                 item.enabled = false;
                 true
             }
@@ -1477,6 +1592,14 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
                 item.enabled = (local || remote) && !protected;
                 !current
             }
+            // `GitTrackedBranchActionGroup`: the tracked branch's own actions, a step further; its
+            // children come when it opens, so the empty group stays.
+            TRACKED_BRANCH => {
+                let Some(tracked) = refs.upstreams.get(name).filter(|_| local) else { return false };
+                item.text = format!("Tracked Branch '{tracked}'").into();
+                item.submenu = None;
+                true
+            }
             _ => false,
         }
     };
@@ -1485,6 +1608,7 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
         .map(|entry| match entry {
             MenuEntry::Separator => ListEntry::Separator,
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
+                submenu: item.id.as_ref() == TRACKED_BRANCH,
                 id: item.id,
                 text: item.text,
                 shortcut: item.shortcut,
@@ -1496,6 +1620,9 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
         })
         .collect()
 }
+
+/// The tracked branch's group in a branch's actions (`Git.Branch.Tracked`).
+const TRACKED_BRANCH: &str = "Git.Branch.Tracked";
 
 /// `GitBranchesTreeIconProvider.forRef`: the empty star on the selected ref that isn't a
 /// favorite (clicking it marks it), then the current branch's tag, the star, a tag's label, or

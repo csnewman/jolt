@@ -56,11 +56,13 @@ pub struct ListItem {
     pub column: Option<SharedString>,
     /// The icon while the row is selected (`ListPopupStep.getSelectedIconFor`), where it differs.
     pub selected_icon: Option<SharedString>,
+    /// It opens a next step (`hasSubstep`): the arrow at its end, Right chooses it.
+    pub submenu: bool,
 }
 
 impl ListItem {
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), shortcut: None, icon: None, enabled: true, column: None, selected_icon: None }
+        Self { id: id.into(), text: text.into(), shortcut: None, icon: None, enabled: true, column: None, selected_icon: None, submenu: false }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -70,6 +72,11 @@ impl ListItem {
 
     pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn submenu(mut self, submenu: bool) -> Self {
+        self.submenu = submenu;
         self
     }
 
@@ -187,6 +194,17 @@ impl ListPopup {
         self.size(window, cx)
     }
 
+    /// The selected row's top in the popup (`getCellBounds`), where its next step shows.
+    pub fn selected_row_top(&self, cx: &App) -> Option<f32> {
+        let selected = self.selected?;
+        let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
+        let before: f32 = self.entries[..selected]
+            .iter()
+            .map(|entry| if matches!(entry, ListEntry::Separator) { self.separator_height() } else { ROW_HEIGHT })
+            .sum();
+        Some(header + before)
+    }
+
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(ListEntry::Item(item)) = self.entries.get(index)
             && item.enabled
@@ -222,6 +240,12 @@ impl ListPopup {
                 }
             }
             "escape" => cx.emit(ListPopupEvent::Dismissed),
+            // `WizardPopup`'s Right: the selected item's next step.
+            "right" if self.selected.and_then(|index| self.entries.get(index)).is_some_and(|entry| matches!(entry, ListEntry::Item(item) if item.submenu)) => {
+                if let Some(index) = self.selected {
+                    self.choose(index, cx);
+                }
+            }
             // `WizardPopup.goBack`.
             "left" if self.style.nested => cx.emit(ListPopupEvent::Dismissed),
             _ => return,
@@ -288,6 +312,7 @@ impl ListPopup {
                     Some(
                         SELECTION_INSET + INNER_INSET + self.icon_room() + text
                             + item.shortcut.as_ref().map_or(0., |shortcut| width_of(shortcut, &font))
+                            + next_step_width(item)
                             + right_border
                             + SELECTION_INSET
                             + SELECTION_INSET,
@@ -412,8 +437,18 @@ impl Render for ListPopup {
                         }))
                         .children(item.shortcut.clone().map(|shortcut| {
                             let shortcut_width = f32::from(java_string_width(&shortcut, &font, font_size, window));
-                            text(shortcut, width - 2. * SELECTION_INSET - shortcut_width, shortcut_color)
+                            text(shortcut, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut_width, shortcut_color)
                         }))
+                        // `myNextStepLabel`: the arrow at the content's end.
+                        .when(item.submenu, |row| {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .left(px(width - SELECTION_INSET - ICON_SIZE))
+                                    .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
+                                    .child(icon("expui/general/chevronRight.svg").disabled(!item.enabled)),
+                            )
+                        })
                         .on_mouse_move(cx.listener(move |this, _, _, cx| {
                             if this.selected != Some(index) {
                                 this.selected = Some(index);
@@ -474,4 +509,21 @@ impl Render for ListPopup {
             )
             .into_any_element()
     }
+}
+
+/// `createButtonsSeparator`'s preferred width: a line with a gap of 1 at each side.
+const BUTTON_SEPARATOR_WIDTH: f32 = 1. + 2. * 1.;
+
+/// How much wider a row with a next step is (`PopupListElementRenderer.customizeComponent` in the
+/// New UI). Without one, the shortcut label's right border and the row's take the selection inset
+/// each. With one, the row keeps only its own (the arrow ends there); the shortcut label's border
+/// gives up the buttons separator's width; and the arrow comes after a gap of 20, or 6 after a
+/// shortcut.
+fn next_step_width(item: &ListItem) -> f32 {
+    let gap = match (item.submenu, item.shortcut.is_some()) {
+        (false, _) => return 0.,
+        (true, false) => 20.,
+        (true, true) => 6.,
+    };
+    gap + ICON_SIZE - BUTTON_SEPARATOR_WIDTH
 }
