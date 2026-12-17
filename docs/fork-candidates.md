@@ -136,6 +136,43 @@ be rediscovered.
 - **Jolt:** `ActionToolbar::visible_count`.
 - **Fork:** reserve the icon's room only once something has to hide.
 
+### Dialogs on older layout managers
+
+- **IntelliJ:** older dialogs are GUI Designer forms (`.form` files) laid out by `GridLayoutManager`
+  (`platform/forms_rt`). Among them are `GitTagDialog`, `GitResetDialog` and `GitUnstashDialog`. Others
+  are hand-built on MigLayout (`GitPullDialog`, `GitMergeDialog`, and the `CmdLabel` rows they share
+  with `GitRebaseDialog`) or on `GridBagLayout` (the Branches popup's row renderer). Newer dialogs use
+  the Kotlin UI DSL (`panel { }`), whose gaps come from `IntelliJSpacingConfiguration`. Each layout
+  manager spaces and sizes components by its own rules, so spacing differs from dialog to dialog.
+- **Jolt:** `form_layout` follows the UI DSL. The Pull and Merge dialogs reproduce MigLayout's gaps
+  (`git_options::GAP`). The Branches popup reproduces GridBag's integer centring (`branches_popup`).
+  `GridLayoutManager` is being ported for the GUI Designer dialogs.
+- **Fork:** rebuild these dialogs on `form_layout`, with one spacing configuration, and drop the
+  older layout managers.
+
+## Markup
+
+### HTML in texts
+
+- **IntelliJ:** many UI texts are HTML, rendered by Swing's HTML views (`BasicHTML`, `JEditorPane`)
+  with the JDK's line breaking:
+  - notification titles and contents (`<b>`, `<br/>`, `<code>`, `NotificationsUtil.buildHtml`'s
+    emulated title);
+  - validation messages (`<br>`) and dialog messages;
+  - `<html>` labels and tooltips;
+  - the UI DSL's comments and their links.
+  Code that builds these texts has to escape raw text (`HtmlChunk.text`, `escapeXmlEntities`), and
+  layout depends on the HTML views' metrics.
+- **Jolt:** parses the subset it meets:
+  - `notification_balloon` reads `<b>`, `<br>` and entities, with `escape_html` for raw text;
+  - tool window balloons take `<b>` and `<code>`;
+  - validation popups split at `<br>`;
+  - `form_layout` comments read `<br>` and `<a>`.
+  Callers such as `branch_actions`, `rebase_process` and `update_process` escape their texts.
+- **Fork:** remove HTML everywhere. Carry texts as structured runs (style, code, link, line break)
+  from where they are made to where they are drawn, with no escaping or parsing, and lay them out
+  with the one text layout.
+
 ## Appearance
 
 ### Project colour assigned in opening order
