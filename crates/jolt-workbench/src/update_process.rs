@@ -141,6 +141,19 @@ fn unresolved(title: &str, additional: &str) -> Notice {
 /// Update Project does and a push's update doesn't.
 /// `tags` are the settings' fetch tags mode (`GitFetchSpec`).
 pub(crate) fn update(repository: &Repository, method: UpdateMethod, tags: FetchTagsMode, check_tracked: bool) -> UpdateOutcome {
+    update_from(repository, method, tags, check_tracked, None)
+}
+
+/// The update from `upstream` (its remote and its name as the log shows it) rather than the
+/// branch's own (`GitUpdateExecutionProcess.launchUpdate` with a branch pair, as a pull with
+/// `--rebase` gives it).
+pub(crate) fn update_from(
+    repository: &Repository,
+    method: UpdateMethod,
+    tags: FetchTagsMode,
+    check_tracked: bool,
+    upstream: Option<(String, String)>,
+) -> UpdateOutcome {
     // `isUpdateNotReady`: a rebase in progress, or files with conflicts.
     if repository.state() == RepositoryState::Rebasing {
         return UpdateOutcome::new(UpdateResult::NotReady).with(unresolved(
@@ -163,10 +176,8 @@ pub(crate) fn update(repository: &Repository, method: UpdateMethod, tags: FetchT
         ));
     };
     let refs = repository.refs().unwrap_or_default();
-    let upstream = refs
-        .iter()
-        .find(|r| r.kind == RefKind::LocalBranch && r.name == branch)
-        .and_then(|r| r.upstream.clone())
+    let upstream = upstream
+        .or_else(|| refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == branch).and_then(|r| r.upstream.clone()))
         .filter(|(_, name)| refs.iter().any(|r| r.kind == RefKind::RemoteBranch && r.name == *name));
     let Some((remote, upstream)) = upstream else {
         let outcome = UpdateOutcome::new(UpdateResult::NotReady);

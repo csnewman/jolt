@@ -273,15 +273,17 @@ impl DialogWrapper {
         let width = button_width(button, window, cx);
         let left = arrow.right() - px(width);
         let position = point(left + px(SHOW_POPUP_X_OFFSET), arrow.bottom() + px(SHOW_POPUP_Y_OFFSET));
+        // `createActionMapping`: a separator between the options.
         let entries = button
             .options
             .iter()
             .enumerate()
-            .map(|(option, entry)| {
+            .flat_map(|(option, entry)| {
                 let enabled = entry.enabled.as_ref().is_none_or(|enabled| enabled(cx));
-                crate::list_popup::ListEntry::Item(
+                let item = crate::list_popup::ListEntry::Item(
                     crate::list_popup::ListItem::new(SharedString::from(option.to_string()), entry.label.clone()).enabled(enabled),
-                )
+                );
+                (option > 0).then_some(crate::list_popup::ListEntry::Separator).into_iter().chain(std::iter::once(item))
             })
             .collect();
         // `showPopupAboveLocation` where it doesn't fit below: its bottom the offset above the

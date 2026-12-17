@@ -12,6 +12,7 @@
 // - plugins/git4idea/backend/src/push/GitPushNativeResult.java
 // - plugins/git4idea/backend/src/push/GitPushNativeResultParser.java
 // - plugins/git4idea/backend/src/push/GitOutgoingCommitsProvider.java
+// - plugins/git4idea/backend/src/actions/GitPull.java
 // - plugins/git4idea/backend/src/update/GitMergeUpdater.java
 // - plugins/git4idea/backend/src/update/GitRebaseUpdater.java
 // - plugins/git4idea/backend/src/update/GitRebaseOverMergeProblem.java
@@ -897,6 +898,14 @@ impl Repository {
     pub fn reset_branch_to(&self, branch: &str, start_point: &str) -> Result<()> {
         self.run(self.git().args(["checkout", "-B", branch, start_point]))?;
         Ok(())
+    }
+
+    /// `GitPull.getHandlerProvider`: `git pull --no-stat <options> -v --progress <remote> <branch>`,
+    /// stopped at conflicts as `GitSimpleEventDetector.MERGE_CONFLICT` reads them.
+    pub fn pull(&self, remote: &str, branch: &str, options: &[&str]) -> std::result::Result<(), UpdateFailure> {
+        let mut command = self.git();
+        command.args(["pull", "--no-stat"]).args(options).args(["-v", "--progress", remote, branch]);
+        update_outcome(command.output(), &["Automatic merge failed; fix conflicts and then commit the result"])
     }
 
     /// `git merge-base`, the commit two revisions share.

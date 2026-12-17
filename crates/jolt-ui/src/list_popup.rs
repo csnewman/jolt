@@ -91,13 +91,21 @@ pub struct ListStyle {
     pub background: Option<gpui::Hsla>,
     /// Where its bottom goes when it doesn't fit below its position.
     pub above: Option<f32>,
+    /// A border around each separator (`createSeparator`'s, vertical and horizontal).
+    pub separator_border: (f32, f32),
 }
 
 impl ListStyle {
     /// `BasicOptionButtonUI.OptionButtonPopup`: at least as wide as the button less its insets (New
     /// UI), over the main button's background.
     pub fn option_button(min_width: f32, cx: &App) -> Self {
-        Self { min_width, background: Some(cx.theme().color_chain(&["Button.background", "Panel.background"], 0x191A1C)), above: None }
+        Self {
+            min_width,
+            background: Some(cx.theme().color_chain(&["Button.background", "Panel.background"], 0x191A1C)),
+            above: None,
+            // `OptionButtonPopup`'s renderer: `JBUI.Borders.empty(2, 6)` around its separators.
+            separator_border: (2., 6.),
+        }
     }
 }
 
@@ -171,6 +179,17 @@ impl ListPopup {
         cx.stop_propagation();
     }
 
+    /// The room an item's icon takes: its size and gap when any item has one
+    /// (`ActionStepBuilder`'s empty icon of the widest), else none.
+    fn icon_room(&self) -> f32 {
+        let any = self.entries.iter().any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some()));
+        if any { ICON_SIZE + ICON_GAP } else { 0. }
+    }
+
+    fn separator_height(&self) -> f32 {
+        SEPARATOR_HEIGHT + 2. * self.style.separator_border.0
+    }
+
     /// The popup's size: the widest of the title and the rows, the header, the rows and the
     /// bottom inset (`pack`).
     fn size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
@@ -183,7 +202,7 @@ impl ListPopup {
             .iter()
             .filter_map(|entry| match entry {
                 ListEntry::Item(item) => Some(
-                    SELECTION_INSET + INNER_INSET + ICON_SIZE + ICON_GAP + width_of(&item.text, &font)
+                    SELECTION_INSET + INNER_INSET + self.icon_room() + width_of(&item.text, &font)
                         + item.shortcut.as_ref().map_or(0., |shortcut| width_of(shortcut, &font))
                         + SELECTION_INSET
                         + SELECTION_INSET,
@@ -194,7 +213,7 @@ impl ListPopup {
         let title = self.title.as_ref().map_or(0., |title| TitlePanel::new(title.clone(), false).preferred_width(window, cx));
         let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
         let list: f32 =
-            self.entries.iter().map(|entry| if matches!(entry, ListEntry::Separator) { SEPARATOR_HEIGHT } else { ROW_HEIGHT }).sum();
+            self.entries.iter().map(|entry| if matches!(entry, ListEntry::Separator) { self.separator_height() } else { ROW_HEIGHT }).sum();
         gpui::size(rows.max(title).max(self.style.min_width).ceil(), header + list + BOTTOM_INSET)
     }
 }
@@ -235,6 +254,10 @@ impl Render for ListPopup {
                 .child(text)
         };
         let width = size.width;
+        let icon_room = self.icon_room();
+        let separator_height = self.separator_height();
+        let (separator_y, separator_x) =
+            (self.style.separator_border.0 + SEPARATOR_INSET_Y, self.style.separator_border.1 + SEPARATOR_INSET_X);
         let rows: Vec<_> = self
             .entries
             .iter()
@@ -242,14 +265,14 @@ impl Render for ListPopup {
             .map(|(index, entry)| match entry {
                 ListEntry::Separator => div()
                     .relative()
-                    .h(px(SEPARATOR_HEIGHT))
+                    .h(px(separator_height))
                     .w(px(width))
                     .child(
                         div()
                             .absolute()
-                            .left(px(SEPARATOR_INSET_X))
-                            .top(px(SEPARATOR_INSET_Y))
-                            .w(px(width - 2. * SEPARATOR_INSET_X))
+                            .left(px(separator_x))
+                            .top(px(separator_y))
+                            .w(px(width - 2. * separator_x))
                             .h(px(1.))
                             .bg(separator),
                     )
@@ -258,7 +281,7 @@ impl Render for ListPopup {
                     let selected = self.selected == Some(index) && item.enabled;
                     let color = if item.enabled { foreground } else { disabled };
                     let content_x = SELECTION_INSET + INNER_INSET;
-                    let text_x = content_x + ICON_SIZE + ICON_GAP;
+                    let text_x = content_x + icon_room;
                     div()
                         .id(("list-popup-item", index))
                         .relative()
