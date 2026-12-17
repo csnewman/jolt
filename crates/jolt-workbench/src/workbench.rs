@@ -91,6 +91,14 @@ impl Workbench {
         let name: SharedString = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
         cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone() });
         cx.on_release(move |_, cx| cx.default_global::<crate::OpenProjects>().0.retain(|project| project.window != window_id)).detach();
+        // The main menu presents its actions for the active project.
+        crate::main_menu::refresh(root.clone(), cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                crate::main_menu::refresh(this.root.clone(), cx);
+            }
+        })
+        .detach();
         let project_name: SharedString = root
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -956,6 +964,7 @@ impl Workbench {
     pub(crate) fn refresh_vcs(&mut self, cx: &mut Context<Self>) {
         self.log_view.update(cx, |log, cx| log.refresh(cx));
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
+        crate::main_menu::refresh(self.root.clone(), cx);
     }
 
     /// After a branch operation: the toolbar's branch, the log and the changes.

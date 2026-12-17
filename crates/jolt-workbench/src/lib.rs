@@ -17,6 +17,7 @@ mod log_graph;
 mod log_view;
 mod merge_dialog;
 mod new_branch_dialog;
+pub mod main_menu;
 mod main_toolbar;
 mod project_view;
 mod pull_dialog;

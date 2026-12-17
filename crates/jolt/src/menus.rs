@@ -78,6 +78,8 @@ pub fn init(cx: &mut App) {
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group| popup_entries(&groups, &groups.registry.menu(group)))));
 
     cx.set_global(Actions(system));
+    // The workbench has the menu bar rebuilt when what its actions see changes.
+    cx.set_global(jolt_workbench::main_menu::RefreshMenus(std::rc::Rc::new(set_menus)));
     set_menus(cx);
 }
 
@@ -171,7 +173,7 @@ fn collect_ids(entries: &[MenuEntry], ids: &mut HashSet<String>) {
     }
 }
 
-fn menu_items(entries: &[MenuEntry], theme_id: &str) -> Vec<MenuItem> {
+fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> {
     let mut items = Vec::new();
     for entry in entries {
         match entry {
@@ -181,12 +183,21 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str) -> Vec<MenuItem> {
                     continue;
                 }
                 let action = PerformAction { id: id.clone().into() };
-                items.push(MenuItem::action(text.clone(), action).disabled(!IMPLEMENTED.contains(&id.as_str())));
+                // The workbench's actions present themselves for the active project.
+                match jolt_workbench::main_menu::present_main_menu(id, text, cx) {
+                    Some(presentation) if !presentation.visible => {}
+                    Some(presentation) => items.push(MenuItem::action(presentation.text, action).disabled(!presentation.enabled)),
+                    None => items.push(MenuItem::action(text.clone(), action).disabled(!IMPLEMENTED.contains(&id.as_str()))),
+                }
             }
             // A group that computes its children when it shows has none here yet.
             MenuEntry::Submenu { children, .. } if children.is_empty() => {}
             MenuEntry::Submenu { id, text, children } => {
-                let mut submenu = menu_items(children, theme_id);
+                let mut submenu = menu_items(children, theme_id, cx);
+                // A submenu whose items all hide goes too (`Utils.expandActionGroup`).
+                if !submenu.iter().any(|item| !matches!(item, MenuItem::Separator)) {
+                    continue;
+                }
                 // Until the theme chooser popup is ported, Appearance gets a plain theme list.
                 if id == "ViewAppearanceGroup" {
                     submenu.insert(0, theme_menu(theme_id));
@@ -225,7 +236,7 @@ fn set_menus(cx: &mut App) {
     ])];
     for entry in &main_menu {
         if let MenuEntry::Submenu { text, children, .. } = entry {
-            menus.push(Menu::new(text.clone()).items(menu_items(children, &theme_id)));
+            menus.push(Menu::new(text.clone()).items(menu_items(children, &theme_id, cx)));
         }
     }
     cx.set_menus(menus);

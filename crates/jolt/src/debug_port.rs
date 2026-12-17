@@ -91,6 +91,30 @@ impl State {
         let number = |index: usize| args.get(index).and_then(|value| value.parse::<f32>().ok());
         match command {
             "windows" => return format!("{} windows, using {}", cx.windows().len(), self.target),
+            "menubar" => {
+                // menubar NAME: the menu bar menu's items, disabled ones in brackets, submenus' items indented.
+                fn list(items: &[gpui::OwnedMenuItem], depth: usize, out: &mut Vec<String>) {
+                    for item in items {
+                        match item {
+                            gpui::OwnedMenuItem::Action { name, disabled, .. } => {
+                                out.push(format!("{}{}", "  ".repeat(depth), if *disabled { format!("[{name}]") } else { name.clone() }))
+                            }
+                            gpui::OwnedMenuItem::Submenu(menu) => {
+                                out.push(format!("{}{} >", "  ".repeat(depth), menu.name));
+                                list(&menu.items, depth + 1, out);
+                            }
+                            gpui::OwnedMenuItem::Separator | gpui::OwnedMenuItem::SystemMenu(_) => {}
+                        }
+                    }
+                }
+                let name = args.join(" ");
+                let Some(menu) = cx.get_menus().and_then(|menus| menus.into_iter().find(|menu| menu.name.as_ref() == name)) else {
+                    return format!("error: no menu {name}");
+                };
+                let mut out = Vec::new();
+                list(&menu.items, 0, &mut out);
+                return out.join(" | ");
+            }
             "use" => {
                 self.target = number(0).map_or(0, |index| index as usize);
                 return "ok".into();

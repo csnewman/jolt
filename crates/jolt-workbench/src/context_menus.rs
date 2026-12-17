@@ -541,6 +541,30 @@ pub(crate) fn branches_popup_actions(context: &FileContext, cx: &App) -> (Vec<Me
     )
 }
 
+/// The main menu's actions that the workbench runs, presented for the project's root (`update`
+/// in the main menu): whether each shows, or none for an action the workbench doesn't run.
+pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> Option<bool> {
+    let vcs = context.vcs.as_ref()?;
+    Some(match item.id.as_ref() {
+        // `GitBranchesAction`: any repository.
+        "Git.Branches" => {
+            item.enabled = true;
+            true
+        }
+        // `GitFetch`: with a remote.
+        "Git.Fetch" => {
+            item.enabled = vcs.repository.has_remotes();
+            true
+        }
+        "Vcs.UpdateProject" | "CheckinProject" | "Git.Commit.Stage" | "GitCheckoutFromInputAction" => present_branches_popup(item, context),
+        "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" | "Git.Merge.Commit" | "Git.CreateNewBranch"
+        | "Git.Stash" | "Vcs.Push" | "Git.Pull" | "Git.Merge" => present_git(item, context),
+        // The operations' other actions show only during their operation, disabled until ported.
+        "Git.Rebase.Continue" | "Git.Rebase.Skip" | "Git.CherryPick.Continue" => present_git(item, context),
+        _ => return None,
+    })
+}
+
 fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
     let Some(vcs) = &context.vcs else { return false };
     match item.id.as_ref() {
