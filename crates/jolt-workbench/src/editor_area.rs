@@ -53,6 +53,7 @@ pub struct EditorArea {
     focus_handle: FocusHandle,
     /// The text or gutter popup while it shows.
     context_menu: ContextMenu,
+    find_files: Option<Entity<crate::find_files::FindFiles>>,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
     closed: Vec<PathBuf>,
     /// Whether the Project tool window shows, which drops its line from the empty text.
@@ -83,6 +84,7 @@ impl EditorArea {
             active: None,
             focus_handle: cx.focus_handle(),
             context_menu: ContextMenu::default(),
+            find_files: None,
             closed: Vec::new(),
             project_view_visible: true,
         }
@@ -354,6 +356,36 @@ impl EditorArea {
             "Annotate" => self.toggle_annotation(cx),
             "RevealIn" => crate::context_menus::reveal(&tab.path),
             "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
+            "FindInPath" | "FindSelectionInPath" => {
+                use crate::find_files::{FindEvent, FindFiles};
+                let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
+                let query = editor.read(cx).selected_text().unwrap_or_default();
+                let open = self
+                    .tabs
+                    .iter()
+                    .filter_map(|t| match &t.content {
+                        TabContent::Editor(e) => Some((t.path.clone(), e.read(cx).document().clone())),
+                        _ => None,
+                    })
+                    .collect();
+                let popup = cx.new(|cx| FindFiles::new(self.root.clone(), open, query, window, cx));
+                cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
+                    this.find_files = None;
+                    match event {
+                        FindEvent::Close => this.focus_active(window, cx),
+                        FindEvent::Open(path, start, end) => {
+                            this.open(path.clone(), window, cx);
+                            if let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) {
+                                editor.update(cx, |ed, cx| ed.select_range(*start, *end, cx));
+                            }
+                        }
+                    }
+                    cx.notify();
+                })
+                .detach();
+                self.find_files = Some(popup);
+                cx.notify();
+            }
             "$SearchWeb" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
                 if let Some(text) = editor.read(cx).selected_text() {
@@ -608,6 +640,14 @@ impl Render for EditorArea {
             .when(!self.tabs.is_empty(), |d| d.child(self.render_tab_row(window, cx)))
             .child(div().flex_1().min_h_0().child(content))
             .children(self.context_menu.render(window))
+            .children(self.find_files.clone().map(|popup| {
+                jolt_ui::popup_menu::window_overlay(
+                    popup.clone().into(),
+                    move |cx| popup.update(cx, |_, cx| cx.emit(crate::find_files::FindEvent::Close)),
+                    |_| {},
+                    window,
+                )
+            }))
     }
 }
 

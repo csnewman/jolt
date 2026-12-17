@@ -1,0 +1,516 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/find/actions/FindSelectionInPathAction.kt
+// - platform/lang-impl/src/com/intellij/find/impl/FindPopupPanel.java
+// - platform/lang-impl/src/com/intellij/find/impl/FindInProjectUtil.java
+// - platform/util/ui/src/com/intellij/util/ui/JBUI.java (FindPopup, ComplexPopup)
+
+use gpui::{AppContext, Context, Entity, EventEmitter, Window, div, prelude::*, px};
+use jolt_editor::{
+    Document, Opened, SearchOptions,
+    search::{MATCHES_LIMIT, Search},
+};
+use jolt_ui::{
+    ActionButton, ActiveTheme, PerformAction,
+    colored_text::{ColoredCell, Fragment},
+    search_field::SearchFieldWithExtension,
+    splitter::Splitter,
+    text_field::TextField,
+    uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list},
+};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+type Buffers = HashMap<PathBuf, Arc<Document>>;
+pub(super) enum FindEvent {
+    Close,
+    Open(PathBuf, usize, usize),
+}
+impl EventEmitter<FindEvent> for FindFiles {}
+
+#[derive(Debug)]
+struct Hit {
+    path: Arc<PathBuf>,
+    line: usize,
+    start: usize,
+    end: usize,
+    snippet: [String; 3],
+}
+
+fn snippet(doc: &Document, line: usize, start: usize, end: usize) -> [String; 3] {
+    // Bound the copied context on long lines, as the usage renderer trims its text.
+    let base = doc.char_index(line, 0);
+    let a = start.saturating_sub(base);
+    let b = end.saturating_sub(base).min(doc.line_len(line));
+    let limit = 120;
+    [doc.line_slice(line, a.saturating_sub(limit), a), doc.line_slice(line, a, b.min(a + limit)), doc.line_slice(line, b, b + limit)]
+}
+
+fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
+    if let Some(open) = buffers.get(path) {
+        return Some(open.clone());
+    }
+    let kind = std::fs::symlink_metadata(path).ok()?.file_type();
+    if !kind.is_file() {
+        return None;
+    }
+    match jolt_editor::document::open(path) {
+        Opened::Text(doc) => Some(doc),
+        _ => None,
+    }
+}
+
+fn scan(root: &std::path::Path, buffers: &Buffers, search: &Search, open_only: bool, mask: &str, cancel: &AtomicBool) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    let mut paths: Vec<_> = if open_only {
+        buffers.keys().cloned().collect()
+    } else {
+        crate::search_everywhere::project_files(root).into_iter().map(|p| root.join(p)).collect()
+    };
+    paths.sort_unstable();
+    paths.dedup();
+    let masks: Vec<_> = mask
+        .split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .filter_map(|m| {
+            let pattern = regex::escape(m).replace(r"\*", ".*").replace(r"\?", ".");
+            regex::Regex::new(&format!("^{pattern}$")).ok()
+        })
+        .collect();
+    for path in paths {
+        if cancel.load(Ordering::Relaxed) || hits.len() >= MATCHES_LIMIT {
+            break;
+        }
+        if !masks.is_empty() && !masks.iter().any(|m| m.is_match(&path.file_name().unwrap_or_default().to_string_lossy())) {
+            continue;
+        }
+        let Some(doc) = load(&path, buffers) else { continue };
+        let path = Arc::new(path);
+        for (start, end) in search.find_all(&doc, MATCHES_LIMIT - hits.len()) {
+            let line = doc.position_of(start).0;
+            hits.push(Hit { path: path.clone(), line, start, end, snippet: snippet(&doc, line, start, end) });
+        }
+    }
+    hits
+}
+
+pub(super) struct FindFiles {
+    root: PathBuf,
+    buffers: Arc<Buffers>,
+    field: Entity<TextField>,
+    mask: Entity<TextField>,
+    mask_on: bool,
+    options: SearchOptions,
+    open_only: bool,
+    hits: Arc<Vec<Hit>>,
+    status: String,
+    selected: usize,
+    scroll: UniformListScrollHandle,
+    preview_scroll: UniformListScrollHandle,
+    preview: Option<Arc<Document>>,
+    cancel: Arc<AtomicBool>,
+    job: Option<gpui::Task<()>>,
+    preview_job: Option<gpui::Task<()>>,
+}
+
+impl Drop for FindFiles {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl FindFiles {
+    pub fn new(root: PathBuf, buffers: Buffers, query: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(TextField::new);
+        let mask = cx.new(TextField::new);
+        // The shared single-line field can also show a multiline selection as a
+        // literal regex. Keep Windows and Unix line breaks interchangeable.
+        let multiline = query.contains(['\n', '\r']);
+        let query = if multiline {
+            query.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(regex::escape).collect::<Vec<_>>().join(r"\r?\n")
+        } else {
+            query
+        };
+        field.update(cx, |f, cx| f.set_text(&query, cx));
+        mask.update(cx, |f, cx| {
+            f.set_placeholder("*.java");
+            f.set_enabled(false, cx);
+        });
+        for input in [&field, &mask] {
+            cx.subscribe(input, |this, _, _, cx| this.search(cx)).detach();
+        }
+        TextField::focus(&field, window, cx);
+        let mut panel = Self {
+            root,
+            buffers: Arc::new(buffers),
+            field,
+            mask,
+            mask_on: false,
+            options: SearchOptions { regex: multiline, ..Default::default() },
+            open_only: false,
+            hits: Arc::default(),
+            status: String::new(),
+            selected: 0,
+            scroll: Default::default(),
+            preview_scroll: Default::default(),
+            preview: None,
+            cancel: Arc::default(),
+            job: None,
+            preview_job: None,
+        };
+        panel.search(cx);
+        panel
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        self.job = None;
+        self.preview_job = None;
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::default();
+        self.selected = 0;
+        self.hits = Arc::default();
+        self.preview = None;
+        self.status.clear();
+        cx.notify();
+        let query = self.field.read(cx).text().to_owned();
+        let search = match Search::new(&query, self.options) {
+            None => return,
+            Some(Err(e)) => {
+                self.status = e.lines().last().unwrap_or("Invalid regular expression").into();
+                return;
+            }
+            Some(Ok(s)) => s,
+        };
+        self.status = "Searching…".into();
+        let root = self.root.clone();
+        let buffers = self.buffers.clone();
+        let open_only = self.open_only;
+        let mask = if self.mask_on { self.mask.read(cx).text().to_owned() } else { String::new() };
+        let cancel = self.cancel.clone();
+        self.job = Some(cx.spawn(async move |this, cx| {
+            // FindPopupPanel.myPreviewUpdater coalesces document changes for 50ms.
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let hits = cx.background_spawn(async move { scan(&root, &buffers, &search, open_only, &mask, &cancel) }).await;
+            this.update(cx, |this, cx| {
+                let files = hits.chunk_by(|a, b| a.path == b.path).count();
+                this.status = match hits.len() {
+                    0 => "Nothing found".into(),
+                    n => format!(
+                        "{n}{} {} in {files} {}",
+                        if n == MATCHES_LIMIT { "+" } else { "" },
+                        if n == 1 { "match" } else { "matches" },
+                        if files == 1 { "file" } else { "files" }
+                    ),
+                };
+                this.hits = Arc::new(hits);
+                this.select(0, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        cx.notify();
+        self.selected = index;
+        let Some(hit) = self.hits.get(index) else { return };
+        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        let path = hit.path.clone();
+        let line = hit.line;
+        self.preview = None;
+        let buffers = self.buffers.clone();
+        self.preview_job = Some(cx.spawn(async move |this, cx| {
+            let doc = cx.background_spawn(async move { load(&path, &buffers) }).await;
+            this.update(cx, |this, cx| {
+                this.preview = doc;
+                this.preview_scroll.scroll_to_item(line, ScrollStrategy::Center);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn open(&self, cx: &mut Context<Self>) {
+        if let Some(hit) = self.hits.get(self.selected) {
+            cx.emit(FindEvent::Open((*hit.path).clone(), hit.start, hit.end))
+        }
+    }
+
+    fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+        match action.id.as_ref() {
+            "EditorEscape" => cx.emit(FindEvent::Close),
+            "EditorEnter" => self.open(cx),
+            "EditorDown" | "FindNext" => self.select((self.selected + 1).min(self.hits.len().saturating_sub(1)), cx),
+            "EditorUp" | "FindPrevious" => self.select(self.selected.saturating_sub(1), cx),
+            _ => {}
+        }
+    }
+
+    fn results(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(hit) = self.hits.get(self.selected) else {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().color_or("Component.infoForeground", 0x868A91))
+                .child(self.status.clone())
+                .into_any_element();
+        };
+        let root = self.root.clone();
+        let hits = self.hits.clone();
+        let selected = self.selected;
+        let owner = cx.entity().downgrade();
+        let rows = uniform_list("usages", hits.len(), move |range, _, cx| {
+            let t = cx.theme();
+            let fg = t.color_or("Label.foreground", 0xD1D3D9);
+            let sub = t.color_or("Component.infoForeground", 0x868A91);
+            let height = jolt_ui::current_theme::list::row_height(t);
+            range
+                .map(|i| {
+                    let item = &hits[i];
+                    let path = item.path.strip_prefix(&root).unwrap_or(&item.path);
+                    let text = ColoredCell::new(f32::from(height))
+                        .append_all(item.snippet.iter().enumerate().map(|(n, s)| Fragment::new(s.clone(), fg).search_match(n == 1)));
+                    let owner = owner.clone();
+                    // Popup.Selection left/right and inner insets.
+                    div()
+                        .id(("usage", i))
+                        .h(height)
+                        .px(px(8.))
+                        .child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .px(px(8.))
+                                .rounded(px(4.))
+                                .when(i == selected, |row| row.bg(t.color_or("List.selectionBackground", 0x2E436E)))
+                                .child(div().flex_1().h_full().min_w_0().overflow_hidden().child(text))
+                                .child(div().text_color(sub).whitespace_nowrap().child(format!("{}:{}", path.display(), item.line + 1))),
+                        )
+                        .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
+                            owner
+                                .update(cx, |this, cx| {
+                                    this.select(i, cx);
+                                    if event.click_count == 2 {
+                                        this.open(cx)
+                                    }
+                                })
+                                .ok();
+                            cx.stop_propagation();
+                        })
+                })
+                .collect()
+        })
+        .track_scroll(&self.scroll)
+        .size_full();
+        let title = hit.path.strip_prefix(&self.root).unwrap_or(&hit.path).display().to_string();
+        let preview = self.preview.clone().map(|doc| {
+            let start = hit.start;
+            let end = hit.end;
+            uniform_list("find-preview", doc.line_count(), move |range, _, cx| {
+                let theme = cx.theme();
+                let metrics = jolt_editor::metrics::EditorMetrics::new(
+                    &theme.editor_font_family,
+                    theme.editor_font_size,
+                    theme.editor_line_spacing.unwrap_or(jolt_editor::metrics::DEFAULT_LINE_SPACING),
+                    cx,
+                );
+                let bg = theme.scheme_color("SELECTION_BACKGROUND").unwrap_or_else(|| theme.color_or("List.selectionBackground", 0x2E436E));
+                let fg = jolt_ui::current_theme::editor::foreground(theme);
+                range
+                    .map(|line| {
+                        let base = doc.char_index(line, 0);
+                        let a = start.saturating_sub(base);
+                        let b = end.saturating_sub(base);
+                        let pieces = [doc.line_slice(line, 0, a), doc.line_slice(line, a, b), doc.line_slice(line, b, usize::MAX)];
+                        div()
+                            .h(metrics.line_height_px())
+                            .line_height(metrics.line_height_px())
+                            .flex()
+                            .whitespace_nowrap()
+                            .font(gpui::font(theme.editor_font_family.clone()))
+                            .text_size(theme.editor_font_size)
+                            .text_color(fg)
+                            .child(div().px(px(8.)).text_color(theme.scheme_color("LINE_NUMBERS_COLOR").unwrap_or(fg)).child(format!(
+                                "{:>width$}",
+                                line + 1,
+                                width = doc.line_count().to_string().len()
+                            )))
+                            .children(pieces.into_iter().enumerate().map(|(i, s)| div().when(i == 1, |d| d.bg(bg)).child(s)))
+                    })
+                    .collect()
+            })
+            .track_scroll(&self.preview_scroll)
+            .size_full()
+        });
+        let pane = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().px(px(20.)).child(title))
+            .child(div().flex_1().min_h_0().bg(jolt_ui::current_theme::editor::background(cx.theme())).children(preview));
+        // FindPopupPanel.myPreviewSplitter
+        Splitter::new("find-preview-splitter", true, 0.33, rows, pane).into_any_element()
+    }
+}
+
+impl Render for FindFiles {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use jolt_ui::{button::Button, checkbox::CheckBox};
+        let results = self.results(cx);
+        let theme = cx.theme();
+        let bg = theme.color_or("Popup.background", 0x26282C);
+        let border = theme.color_or("Separator.separatorColor", 0x33353B);
+        let muted = theme.color_or("Component.infoForeground", 0x868A91);
+        let selected = theme.color_or("SearchOption.selectedBackground", 0x43454A);
+        let fg = theme.color_or("Label.foreground", 0xD1D3D9);
+        let (panel, _) = jolt_ui::popup_menu::popup_frame(bg, cx);
+        // FindPopupPanel starts with the preferred footer width plus the hidden
+        // loading icon. The initial dialog scales that by 1.15. JBUI.CurrentTheme
+        // FindPopup.bottomPanelInsets and ComplexPopup.headerInsets below.
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let measure = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window));
+        let preferred = CheckBox::width("Open results in new tab", window, cx)
+            + measure("Use ⌘G and ⇧⌘G to select usages")
+            + measure("⌘↩")
+            + Button::width("Open in Find Window", window, cx)
+            + 2. * 18.
+            + 26.;
+        let size = window.viewport_size();
+        let width = px(((preferred + 24.) * 1.15).floor()).min(size.width);
+        let row = jolt_ui::current_theme::list::row_height(theme);
+        let label = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).line_height();
+        let field_height = label + px(2. * 6. + 2. * 5.);
+        // Four result rows and fifteen preview lines. FindPopupPanel doubles
+        // panel height before the first-show 1.5 multiplier, bounded here by the frame.
+        let y = px(135.).min(size.height / 3.);
+        let height = ((row * 4. + px(1.) + label * 15.) * 2. * 1.5).min(size.height - y);
+        let x = ((size.width - px(preferred)) / 2.).min(size.width - width).max(px(0.));
+        let mut field =
+            SearchFieldWithExtension::new("Search").editor(self.field.clone()).field_height(f32::from(field_height)).background(bg);
+        for (i, (icon, active)) in [
+            ("expui/inline/matchCase.svg", self.options.case_sensitive),
+            ("expui/inline/exactWords.svg", self.options.whole_words),
+            ("expui/inline/regex.svg", self.options.regex),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            field = field.extension(ActionButton::new(("find-option", i), icon).selected(active, selected, fg).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let option = match i {
+                        0 => &mut this.options.case_sensitive,
+                        1 => &mut this.options.whole_words,
+                        _ => &mut this.options.regex,
+                    };
+                    *option = !*option;
+                    TextField::focus(&this.field, window, cx);
+                    this.search(cx);
+                },
+            )));
+        }
+        let mask_toggle = cx.listener(|this, on: &bool, window, cx| {
+            this.mask_on = *on;
+            this.mask.update(cx, |f, cx| f.set_enabled(*on, cx));
+            TextField::focus(if *on { &this.mask } else { &this.field }, window, cx);
+            this.search(cx);
+        });
+        let header = div()
+            .flex()
+            .items_center()
+            .pl(px(20.))
+            .pr(px(15.))
+            .pt(px(13.))
+            .pb(px(11.))
+            .border_b_1()
+            .border_color(border)
+            .child(div().font_weight(gpui::FontWeight::BOLD).child("Find in Files"))
+            .child(div().flex_1())
+            .child(CheckBox::new("mask", "File mask:", self.mask_on).on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)))
+            .child(
+                div()
+                    .w(px(measure("*.java") + 2. * 24.))
+                    .h(row)
+                    .ml(px(8.))
+                    .border_1()
+                    .border_color(border)
+                    .px(px(6.))
+                    .child(self.mask.clone()),
+            );
+        let scopes = div()
+            .flex()
+            .items_center()
+            .px(px(20.))
+            .py(px(4.))
+            .children([(false, "In Project"), (true, "Open Files")].into_iter().map(|(open, label)| {
+                div()
+                    .id(label)
+                    .h(row)
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .when(open == self.open_only, |d| d.bg(selected))
+                    .hover(|s| s.bg(selected))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_only = open;
+                        TextField::focus(&this.field, window, cx);
+                        this.search(cx);
+                    }))
+            }))
+            .child(div().flex_1())
+            .when(!self.hits.is_empty(), |d| d.child(div().text_color(muted).child(self.status.clone())));
+        let footer = div()
+            .flex()
+            .items_center()
+            .px(px(18.))
+            .py(px(5.))
+            .border_t_1()
+            .border_color(border)
+            .child(div().flex_1().text_color(muted).child("Use ⌘G and ⇧⌘G to select usages"))
+            .child(Button::new("open-match", "Open").enabled(!self.hits.is_empty()).on_click(cx.listener(|this, _, _, cx| this.open(cx))));
+        panel
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(width)
+            .h(height)
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(Self::perform))
+            .child(header)
+            .child(div().px(px(12.)).h(field_height).flex_none().child(field))
+            .child(scopes)
+            .child(div().flex_1().min_h_0().child(results))
+            .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn usage_offsets_follow_open_documents_and_file_mask() {
+        let root = std::path::Path::new("/sample");
+        let buffers = Buffers::from([
+            (root.join("one.txt"), Arc::new(Document::from_text("é apple\r\nAPPLE"))),
+            (root.join("two.rs"), Arc::new(Document::from_text("apple"))),
+        ]);
+        let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
+        let hits = scan(root, &buffers, &search, true, "*.txt", &AtomicBool::new(false));
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[1].line, hits[1].start, hits[1].end), (1, 9, 14));
+        assert_eq!(hits[0].snippet, ["é ", "apple", ""]);
+        assert!(scan(root, &buffers, &search, true, "", &AtomicBool::new(true)).is_empty());
+    }
+}

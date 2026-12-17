@@ -11,6 +11,7 @@ mod context_menus;
 mod dialogs;
 mod editor_actions;
 mod editor_area;
+mod find_files;
 mod git_operations;
 mod git_options;
 mod island;

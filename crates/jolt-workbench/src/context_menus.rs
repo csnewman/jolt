@@ -175,16 +175,12 @@ pub(crate) fn editor_menu(selection: bool, column_mode: bool, cx: &App) -> Vec<M
 fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bool {
     match item.id.as_ref() {
         // CutAction / CopyAction consult isCutVisible / isCopyVisible only in the editor popup.
-        "$Cut" | "$Copy" | "CopyAsPlainText" => {
+        "$Cut" | "$Copy" | "CopyAsPlainText" | "$SearchWeb" | "FindSelectionInPath" => {
             item.enabled = selection;
             return selection;
         }
         "$Paste" | "EditorPasteSimple" | "CopyReference" | "Copy.Paste.Special" => item.enabled = true,
-        "$SearchWeb" => {
-            item.enabled = selection;
-            return selection;
-        }
-        "FindSelectionInPath" | "LocalHistory.ShowSelectionHistory" => return selection,
+        "LocalHistory.ShowSelectionHistory" => return selection,
         "EditorToggleColumnMode" => {
             item.enabled = true;
             item.icon = if column_mode { MenuIcon::Checked } else { MenuIcon::Unchecked };

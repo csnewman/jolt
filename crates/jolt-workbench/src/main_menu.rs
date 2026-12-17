@@ -72,7 +72,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "$Redo" => item.enabled = editor.redo,
         // EditorCopyPastProvider allows cutting and copying the current line too.
         "$Copy" | "$Cut" | "$Paste" | "EditorPasteSimple" | "$Delete" | "$SelectAll" | "Find" | "Replace" | "EditorToggleCase" => {}
-        "CopyReference" | "ShowIntentionActions" | "Generate" => {}
+        "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
         "FindNext" | "FindPrevious" => item.enabled = editor.searching,

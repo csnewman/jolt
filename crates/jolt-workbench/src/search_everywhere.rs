@@ -597,7 +597,7 @@ impl SearchEverywhere {
 
 /// The project's files from `root`: what git tracks and what it doesn't ignore, or, outside a
 /// repository, every file under the root but hidden folders.
-fn project_files(root: &std::path::Path) -> Vec<String> {
+pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
     let output = std::process::Command::new("git")
         .args(["-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"])
         .current_dir(root)
@@ -616,7 +616,11 @@ fn project_files(root: &std::path::Path) -> Vec<String> {
             if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
                 stack.push(path);
             } else if let Ok(relative) = path.strip_prefix(root) {
                 files.push(relative.to_string_lossy().replace('\\', "/"));

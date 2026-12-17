@@ -113,6 +113,7 @@ pub const ACTIONS: &[&str] = &[
     "EditorToggleColumnMode",
     "ShowIntentionActions",
     "Generate",
+    "FindInPath",
     "EditorDuplicate",
     "EditorToggleCase",
     "EditorSortLines",
@@ -478,6 +479,14 @@ impl Editor {
         self.anchor = Some(Position::default());
         let end = Position { line: last_line, column: self.document.line_len(last_line) };
         self.move_caret(end, cx);
+    }
+
+    /// OpenFileDescriptor navigation uses character offsets in the target document.
+    pub fn select_range(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
+        self.column_mode = false;
+        self.anchor = Some(self.position_of(start));
+        self.move_caret(self.position_of(end), cx);
+        self.scroll_caret_to_center(cx);
     }
 
     /// The caret's offset in characters (`CaretModel.getOffset`).
