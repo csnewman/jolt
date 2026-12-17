@@ -1065,6 +1065,18 @@ impl BranchesPopup {
             "GitRebaseBranchAction" => Some(BranchAction::RebaseOnto { current, onto: name.to_owned() }),
             "GitMergeRefAction" => Some(BranchAction::Merge { branch: name.to_owned(), current }),
             "GitDeleteRefAction" if kind == RefKind::LocalBranch => Some(BranchAction::Delete(name.to_owned())),
+            "Git.Checkout.Update" => Some(BranchAction::CheckoutAndUpdate(name.to_owned())),
+            // `updateBranches`: the current branch by the update process, another by a fetch.
+            "GitUpdateSelectedBranchAction" if refs.is_current(kind, name) => {
+                let (repository, workbench, owner) = (self.repository.clone(), self.workbench.clone(), self.owner);
+                let method = crate::update_process::UpdateMethod::saved(cx);
+                crate::workbench::run_update(repository, method, owner, workbench, cx);
+                return;
+            }
+            "GitUpdateSelectedBranchAction" => refs.upstreams.get(name).and_then(|upstream| {
+                let (remote, remote_branch) = upstream.split_once('/')?;
+                Some(BranchAction::UpdateBranch { branch: name.to_owned(), remote: remote.to_owned(), remote_branch: remote_branch.to_owned() })
+            }),
             "GitDeleteRefAction" if kind == RefKind::RemoteBranch => {
                 let (repository, branch, workbench) = (self.repository.clone(), name.to_owned(), self.workbench.clone());
                 cx.update_window(self.owner, move |_, window, cx| branch_actions::delete_remote(repository, branch, window, workbench, cx)).ok();
@@ -1402,9 +1414,10 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
                 item.text = format!("Checkout and Rebase onto {cur}").into();
                 branch && !current
             }
+            // `GitCheckoutWithUpdateAction`: disabled without a tracked branch.
             "Git.Checkout.Update" => {
                 item.text = "Checkout and Update".into();
-                item.enabled = false;
+                item.enabled = refs.upstreams.contains_key(name);
                 local && !current && refs.has_remotes
             }
             "Git.Ref.Compare.With" => {
@@ -1431,9 +1444,10 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
                 item.enabled = false;
                 true
             }
+            // `GitUpdateSelectedBranchAction`: disabled without a tracked branch.
             "GitUpdateSelectedBranchAction" => {
                 item.text = "Update".into();
-                item.enabled = false;
+                item.enabled = refs.upstreams.contains_key(name);
                 local && refs.has_remotes
             }
             "GitPushBranchAction" => {

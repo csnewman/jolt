@@ -24,6 +24,11 @@ pub(crate) enum BranchAction {
     Checkout(String),
     /// Any reference checked out with HEAD detached (`GitCheckoutFromInputAction`).
     CheckoutDetached(String),
+    /// The branch checked out, then updated from the branch it tracks (`checkoutAndUpdate`).
+    CheckoutAndUpdate(String),
+    /// A branch that isn't checked out fast-forwarded to the branch it tracks (`updateBranches`):
+    /// its remote and the remote branch's name there.
+    UpdateBranch { branch: String, remote: String, remote_branch: String },
     /// A remote branch checked out into a new local branch tracking it.
     CheckoutRemote(String),
     /// The branch checked out and rebased onto the current one (`rebaseOnCurrent`).
@@ -89,6 +94,10 @@ fn execute(repository: &Repository, action: &BranchAction) -> Outcome {
     match action {
         BranchAction::Checkout(name) => repository.checkout(name).map_or_else(failed, |()| done),
         BranchAction::CheckoutDetached(reference) => repository.checkout_detached(reference).map_or_else(failed, |()| done),
+        BranchAction::CheckoutAndUpdate(name) => repository.checkout(name).map_or_else(failed, |()| done),
+        BranchAction::UpdateBranch { branch, remote, remote_branch } => {
+            repository.fetch_refspec(remote, &format!("{remote_branch}:{branch}")).map_or_else(failed, |()| done)
+        }
         BranchAction::CheckoutRemote(remote_branch) => {
             // `GitRemoteBranchCheckoutUtil`: the local branch is the remote one's name without its
             // remote, checked out if it exists already.
@@ -178,9 +187,12 @@ fn report(
     let Outcome::Done { up_to_date, unmerged, new_branch } = outcome else {
         let Outcome::Failed(error) = outcome else { return };
         let (id, title) = match action {
-            BranchAction::Checkout(name) | BranchAction::CheckoutDetached(name) | BranchAction::CheckoutRemote(name) => {
-                ("git.checkout.failed", format!("Could not checkout {name}"))
-            }
+            BranchAction::Checkout(name)
+            | BranchAction::CheckoutDetached(name)
+            | BranchAction::CheckoutRemote(name)
+            | BranchAction::CheckoutAndUpdate(name) => ("git.checkout.failed", format!("Could not checkout {name}")),
+            // `showNotificationIfFailed`.
+            BranchAction::UpdateBranch { .. } => ("git.branches.update.failed", "Update failed".to_owned()),
             BranchAction::CheckoutAndRebase { .. } | BranchAction::RebaseOnto { .. } => ("git.rebase.failed", "Rebase failed".to_owned()),
             BranchAction::Merge { branch, .. } => ("git.merge.failed", format!("Could not merge {branch}")),
             BranchAction::Delete(name) => ("git.delete.branch.failed", format!("Branch {name} wasn't deleted")),
@@ -253,6 +265,15 @@ fn report(
         }
         // Reported above, as `DeletedRemote`.
         BranchAction::DeleteRemote { .. } => {}
+        // The checkout reported, then the branch updated as the current one (`updateBranches`:
+        // `GitUpdateExecutionProcess` with the settings' method).
+        BranchAction::CheckoutAndUpdate(name) => {
+            notify_success(window, "git.checkout.success", "", &format!("Checked out {}", code(name)), cx);
+            let method = crate::update_process::UpdateMethod::saved(cx);
+            crate::workbench::run_update(repository.clone(), method, window.window_handle(), workbench.clone(), cx);
+        }
+        // `BRANCHES_UPDATE_SUCCESSFUL`.
+        BranchAction::UpdateBranch { .. } => notify_success(window, "git.branches.update.successful", "", "Fetched 1 targets", cx),
         // `GitRenameBranchOperation.getSuccessMessage`: the names bold.
         BranchAction::Rename { old, new, .. } => notify_success(
             window,

@@ -2248,7 +2248,7 @@ impl gpui::Global for WindowBalloons {}
 /// user chose not to see it again (`Notification.canShowFor`).
 /// `GitUpdateExecutionProcess.launchUpdate`: the update in the background, its notifications, and
 /// the summary of what it brought (`VcsUpdateTask.handleResult`).
-fn run_update(
+pub(crate) fn run_update(
     repository: jolt_git::Repository,
     method: crate::update_process::UpdateMethod,
     handle: gpui::AnyWindowHandle,

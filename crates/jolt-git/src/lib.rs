@@ -1133,6 +1133,13 @@ impl Repository {
         Ok(())
     }
 
+    /// `GitFetchSupport.fetch` with a refspec (`GitFetchSpec`): `git fetch <remote> <refspec>`, as
+    /// `updateBranches` fast-forwards a branch that isn't checked out (`<remote branch>:<branch>`).
+    pub fn fetch_refspec(&self, remote: &str, refspec: &str) -> Result<()> {
+        self.run(self.git().args(["fetch", remote, "--recurse-submodules=no", refspec]))?;
+        Ok(())
+    }
+
     /// `GitDeleteRemoteBranchOperation.pushDeletion`: `git push <remote> :<branch>`.
     pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
         self.run(self.git().args(["push", remote, &format!(":{branch}")]))?;
