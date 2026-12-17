@@ -241,6 +241,106 @@ impl Workbench {
         .detach();
     }
 
+    /// `GitAbortOperationAction` (merge, cherry-pick, revert) and `GitRebaseAbort`
+    /// (`GitAbortRebaseProcess`): with the operation in progress, asks, runs `git <command> --abort`
+    /// in the background, then reports and reloads the views.
+    fn abort_operation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_git::RepositoryState;
+        let (state, name, command) = match id {
+            "Git.Merge.Abort" => (RepositoryState::Merging, "merge", "merge"),
+            "Git.CherryPick.Abort" => (RepositoryState::Grafting, "cherry-pick", "cherry-pick"),
+            "Git.Revert.Abort" => (RepositoryState::Reverting, "revert", "revert"),
+            "Git.Rebase.Abort" => (RepositoryState::Rebasing, "rebase", "rebase"),
+            _ => return,
+        };
+        // `GitOperationActionBase`: the repository in that state.
+        let Some(repository) = jolt_git::Repository::discover(&self.root).filter(|repository| repository.state() == state) else { return };
+        let rebase = state == RepositoryState::Rebasing;
+        // `StringUtil.capitalizeWords`, words split at whitespace only: "Cherry-pick".
+        let capitalised = capitalize(name);
+        let repository_name = repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let (title, message) = if rebase {
+            ("Abort Rebase".to_owned(), format!("Abort rebase in {repository_name}?"))
+        } else {
+            // `GitUtil.mention`: nothing for a project's only repository.
+            (format!("Abort {capitalised}"), format!("Abort {name}?"))
+        };
+        let options = jolt_ui::alert_dialog::AlertOptions {
+            title: title.into(),
+            message: message.into(),
+            options: vec!["Abort".into(), "Cancel".into()],
+            default: 0,
+            icon: jolt_ui::alert_dialog::AlertIcon::Question,
+        };
+        let workbench = cx.weak_entity();
+        let window_handle = window.window_handle();
+        let command = command.to_owned();
+        jolt_ui::alert_dialog::AlertDialog::show(
+            options,
+            window,
+            move |choice, cx| {
+                if choice != Some(0) {
+                    return;
+                }
+                let task = {
+                    let command = command.clone();
+                    cx.background_spawn(async move { repository.abort(&command) })
+                };
+                cx.spawn(async move |cx| {
+                    let result = task.await;
+                    cx.update_window(window_handle, |_, window, cx| {
+                        let (success_id, error_id, failed_title, succeeded) = if rebase {
+                            ("git.rebase.abort.succeeded", "git.rebase.abort.failed", "Abort rebase failed".to_owned(), "Abort rebase succeeded".to_owned())
+                        } else {
+                            let ids = match command.as_str() {
+                                "merge" => ("git.merge.abort.success", "git.merge.abort.failed"),
+                                "cherry-pick" => ("git.cherry.pick.abort.success", "git.cherry.pick.abort.failed"),
+                                _ => ("git.revert.abort.success", "git.revert.abort.failed"),
+                            };
+                            (ids.0, ids.1, format!("{capitalised} abort failed"), format!("{capitalised} abort succeeded"))
+                        };
+                        match result {
+                            Ok(()) => notify_success(window, success_id, "", &succeeded, cx),
+                            Err(error) => notify_error(window, error_id, &failed_title, &error.to_string(), cx),
+                        }
+                        workbench
+                            .update(cx, |this, cx| {
+                                this.log_view.update(cx, |log, cx| log.refresh(cx));
+                                this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                            })
+                            .ok();
+                    })
+                    .ok();
+                })
+                .detach();
+            },
+            cx,
+        );
+    }
+
+    /// `GitMergeCommitAction`: commits the merge in progress in the background, reporting a
+    /// failure (`executeMergeCommit`), then reloads the views.
+    fn merge_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root)
+            .filter(|repository| repository.state() == jolt_git::RepositoryState::Merging && !repository.has_conflicts())
+        else {
+            return;
+        };
+        let task = cx.background_spawn(async move { repository.merge_commit() });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(error) = result {
+                    notify_error(window, "git.merge.commit.error", "Merge commit failed", &error.to_string(), cx);
+                }
+                this.log_view.update(cx, |log, cx| log.refresh(cx));
+                this.commit_view.update(cx, |view, cx| view.refresh(cx));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
         self.fetching = fetching;
         self.log_view.update(cx, |log, cx| log.set_fetching(fetching, cx));
@@ -438,6 +538,8 @@ impl Workbench {
     fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             "Git.Fetch" => self.fetch(window, cx),
+            "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => self.abort_operation(id, window, cx),
+            "Git.Merge.Commit" => self.merge_commit(window, cx),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {
@@ -1269,6 +1371,8 @@ impl Render for Workbench {
                         this.fetch(window, cx);
                     }
                 }
+                "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => this.abort_operation(&action.id, window, cx),
+                "Git.Merge.Commit" => this.merge_commit(window, cx),
                 _ => cx.propagate(),
             }))
             .children(gradient)
@@ -1344,6 +1448,40 @@ pub(crate) fn notify(window: &Window, notification: Notification, cx: &mut App) 
         return;
     }
     balloons.update(cx, |balloons, cx| balloons.notify(notification, cx)).ok();
+}
+
+/// `StringUtil.capitalizeWords(text, true)`: each word's first letter upper case, words split at
+/// whitespace.
+fn capitalize(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+/// `VcsNotifier.notifyError`: an error in the important group's sticky balloon.
+pub(crate) fn notify_error(window: &Window, display_id: &str, title: &str, message: &str, cx: &mut App) {
+    let mut notification = Notification::new(
+        "Vcs Important Notifications",
+        title.to_owned(),
+        message.to_owned(),
+        jolt_ui::notification_balloon::NotificationType::Error,
+    );
+    notification.display_id = Some(display_id.to_owned().into());
+    notification.sticky = true;
+    notify(window, notification, cx);
+}
+
+/// `VcsNotifier.notifySuccess`: a message in the Version Control tool window's balloon ("Vcs
+/// Messages", `TOOL_WINDOW`).
+pub(crate) fn notify_success(window: &Window, display_id: &str, title: &str, message: &str, cx: &mut App) {
+    let mut notification =
+        Notification::new("Vcs Messages", title.to_owned(), message.to_owned(), jolt_ui::notification_balloon::NotificationType::Information);
+    notification.display_id = Some(display_id.to_owned().into());
+    notify(window, notification, cx);
 }
 
 /// The checked-out branch, read from `.git/HEAD`.

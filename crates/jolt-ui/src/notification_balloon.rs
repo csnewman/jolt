@@ -82,6 +82,8 @@ pub struct Notification {
     pub actions: Vec<NotificationAction>,
     /// `isSuggestionType`: the first action shows as a button.
     pub suggestion: bool,
+    /// Its group shows it as a `STICKY_BALLOON`, which stays far longer.
+    pub sticky: bool,
 }
 
 impl Notification {
@@ -94,6 +96,7 @@ impl Notification {
             content: content.into(),
             actions: Vec::new(),
             suggestion: false,
+            sticky: false,
         }
     }
 
@@ -155,8 +158,10 @@ const ALL_ACTIONS_OFFSET: f32 = CLOSE_OFFSET + AFTER_GEAR_SPACE + ICON_SIZE;
 const HOVER_BOUNDS: (f32, f32, f32, f32) = (5., 5., 12., 10.);
 /// The distance of the visible card from the pane's sides (`ActionCenterBalloonLayout`'s 10).
 const LAYOUT_GAP: f32 = 10.;
-/// `NotificationsManagerImpl`: how long a balloon stays (`BALLOON`), after the next input.
+/// `NotificationsManagerImpl`: how long a balloon stays (`BALLOON`, `STICKY_BALLOON`), after the
+/// next input.
 const DELAY: Duration = Duration::from_millis(10_000);
+const STICKY_DELAY: Duration = Duration::from_millis(300_000);
 /// `BalloonImpl`'s fade-out: the animation cycle in eight frames.
 const FADE_FRAMES: u32 = 8;
 const FADE_CYCLE: Duration = Duration::from_millis(200);
@@ -515,12 +520,13 @@ impl NotificationBalloons {
     /// Shows a balloon for the notification (`NotificationsManagerImpl.showNotification`).
     pub fn notify(&mut self, notification: Notification, cx: &mut Context<Self>) {
         self.next_id += 1;
+        let delay = if notification.sticky { STICKY_DELAY } else { DELAY };
         self.balloons.push(Balloon {
             id: self.next_id,
             notification,
             expanded: false,
             hovered: false,
-            timer: Timer::Waiting(DELAY),
+            timer: Timer::Waiting(delay),
             generation: 0,
             opacity: 1.,
             bounds: Rc::default(),

@@ -317,15 +317,31 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         | "Git.Configure.Remotes" | "Git.Clone" => {}
         "Git.Fetch" => {}
         "Git.Unstash" => {}
-        "Git.Merge.Commit" | "Git.Merge.Abort" => return vcs.state == RepositoryState::Merging,
+        // `GitMergeCommitAction`: merging, with no conflicts left (else Resolve Conflicts shows).
+        "Git.Merge.Commit" => {
+            item.enabled = true;
+            return vcs.state == RepositoryState::Merging && !vcs.repository.has_conflicts();
+        }
+        // `GitAbortOperationAction`: enabled in its operation's state.
+        "Git.Merge.Abort" => {
+            item.enabled = true;
+            return vcs.state == RepositoryState::Merging;
+        }
         "Git.MainMenu.RebaseActions" | "Git.Rebase.Abort" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => {
             if vcs.state != RepositoryState::Rebasing {
                 return false;
             }
-            item.enabled = item.submenu.is_some();
+            item.enabled = item.submenu.is_some() || item.id.as_ref() == "Git.Rebase.Abort";
         }
-        "Git.Revert.Abort" => return vcs.state == RepositoryState::Reverting,
-        "Git.CherryPick.Abort" | "Git.CherryPick.Continue" => return vcs.state == RepositoryState::Grafting,
+        "Git.Revert.Abort" => {
+            item.enabled = true;
+            return vcs.state == RepositoryState::Reverting;
+        }
+        "Git.CherryPick.Abort" => {
+            item.enabled = true;
+            return vcs.state == RepositoryState::Grafting;
+        }
+        "Git.CherryPick.Continue" => return vcs.state == RepositoryState::Grafting,
         _ => return false,
     }
     true

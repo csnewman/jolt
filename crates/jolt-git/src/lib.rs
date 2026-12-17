@@ -12,6 +12,8 @@
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
 //! the rest from the `git` executable (`git status --porcelain -z`, `git commit -F`).
 
+pub mod ref_name;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -556,6 +558,35 @@ impl Repository {
         // `GitFetchSupportImpl.getPrunedRef` reads the command's output (not its error stream).
         let pruned = stdout.lines().filter_map(pruned_ref).map(str::to_owned).collect();
         FetchResult { remote: remote.to_owned(), error, pruned }
+    }
+
+    /// `git <command> --abort`: ends the merge, cherry-pick, revert or rebase in progress
+    /// (`GitAbortOperationAction.doAbort`, `Git.rebaseAbort`).
+    pub fn abort(&self, command: &str) -> Result<()> {
+        self.run(self.git().args([command, "--abort"]))?;
+        Ok(())
+    }
+
+    /// `GitMerger.mergeCommit`: commits the merge in progress with the message git prepared
+    /// (`MERGE_MSG`), or one naming the branch when there is none.
+    pub fn merge_commit(&self) -> Result<()> {
+        let message_file = self.git_dir.join("MERGE_MSG");
+        let mut command = self.git();
+        command.arg("commit");
+        if message_file.exists() {
+            command.arg("-F").arg(&message_file);
+        } else {
+            let branch = self.current_branch().unwrap_or_default();
+            command.args(["-m", &format!("Merge branch '{branch}' of {} with conflicts.", self.root.display())]);
+        }
+        command.arg("--");
+        self.run(&mut command)?;
+        Ok(())
+    }
+
+    /// Whether any file has unresolved conflicts (`GitResolveConflictsAction.isEnabled`).
+    pub fn has_conflicts(&self) -> bool {
+        self.status_of(Path::new(".")).is_ok_and(|records| records.iter().any(|record| record.is_conflicted()))
     }
 
     /// The configured remotes' names (`GitRepository.getRemotes`).
