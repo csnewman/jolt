@@ -301,7 +301,7 @@ fn restore(repository: Repository, name: String, tip: String, window: AnyWindowH
         let result = task.await;
         cx.update(|cx| {
             if let Err(error) = result {
-                cx.update_window(window, |_, window, cx| notify_error(window, "git.restore.branch.failed", &format!("Could not Restore {name}"), &error.to_string(), cx))
+                cx.update_window(window, |_, window, cx| notify_error(window, "git.restore.branch.failed", &format!("Could not Restore {name}"), &error.html(), cx))
                     .ok();
             }
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();

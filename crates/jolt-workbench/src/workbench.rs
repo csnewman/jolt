@@ -329,7 +329,7 @@ impl Workbench {
                         };
                         match result {
                             Ok(()) => notify_success(window, success_id, "", &succeeded, cx),
-                            Err(error) => notify_error(window, error_id, &failed_title, &error.to_string(), cx),
+                            Err(error) => notify_error(window, error_id, &failed_title, &error.html(), cx),
                         }
                         workbench
                             .update(cx, |this, cx| {
@@ -359,7 +359,7 @@ impl Workbench {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
                 if let Err(error) = result {
-                    notify_error(window, "git.merge.commit.error", "Merge commit failed", &error.to_string(), cx);
+                    notify_error(window, "git.merge.commit.error", "Merge commit failed", &error.html(), cx);
                 }
                 this.log_view.update(cx, |log, cx| log.refresh(cx));
                 this.commit_view.update(cx, |view, cx| view.refresh(cx));
@@ -462,7 +462,7 @@ impl Workbench {
                     let result = task.await;
                     cx.update(|cx| {
                         if let Err(error) = result {
-                            cx.update_window(handle, |_, window, cx| notify_error(window, "git.reset.failed", "Resetting HEAD\u{2026}", &error.to_string(), cx))
+                            cx.update_window(handle, |_, window, cx| notify_error(window, "git.reset.failed", "Resetting HEAD\u{2026}", &error.html(), cx))
                                 .ok();
                         }
                         workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
@@ -521,7 +521,7 @@ impl Workbench {
                     cx.update(|cx| {
                         cx.update_window(handle, |_, window, cx| match result {
                             Ok(()) => notify_success(window, "git.tag.created", &name, &format!("Created tag {name} successfully."), cx),
-                            Err(error) => notify_error(window, "git.tag.not.created", "Could not create tag", &error.to_string(), cx),
+                            Err(error) => notify_error(window, "git.tag.not.created", "Could not create tag", &error.html(), cx),
                         })
                         .ok();
                     });
@@ -807,13 +807,13 @@ impl Workbench {
                         notify(window, notification, cx);
                     }
                     (BranchOperation::Create { .. }, Err(error)) => {
-                        notify_error(window, "git.branch.operation.error", &format!("Could not create new branch {name}"), &error.to_string(), cx)
+                        notify_error(window, "git.branch.operation.error", &format!("Could not create new branch {name}"), &error.html(), cx)
                     }
                     (BranchOperation::Rebase, Err(error)) => {
-                        notify_error(window, "git.rebase.failed", "Rebase failed", &error.to_string(), cx)
+                        notify_error(window, "git.rebase.failed", "Rebase failed", &error.html(), cx)
                     }
                     (_, Err(error)) => {
-                        notify_error(window, "git.branch.operation.error", &format!("Could not checkout {start}"), &error.to_string(), cx)
+                        notify_error(window, "git.branch.operation.error", &format!("Could not checkout {start}"), &error.html(), cx)
                     }
                 }
                 this.refresh_branch(cx);
@@ -876,7 +876,7 @@ impl Workbench {
                                 notification.display_id = Some("git.stash.successful".into());
                                 notify(window, notification, cx);
                             }
-                            Err(error) => notify_error(window, "git.stash.failed", &format!("Failed to stash '{root_name}'"), &error.to_string(), cx),
+                            Err(error) => notify_error(window, "git.stash.failed", &format!("Failed to stash '{root_name}'"), &error.html(), cx),
                         }
                         workbench
                             .update(cx, |this, cx| {

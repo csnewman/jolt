@@ -275,8 +275,10 @@ impl RemotesDialog {
                 }
                 this.update(cx, |dialog, cx| dialog.rebuild(cx)).ok();
                 if let Err(error) = result {
-                    // `remotes.operation.error.message`, in an error dialog.
-                    let message = format!("{error_message} in {presentable}:\n{error}");
+                    // `remotes.operation.error.message` wrapped in HTML (`wrapInHtml`), in an error
+                    // dialog: its line feed a space there, the error's lines apart.
+                    let lines: Vec<String> = error.presentable_lines().into_iter().filter(|line| !line.is_empty()).collect();
+                    let message = format!("{error_message} in {presentable}: {}", lines.join("\n"));
                     cx.update_window(handle, |_, window, cx| {
                         let options = jolt_ui::alert_dialog::AlertOptions {
                             title: error_title.into(),
@@ -384,9 +386,13 @@ struct DefineRemoteDialog {
     name: Entity<TextField>,
     url: Entity<TextField>,
     fetch: bool,
-    /// OK was pressed: from then on the fields are checked as they change
-    /// (`startTrackingValidation`).
-    validating: bool,
+    /// Each field's validation status (`DialogPanelValidator.validationStatus`): set by its
+    /// checks on apply, cleared when its text changes (no checks on input). A dialog panel has no
+    /// continuous validation (`continuousValidation`), so nothing else updates it.
+    name_status: Option<Validation>,
+    url_status: Option<Validation>,
+    /// `isOKActionEnabled`: set from the statuses as they change, and by `setLoading`.
+    ok_enabled: bool,
     /// `urlAccessError`: git could not reach the URL, until the URL changes.
     url_access_error: Option<String>,
     /// The URL is being checked (`setLoading`).
@@ -409,11 +415,16 @@ impl DefineRemoteDialog {
             })
         };
         let (name_field, url_field) = (field(name, cx), field(url, cx));
-        cx.subscribe(&name_field, |_, _, _: &TextFieldEvent, cx| cx.notify()).detach();
+        cx.subscribe(&name_field, |this, _, _: &TextFieldEvent, cx| {
+            this.name_status = None;
+            this.status_changed(cx);
+        })
+        .detach();
         // `clearUrlAccessErrorOnTextChanged`.
         cx.subscribe(&url_field, |this, _, _: &TextFieldEvent, cx| {
             this.url_access_error = None;
-            cx.notify();
+            this.url_status = None;
+            this.status_changed(cx);
         })
         .detach();
         cx.on_release(|this, cx| {
@@ -428,7 +439,9 @@ impl DefineRemoteDialog {
             name: name_field,
             url: url_field,
             fetch: true,
-            validating: false,
+            name_status: None,
+            url_status: None,
+            ok_enabled: true,
             url_access_error: None,
             loading: false,
             accepted: false,
@@ -476,12 +489,15 @@ impl DefineRemoteDialog {
         self.url_access_error.clone().map(|message| Validation { message, ok_enabled: true })
     }
 
-    /// `updateErrorInfo`: OK is enabled while every error allows it, and not while loading.
-    fn ok_enabled(&self, cx: &App) -> bool {
-        if self.loading {
-            return false;
-        }
-        !self.validating || [self.check_name(cx), self.check_url(cx)].into_iter().flatten().all(|validation| validation.ok_enabled)
+    fn ok_enabled(&self, _: &App) -> bool {
+        self.ok_enabled
+    }
+
+    /// The statuses changed (`whenValidationStatusChanged`): OK is enabled while every error
+    /// allows it.
+    fn status_changed(&mut self, cx: &mut Context<Self>) {
+        self.ok_enabled = [&self.name_status, &self.url_status].into_iter().flatten().all(|validation| validation.ok_enabled);
+        cx.notify();
     }
 
     /// OK was pressed (`doValidateAll`, then `doOKAction`): whether the dialog closes now. With
@@ -491,16 +507,19 @@ impl DefineRemoteDialog {
         if self.accepted {
             return true;
         }
-        self.validating = true;
-        cx.notify();
-        let errors: Vec<Validation> = [self.check_name(cx), self.check_url(cx)].into_iter().flatten().collect();
-        if errors.iter().any(|validation| !validation.ok_enabled) {
+        // `validateAll`: each field's checks on apply set its status.
+        self.name_status = self.check_name(cx);
+        self.url_status = self.check_url(cx);
+        self.status_changed(cx);
+        if [&self.name_status, &self.url_status].into_iter().flatten().any(|validation| !validation.ok_enabled) {
             // The first error's field takes the focus.
-            let field = if self.check_name(cx).is_some() { &self.name } else { &self.url };
+            let field = if self.name_status.is_some() { &self.name } else { &self.url };
             TextField::focus(field, window, cx);
             return false;
         }
+        // `setLoading(true)`.
         self.loading = true;
+        self.ok_enabled = false;
         let repository = self.repository.clone();
         let url = self.remote_url(cx);
         let task = cx.background_spawn(async move { repository.ls_remote(&url) });
@@ -511,13 +530,17 @@ impl DefineRemoteDialog {
                 cx.update_window(handle, |_, window, cx| {
                     let accepted = this
                         .update(cx, |dialog, cx| {
+                            // `setLoading(false)`: OK enabled again, whatever the statuses.
                             dialog.loading = false;
+                            dialog.ok_enabled = true;
                             cx.notify();
                             match result {
                                 Ok(()) => dialog.accepted = true,
+                                // The URL takes the focus; its error shows only at the next OK, as
+                                // `startTrackingValidation` does nothing in a dialog panel.
                                 Err(error) => {
-                                    // `getErrorOutputAsHtmlString`: the lines apart.
-                                    dialog.url_access_error = Some(error.to_string().lines().collect::<Vec<_>>().join("<br>"));
+                                    // `getErrorOutputAsHtmlString`.
+                                    dialog.url_access_error = Some(error.html());
                                     TextField::focus(&dialog.url, window, cx);
                                 }
                             }
@@ -548,9 +571,8 @@ impl DefineRemoteDialog {
 
     fn rows(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Row> {
         let width = jolt_ui::form::field_width(FIELD_COLUMNS, window, cx);
-        let shown = |validation: Option<Validation>| validation.filter(|_| self.validating);
         let outline = |validation: &Option<Validation>| validation.as_ref().map(|_| Outline::Error);
-        let (name_error, url_error) = (shown(self.check_name(cx)), shown(self.check_url(cx)));
+        let (name_error, url_error) = (self.name_status.clone(), self.url_status.clone());
         let this = cx.weak_entity();
         let fetch = CheckBox::new("define-remote-fetch", FETCH, self.fetch).on_toggle(move |checked, _, cx| {
             this.update(cx, |dialog, cx| {
@@ -582,10 +604,10 @@ impl Render for DefineRemoteDialog {
         self.url.update(cx, |field, cx| field.set_enabled(enabled, cx));
         let (form, _, _) = layout_dialog(self.rows(window, cx), window, cx);
         // `ComponentValidator`: each field's error shows over it while it has the focus.
-        let wanted = |validation: Option<Validation>, field: &Entity<TextField>, cx: &App| {
-            validation.filter(|_| self.validating && field.read(cx).is_focused(window)).map(|validation| (validation.message, false))
+        let wanted = |validation: &Option<Validation>, field: &Entity<TextField>, cx: &App| {
+            validation.clone().filter(|_| field.read(cx).is_focused(window)).map(|validation| (validation.message, false))
         };
-        let (name_wanted, url_wanted) = (wanted(self.check_name(cx), &self.name, cx), wanted(self.check_url(cx), &self.url, cx));
+        let (name_wanted, url_wanted) = (wanted(&self.name_status, &self.name, cx), wanted(&self.url_status, &self.url, cx));
         self.name_tooltip.show(name_wanted, self.name_origin.get(), 0., window, cx);
         self.url_tooltip.show(url_wanted, self.url_origin.get(), 0., window, cx);
         div().size_full().child(form)

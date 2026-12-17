@@ -156,6 +156,16 @@ be rediscovered.
 - **Fork:** rebuild these dialogs on `form_layout`, with one spacing configuration, and drop the
   older layout managers.
 
+### Define Remote doesn't show why it stays open
+
+- **IntelliJ:** `GitDefineRemoteDialog.doOKAction` runs `git ls-remote`; when that fails it moves
+  the focus to the URL field and calls `startTrackingValidation`, which does nothing in a dialog
+  built on a `DialogPanel` (`DialogWrapper.continuousValidation` is false there). The dialog stays
+  open with no error until OK is pressed again, which shows the error and checks the URL again.
+- **Jolt:** `remotes_dialog` keeps each field's status as `DialogPanelValidator` does and shows
+  the URL error only at the next OK.
+- **Fork:** show the error as soon as the check fails.
+
 ### Reset Head never reports an invalid commit
 
 - **IntelliJ:** `GitResetDialog.validateFields` sets the error text and disables Reset when the

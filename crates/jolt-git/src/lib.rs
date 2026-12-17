@@ -410,6 +410,44 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// `GitCommandResult.getPresentableErrorOutput`: the output's lines (split at line feeds and
+    /// carriage returns, `BufferingTextSplitter`) less progress (`looksLikeProgress`) and git's
+    /// ASCII art banners (`isGitErrorHeaderLine`), each without its `fatal:` or `error:` prefix
+    /// (`GitUtil.cleanupErrorPrefixes`).
+    pub fn presentable_lines(&self) -> Vec<String> {
+        self.0
+            .split(['\n', '\r'])
+            .filter(|line| line.trim().is_empty() || !is_progress_line(line))
+            .filter(|line| !(line.starts_with('@') && line.ends_with('@')))
+            .map(cleanup_error_prefixes)
+            .collect()
+    }
+
+    /// `getErrorOutputAsHtmlString`: the presentable lines escaped (`XmlStringUtil.escapeString`),
+    /// the empty ones left out (`Strings.join` with a function), a line break between them.
+    pub fn html(&self) -> String {
+        self.presentable_lines()
+            .iter()
+            .filter(|line| !line.is_empty())
+            .map(|line| line.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"))
+            .collect::<Vec<_>>()
+            .join("<br/>")
+    }
+}
+
+/// `GitUtil.cleanupErrorPrefixes`: a message trimmed, without its `fatal:` and then `error:`
+/// prefix.
+pub fn cleanup_error_prefixes(message: &str) -> String {
+    let mut message = message.trim();
+    for prefix in ["fatal:", "error:"] {
+        if let Some(rest) = message.strip_prefix(prefix) {
+            message = rest.trim();
+        }
+    }
+    message.to_owned()
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Repository {
@@ -1630,6 +1668,16 @@ fn change_of(record: &StatusRecord) -> Result<Option<Change>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentable_error_output() {
+        let error = Error("fatal: '../nope.git' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.".into());
+        assert_eq!(
+            error.html(),
+            "'../nope.git' does not appear to be a git repository<br/>Could not read from remote repository.<br/>Please make sure you have the correct access rights<br/>and the repository exists."
+        );
+        assert_eq!(Error("error: a <b> & c".into()).html(), "a &lt;b&gt; &amp; c");
+    }
 
     #[test]
     fn parses_porcelain_records() {
