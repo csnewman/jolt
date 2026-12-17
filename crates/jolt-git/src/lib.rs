@@ -1133,6 +1133,12 @@ impl Repository {
         Ok(())
     }
 
+    /// `GitDeleteRemoteBranchOperation.pushDeletion`: `git push <remote> :<branch>`.
+    pub fn delete_remote_branch(&self, remote: &str, branch: &str) -> Result<()> {
+        self.run(self.git().args(["push", remote, &format!(":{branch}")]))?;
+        Ok(())
+    }
+
     /// `GitImpl.unsetUpstream`: `git branch --unset-upstream <branch>`.
     pub fn unset_upstream(&self, branch: &str) -> Result<()> {
         self.run(self.git().args(["branch", "--unset-upstream", branch]))?;

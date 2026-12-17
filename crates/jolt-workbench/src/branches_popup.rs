@@ -1065,6 +1065,11 @@ impl BranchesPopup {
             "GitRebaseBranchAction" => Some(BranchAction::RebaseOnto { current, onto: name.to_owned() }),
             "GitMergeRefAction" => Some(BranchAction::Merge { branch: name.to_owned(), current }),
             "GitDeleteRefAction" if kind == RefKind::LocalBranch => Some(BranchAction::Delete(name.to_owned())),
+            "GitDeleteRefAction" if kind == RefKind::RemoteBranch => {
+                let (repository, branch, workbench) = (self.repository.clone(), name.to_owned(), self.workbench.clone());
+                cx.update_window(self.owner, move |_, window, cx| branch_actions::delete_remote(repository, branch, window, workbench, cx)).ok();
+                return;
+            }
             _ => None,
         };
         let (repository, workbench, owner) = (self.repository.clone(), self.workbench.clone(), self.owner);
@@ -1447,10 +1452,15 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
                 item.text = "Rename\u{2026}".into();
                 local
             }
+            // A remote branch unless protected (`isRemoteBranchProtected`); tag deletion isn't
+            // ported.
             "GitDeleteRefAction" => {
                 item.text = "Delete".into();
-                // Remote and tag deletion aren't ported.
-                item.enabled = local;
+                let protected = remote && {
+                    let short = name.split_once('/').map_or(name, |(_, branch)| branch);
+                    crate::push_dialog::is_branch_protected(short, &crate::update_process::git_options(cx).protected_branches)
+                };
+                item.enabled = (local || remote) && !protected;
                 !current
             }
             _ => false,

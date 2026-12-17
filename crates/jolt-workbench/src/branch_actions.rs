@@ -33,6 +33,8 @@ pub(crate) enum BranchAction {
     /// The branch merged into the current one.
     Merge { branch: String, current: String },
     Delete(String),
+    /// A remote branch deleted from its remote, and the local branches tracking it if asked.
+    DeleteRemote { branch: String, tracking: Vec<String> },
     Rename { old: String, new: String, unset_upstream: bool },
 }
 
@@ -42,12 +44,21 @@ fn code(text: &str) -> String {
 
 /// Runs `action` in the background, then reports it in the window and refreshes the views.
 pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindowHandle, workbench: WeakEntity<Workbench>, cx: &mut App) {
-    // The deleted branch's tip, for its restore (`myDeletedBranchTips`).
-    let tip = match &action {
+    // The deleted branch's tip, for its restore (`myDeletedBranchTips`), and the branch it
+    // tracked, offered for deletion too where no other branch tracks it and it isn't protected
+    // (`notifySuccess`).
+    let (tip, tracked) = match &action {
         BranchAction::Delete(name) => {
-            repository.refs().ok().and_then(|refs| refs.into_iter().find(|r| r.kind == RefKind::LocalBranch && r.name == *name)).map(|r| r.target)
+            let refs = repository.refs().unwrap_or_default();
+            let local = refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == *name);
+            let tracked = local.and_then(|r| r.upstream.clone()).filter(|(remote, upstream)| {
+                let others = refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name != *name && r.upstream.as_ref().is_some_and(|(_, other)| other == upstream));
+                let short = upstream.strip_prefix(&format!("{remote}/")).unwrap_or(upstream);
+                !others && !crate::push_dialog::is_branch_protected(short, &crate::update_process::git_options(cx).protected_branches)
+            });
+            (local.map(|r| r.target.clone()), tracked.map(|(_, upstream)| upstream))
         }
-        _ => None,
+        _ => (None, None),
     };
     let task = {
         let repository = repository.clone();
@@ -57,7 +68,7 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
     cx.spawn(async move |cx| {
         let outcome = task.await;
         cx.update(|cx| {
-            cx.update_window(window, |_, window, cx| report(&repository, &action, outcome, tip, workbench.clone(), window, cx)).ok();
+            cx.update_window(window, |_, window, cx| report(&repository, &action, outcome, tip, tracked, workbench.clone(), window, cx)).ok();
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });
     })
@@ -67,6 +78,8 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
 /// What an operation did: its message for success, or the error.
 enum Outcome {
     Done { up_to_date: bool, unmerged: bool, new_branch: Option<String> },
+    /// The remote branch deleted, and the local ones deleted with it.
+    DeletedRemote(Vec<String>),
     Failed(String),
 }
 
@@ -109,6 +122,26 @@ fn execute(repository: &Repository, action: &BranchAction) -> Outcome {
             Err(DeleteFailure::Error(error)) => Outcome::Failed(error),
         },
         // `GitRenameBranchOperation.execute`: renamed, then the upstream unset if asked.
+        // `GitDeleteRemoteBranchOperation.execute`: the push deleting it, then the local branches
+        // tracking it, forced where unmerged (`GitDeleteBranchOperation`).
+        BranchAction::DeleteRemote { branch, tracking } => {
+            let Some((remote, name)) = branch.split_once('/') else {
+                return Outcome::Failed(format!("Could not find remote by name: {branch}"));
+            };
+            if let Err(error) = repository.delete_remote_branch(remote, name) {
+                return Outcome::Failed(error.to_string());
+            }
+            let deleted = tracking
+                .iter()
+                .filter(|local| match repository.delete_branch(local, false) {
+                    Ok(()) => true,
+                    Err(DeleteFailure::NotFullyMerged) => repository.delete_branch(local, true).is_ok(),
+                    Err(DeleteFailure::Error(_)) => false,
+                })
+                .cloned()
+                .collect();
+            Outcome::DeletedRemote(deleted)
+        }
         BranchAction::Rename { old, new, unset_upstream } => match repository.rename_branch(old, new) {
             Err(error) => failed(error),
             Ok(()) if *unset_upstream => match repository.unset_upstream(new) {
@@ -126,10 +159,22 @@ fn report(
     action: &BranchAction,
     outcome: Outcome,
     tip: Option<String>,
+    tracked: Option<String>,
     workbench: WeakEntity<Workbench>,
     window: &mut gpui::Window,
     cx: &mut App,
 ) {
+    if let Outcome::DeletedRemote(locals) = &outcome {
+        // `notifySuccessfulDeletion`.
+        let BranchAction::DeleteRemote { branch, .. } = action else { return };
+        let message = match locals.len() {
+            0 => String::new(),
+            1 => format!("Also deleted local branch: {}", escape_html(&locals[0])),
+            _ => format!("Also deleted local branches: {}", escape_html(&locals.join(", "))),
+        };
+        notify_success(window, "git.remote.branch.deletion.success", &format!("Deleted remote branch {branch}"), &message, cx);
+        return;
+    }
     let Outcome::Done { up_to_date, unmerged, new_branch } = outcome else {
         let Outcome::Failed(error) = outcome else { return };
         let (id, title) = match action {
@@ -139,6 +184,9 @@ fn report(
             BranchAction::CheckoutAndRebase { .. } | BranchAction::RebaseOnto { .. } => ("git.rebase.failed", "Rebase failed".to_owned()),
             BranchAction::Merge { branch, .. } => ("git.merge.failed", format!("Could not merge {branch}")),
             BranchAction::Delete(name) => ("git.delete.branch.failed", format!("Branch {name} wasn't deleted")),
+            BranchAction::DeleteRemote { branch, .. } => {
+                ("git.remote.branch.deletion.error", format!("Failed to delete remote branch {branch}"))
+            }
             BranchAction::Rename { old, new, .. } => ("git.rename.branch.failed", format!("Could not rename {old} to {new}")),
         };
         notify_error(window, id, &title, &error, cx);
@@ -189,13 +237,22 @@ fn report(
             let mut notification = Notification::new(crate::git_operations::VCS_NOTIFICATIONS, "", content, NotificationType::Information);
             notification.display_id = Some("git.branch.deleted".into());
             if let Some(tip) = tip {
-                let (repository, name, handle) = (repository.clone(), name.clone(), window.window_handle());
+                let (repository, name, handle, workbench) = (repository.clone(), name.clone(), window.window_handle(), workbench.clone());
                 notification.actions.push(NotificationAction::expiring("Restore", move |_, cx| {
                     restore(repository.clone(), name.clone(), tip.clone(), handle, workbench.clone(), cx)
                 }));
             }
+            // `deleteTrackedBranchInBackground`: through the remote deletion's confirmation.
+            if let Some(tracked) = tracked {
+                let repository = repository.clone();
+                notification.actions.push(NotificationAction::expiring("Delete Tracked Branch", move |window, cx| {
+                    delete_remote(repository.clone(), tracked.clone(), window, workbench.clone(), cx)
+                }));
+            }
             notify(window, notification, cx);
         }
+        // Reported above, as `DeletedRemote`.
+        BranchAction::DeleteRemote { .. } => {}
         // `GitRenameBranchOperation.getSuccessMessage`: the names bold.
         BranchAction::Rename { old, new, .. } => notify_success(
             window,
@@ -230,4 +287,44 @@ fn restore(repository: Repository, name: String, tip: String, window: AnyWindowH
         });
     })
     .detach();
+}
+
+/// `GitBrancher.deleteRemoteBranch`: asked first (`confirmRemoteBranchDeletion`), with the
+/// choice to delete the local branches tracking it as well, then deleted.
+pub(crate) fn delete_remote(repository: Repository, branch: String, window: &mut gpui::Window, workbench: WeakEntity<Workbench>, cx: &mut App) {
+    let refs = repository.refs().unwrap_or_default();
+    let current = repository.current_branch();
+    // `getCommonTrackingBranches`, less the current branch.
+    let tracking: Vec<String> = refs
+        .iter()
+        .filter(|r| r.kind == RefKind::LocalBranch && r.upstream.as_ref().is_some_and(|(_, upstream)| *upstream == branch))
+        .filter(|r| current.as_deref() != Some(r.name.as_str()))
+        .map(|r| r.name.clone())
+        .collect();
+    let do_not_ask = match tracking.as_slice() {
+        [] => None,
+        [one] => Some(format!("Delete tracking local branch {one} as well")),
+        many => Some(format!("Delete tracking local branches:\n{}", many.join(",\n"))),
+    };
+    let options = jolt_ui::alert_dialog::AlertOptions {
+        title: "Delete Remote Branch".into(),
+        message: format!("Delete remote branch {branch}?").into(),
+        options: vec!["Delete".into(), "Cancel".into()],
+        default: 0,
+        icon: jolt_ui::alert_dialog::AlertIcon::Question,
+        do_not_ask: do_not_ask.map(Into::into),
+        help: false,
+    };
+    let handle = window.window_handle();
+    jolt_ui::alert_dialog::AlertDialog::show_checked(
+        options,
+        window,
+        move |choice, delete_tracking, cx| {
+            if choice == Some(0) {
+                let tracking = if delete_tracking { tracking } else { Vec::new() };
+                run(repository, BranchAction::DeleteRemote { branch, tracking }, handle, workbench, cx);
+            }
+        },
+        cx,
+    );
 }
