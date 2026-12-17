@@ -56,11 +56,36 @@ pub struct SearchFieldWithExtension {
     extension: Vec<AnyElement>,
     editor: Option<gpui::Entity<crate::text_field::TextField>>,
     background: Option<gpui::Hsla>,
+    /// The text field's height (`SearchTextField`'s 28 unless set).
+    field_height: f32,
+    /// The field's extensions in their order (`setExtensions`), in place of the search icon and
+    /// the clear button of a `SearchTextField`.
+    extensions: Option<Vec<Extension>>,
 }
 
 impl SearchFieldWithExtension {
     pub fn new(placeholder: impl Into<SharedString>) -> Self {
-        Self { placeholder: placeholder.into(), history: false, extension: Vec::new(), editor: None, background: None }
+        Self {
+            placeholder: placeholder.into(),
+            history: false,
+            extension: Vec::new(),
+            editor: None,
+            background: None,
+            field_height: FIELD_HEIGHT,
+            extensions: None,
+        }
+    }
+
+    /// A text field `height` tall (an `ExtendableSearchTextField` is at least 29).
+    pub fn field_height(mut self, height: f32) -> Self {
+        self.field_height = height;
+        self
+    }
+
+    /// The field's own extensions, laid out in this order (`ExtendableTextField.setExtensions`).
+    pub fn extensions(mut self, extensions: Vec<Extension>) -> Self {
+        self.extensions = Some(extensions);
+        self
     }
 
     /// The field's text editor (`SearchTextField.getTextEditor`): typed into in the text area, the
@@ -109,9 +134,12 @@ impl RenderOnce for SearchFieldWithExtension {
                 window.focus(&gpui::Focusable::focus_handle(editor.read(cx), cx), cx);
             })
         });
-        let extensions: Vec<Extension> = std::iter::once(search.clone()).chain(clear.clone()).collect();
-        let layout = field_extensions::layout(0., FIELD_HEIGHT, 0., margins(), &extensions);
-        let holder = layout.holders[0];
+        let field_height = self.field_height;
+        // Laid out for a field 0 wide: an extension after the text is that far from the right edge.
+        let own = self.extensions.clone();
+        let extensions: Vec<Extension> = own.clone().unwrap_or_else(|| std::iter::once(search.clone()).chain(clear.clone()).collect());
+        let layout = field_extensions::layout(0., field_height, 0., margins(), &extensions);
+        let holder = layout.holders.first().copied();
         let margins = margins();
         let editor = self.editor.clone().map(|editor| {
             div().absolute().left(px(layout.text_left)).right(px(layout.text_right)).top(margins.top).bottom(margins.bottom).child(editor)
@@ -120,8 +148,26 @@ impl RenderOnce for SearchFieldWithExtension {
         // right edge.
         let clear_holder = clear
             .as_ref()
-            .and_then(|clear| field_extensions::render_holder("search-clear", clear, layout.holders[1]))
+            .filter(|_| own.is_none())
+            .and_then(|clear| field_extensions::render_holder("search-clear", clear, *layout.holders.get(1)?))
             .map(|holder| div().absolute().top_0().right_0().w(px(0.)).h_full().child(holder));
+        let own_holders: Vec<AnyElement> = match &own {
+            Some(own) => own
+                .iter()
+                .zip(&layout.holders)
+                .enumerate()
+                .filter_map(|(index, (extension, holder))| {
+                    let element = field_extensions::render_holder(("search-extension", index), extension, *holder)?;
+                    Some(if extension.before_text {
+                        element
+                    } else {
+                        div().absolute().top_0().right_0().w(px(0.)).h_full().child(element).into_any_element()
+                    })
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let defaults = own.is_none();
         div().size_full().p(px(BORDER_INSET)).child(
             div()
                 .size_full()
@@ -137,9 +183,12 @@ impl RenderOnce for SearchFieldWithExtension {
                         .min_w_0()
                         .h_full()
                         .overflow_hidden()
-                        .children(field_extensions::render_holder("search-icon", &search, holder))
+                        .when(defaults, |field| {
+                            field.children(holder.and_then(|holder| field_extensions::render_holder("search-icon", &search, holder)))
+                        })
                         .children(editor)
-                        .children(clear_holder)
+                        .when(defaults, |field| field.children(clear_holder))
+                        .children(own_holders)
                         .when(text.is_empty(), |field| {
                             field.child(
                                 div()
@@ -149,7 +198,7 @@ impl RenderOnce for SearchFieldWithExtension {
                                     // area, and inside the margin less the colored component's ipad, a
                                     // pixel lower.
                                     .left(px(layout.text_left + 1.))
-                                    .top(metrics.top_for_baseline(1 + metrics.colored_component_baseline(FIELD_HEIGHT as i32 - 2)))
+                                    .top(metrics.top_for_baseline(1 + metrics.colored_component_baseline(field_height as i32 - 2)))
                                     .line_height(metrics.line_height())
                                     .whitespace_nowrap()
                                     .text_color(info)

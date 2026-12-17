@@ -18,7 +18,8 @@ pub struct TextIcon {
     size: Pixels,
     foreground: Hsla,
     background: Hsla,
-    insets: f32,
+    /// `myInsets`: top, left, bottom, right.
+    insets: (f32, f32, f32, f32),
     /// `setRound`: the corners' arc, across.
     round: f32,
 }
@@ -26,11 +27,17 @@ pub struct TextIcon {
 impl TextIcon {
     /// Text in the UI font at `size`.
     pub fn new(text: impl Into<SharedString>, size: Pixels, foreground: Hsla, background: Hsla) -> Self {
-        Self { text: text.into(), size, foreground, background, insets: 0., round: 0. }
+        Self { text: text.into(), size, foreground, background, insets: (0., 0., 0., 0.), round: 0. }
     }
 
     pub fn insets(mut self, insets: f32) -> Self {
-        self.insets = insets;
+        self.insets = (insets, insets, insets, insets);
+        self
+    }
+
+    /// `setInsets(top, left, bottom, right)`.
+    pub fn insets_sides(mut self, top: f32, left: f32, bottom: f32, right: f32) -> Self {
+        self.insets = (top, left, bottom, right);
         self
     }
 
@@ -51,8 +58,10 @@ impl TextIcon {
 
     /// `getIconWidth` and `getIconHeight`: the padded text bounds and the insets.
     pub fn icon_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
-        self.text_bounds(window, cx)
-            .map_or(gpui::size(0., 0.), |bounds| gpui::size(bounds.size.width + 2. * self.insets, bounds.size.height + 2. * self.insets))
+        self.text_bounds(window, cx).map_or(gpui::size(0., 0.), |bounds| {
+            let (top, left, bottom, right) = self.insets;
+            gpui::size(left + bounds.size.width + right, top + bounds.size.height + bottom)
+        })
     }
 }
 
@@ -63,7 +72,7 @@ impl RenderOnce for TextIcon {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, self.size, gpui::FontWeight::NORMAL, cx);
         // `paintIcon`: the text drawn at the bounds' negated origin, inside the insets.
-        let (x, baseline) = (self.insets - bounds.origin.x, self.insets - bounds.origin.y);
+        let (x, baseline) = (self.insets.1 - bounds.origin.x, self.insets.0 - bounds.origin.y);
         div().relative().flex_none().w(px(size.width)).h(px(size.height)).rounded(px(self.round / 2.)).bg(self.background).child(
             div()
                 .absolute()

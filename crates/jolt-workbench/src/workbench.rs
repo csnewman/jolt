@@ -410,7 +410,8 @@ impl Workbench {
             ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
             ToolbarWidget::Project => self.show_project_widget(bounds, window, cx),
-            ToolbarWidget::SearchEverywhere => {}
+            // `SearchEverywhereAction`: the popup on its All tab.
+            ToolbarWidget::SearchEverywhere => crate::search_everywhere::show("AllTab", window, cx),
         }
     }
 

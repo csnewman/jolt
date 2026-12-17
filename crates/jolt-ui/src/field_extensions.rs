@@ -36,6 +36,8 @@ pub struct Extension {
     /// `getAfterIconOffset`: past the gap, for an icon before the text.
     pub after_icon_offset: f32,
     pub on_click: Option<ClickHandler>,
+    /// Text drawn as its icon (`TextIcon`), with that icon's size, in place of `icon`.
+    pub text_icon: Option<(crate::text_icon::TextIcon, gpui::Size<f32>)>,
 }
 
 impl Extension {
@@ -52,6 +54,7 @@ impl Extension {
             gap: 2.,
             after_icon_offset: 4.,
             on_click: None,
+            text_icon: None,
         }
     }
 
@@ -66,6 +69,7 @@ impl Extension {
             gap: 2.,
             after_icon_offset: 0.,
             on_click: Some(Rc::new(on_click)),
+            text_icon: None,
         }
     }
 
@@ -81,15 +85,40 @@ impl Extension {
             gap: 5.,
             after_icon_offset: 0.,
             on_click: None,
+            text_icon: None,
         }
     }
 
-    /// `IconHolder.setIcon`: the icon, its inset and a focusable extension's focus border.
+    /// A text drawn as an icon after the text (`Extension { textIcon }`, as Search Everywhere's
+    /// hint), `size` being the icon's size; with the default gap.
+    pub fn text(icon: crate::text_icon::TextIcon, size: gpui::Size<f32>) -> Self {
+        Self {
+            icon: None,
+            hovered_icon: None,
+            before_text: false,
+            focusable: false,
+            gap: 5.,
+            after_icon_offset: 0.,
+            on_click: None,
+            text_icon: Some((icon, size)),
+        }
+    }
+
+    /// `IconHolder.setIcon`: the icon, its inset and a focusable extension's focus border, across.
     pub fn holder_size(&self) -> f32 {
-        match self.icon {
+        self.holder_extent().0
+    }
+
+    /// The holder's width and height: a text icon's own size with the inset, else a square.
+    pub fn holder_extent(&self) -> (f32, f32) {
+        if let Some((_, size)) = &self.text_icon {
+            return (size.width + 2. * ICON_INSET, size.height + 2. * ICON_INSET);
+        }
+        let side = match self.icon {
             None => 0.,
             Some(_) => ICON_SIZE + 2. * ICON_INSET + if self.focusable { 2. * FOCUS_BORDER } else { 0. },
-        }
+        };
+        (side, side)
     }
 }
 
@@ -99,6 +128,7 @@ pub struct Holder {
     pub x: f32,
     pub y: f32,
     pub size: f32,
+    pub height: f32,
     pub icon_x: f32,
     pub icon_y: f32,
 }
@@ -127,7 +157,7 @@ pub fn layout(width: f32, height: f32, insets: f32, margins: Edges<Pixels>, exte
     let half = |value: f32| ((value as i32) / 2) as f32;
     let mut holders = Vec::new();
     for extension in extensions {
-        let size = extension.holder_size();
+        let (size, height) = extension.holder_extent();
         let x = if extension.before_text {
             let x = bounds_x;
             let room = size + extension.gap + extension.after_icon_offset;
@@ -142,8 +172,9 @@ pub fn layout(width: f32, height: f32, insets: f32, margins: Edges<Pixels>, exte
             margin_right += room;
             x
         };
-        let y = bounds_y + half(bounds_height - size);
-        holders.push(Holder { x, y, size, icon_x: x + half(size - ICON_SIZE), icon_y: y + half(size - ICON_SIZE) });
+        let y = bounds_y + half(bounds_height - height);
+        let (icon_w, icon_h) = extension.text_icon.as_ref().map_or((ICON_SIZE, ICON_SIZE), |(_, size)| (size.width, size.height));
+        holders.push(Holder { x, y, size, height, icon_x: x + half(size - icon_w), icon_y: y + half(height - icon_h) });
     }
     Layout { text_left: insets + margin_left, text_right: insets + margin_right, holders }
 }
@@ -155,6 +186,9 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
         InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
         prelude::FluentBuilder as _,
     };
+    if let Some((text, _)) = &extension.text_icon {
+        return Some(div().absolute().left(px(holder.icon_x)).top(px(holder.icon_y)).child(text.clone()).into_any_element());
+    }
     let icon = extension.icon.clone()?;
     let hovered = extension.hovered_icon.clone().unwrap_or_else(|| icon.clone());
     let id: gpui::ElementId = id.into();
