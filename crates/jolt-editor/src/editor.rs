@@ -35,7 +35,7 @@ use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, sna
 use crate::settings::EditorSettings;
 
 /// `CodeStyleDefaults.DEFAULT_TAB_SIZE`.
-const TAB_SIZE: usize = 4;
+pub(crate) const TAB_SIZE: usize = 4;
 /// `CodeStyleSettings.RIGHT_MARGIN`.
 const RIGHT_MARGIN: usize = 120;
 /// The `editor.caret.width` registry value.
@@ -101,6 +101,11 @@ pub const ACTIONS: &[&str] = &[
     "EditorTab",
     "EditorDeleteToWordStart",
     "EditorDeleteToWordEnd",
+    "EditorDeleteLine",
+    "EditorDuplicate",
+    "EditorToggleCase",
+    "EditorSortLines",
+    "EditorReverseLines",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -183,6 +188,8 @@ struct Edit {
     inserted: String,
     caret_before: Position,
     anchor_before: Option<Position>,
+    /// Line actions can select the result or keep the caret inside the replacement.
+    after: Option<(Position, Option<Position>)>,
     /// Typing merges into the previous edit (`CommandProcessor` groups consecutive typing).
     typing: bool,
 }
@@ -755,10 +762,7 @@ impl Editor {
     /// counting tabs as expanded, then the selected characters and line breaks.
     pub fn position_text(&self) -> String {
         let line_text = self.document.line_slice(self.caret.line, 0, self.caret.column);
-        let mut column = 0;
-        for ch in line_text.chars() {
-            column = if ch == '\t' { column + TAB_SIZE - column % TAB_SIZE } else { column + 1 };
-        }
+        let column = crate::line_actions::visual_column(&line_text);
         let mut text = format!("{}:{}", self.caret.line + 1, column + 1);
         if let Some((start, end)) = self.selection() {
             let chars = self.char_index(end) - self.char_index(start);
@@ -983,7 +987,8 @@ impl Editor {
     /// Replaces characters `start..end` with `text`, leaving the caret after it.
     fn edit(&mut self, start: usize, end: usize, text: &str, typing: bool, cx: &mut Context<Self>) {
         let removed = self.document.text(start, end);
-        let edit = Edit { start, removed, inserted: text.to_owned(), caret_before: self.caret, anchor_before: self.anchor, typing };
+        let edit =
+            Edit { start, removed, inserted: text.to_owned(), caret_before: self.caret, anchor_before: self.anchor, after: None, typing };
         self.apply(start, end, text, cx);
         match self.undo.last_mut() {
             // Consecutive typing is one undo step.
@@ -1036,7 +1041,32 @@ impl Editor {
         let Some(edit) = self.redo.pop() else { return };
         let end = edit.start + edit.removed.chars().count();
         self.apply(edit.start, end, &edit.inserted, cx);
+        if let Some((caret, anchor)) = edit.after {
+            self.anchor = anchor;
+            self.move_caret(caret, cx);
+        }
         self.undo.push(edit);
+    }
+
+    fn replace_lines(&mut self, change: crate::line_actions::Replacement, cx: &mut Context<Self>) {
+        let crate::line_actions::Replacement { start, end, text, caret, anchor } = change;
+        let removed = self.document.text(start, end);
+        if removed != text {
+            let edit = Edit {
+                start,
+                removed,
+                inserted: text,
+                caret_before: self.caret,
+                anchor_before: self.anchor,
+                after: Some((caret, anchor)),
+                typing: false,
+            };
+            self.apply(start, end, &edit.inserted, cx);
+            self.undo.push(edit);
+            self.redo.clear();
+        }
+        self.anchor = anchor;
+        self.move_caret(caret, cx);
     }
 
     /// Runs an editor action (`PerformAction` with one of [`ACTIONS`]).
@@ -1060,6 +1090,8 @@ impl Editor {
                 | "EditorIndentSelection"
                 | "EditorUnindentSelection"
                 | "EditorToggleColumnMode"
+                | "EditorDeleteLine"
+                | "EditorStartNewLine"
         ) || base == "EditorDuplicate" && self.selection().is_none();
         if self.one_line && leaves_line {
             cx.propagate();
@@ -1167,6 +1199,22 @@ impl Editor {
                     self.edit(start, end, "", false, cx);
                 }
                 return;
+            }
+            "EditorDuplicate" => {
+                return self.replace_lines(crate::line_actions::duplicate(&self.document, self.caret, selection), cx);
+            }
+            "EditorDeleteLine" => {
+                return self.replace_lines(crate::line_actions::delete(&self.document, self.caret, selection), cx);
+            }
+            "EditorSortLines" | "EditorReverseLines" => {
+                if let Some(change) = crate::line_actions::permute(&self.document, self.caret, selection, base == "EditorSortLines") {
+                    self.replace_lines(change, cx);
+                }
+                return;
+            }
+            "EditorToggleCase" => {
+                let range = selection.unwrap_or_else(|| self.word_at(self.caret));
+                return self.replace_lines(crate::line_actions::toggle_case(&self.document, self.caret, range), cx);
             }
             "EditorEnter" => {
                 // The new line keeps the indentation of the caret's line.

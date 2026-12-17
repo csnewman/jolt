@@ -1,0 +1,208 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/DuplicateAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/DeleteLineAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/AbstractPermuteLinesHandler.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/SortLinesAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/ReverseLinesAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleCaseAction.java
+
+//! Single-caret editing commands. Each returns one replacement and the selection after it,
+//! so undo and redo can use the same history as typing.
+
+use crate::{Document, Position};
+
+pub(crate) struct Replacement {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    pub caret: Position,
+    pub anchor: Option<Position>,
+}
+
+type Selection = Option<(Position, Position)>;
+
+fn offset(doc: &Document, p: Position) -> usize {
+    doc.char_index(p.line, p.column)
+}
+
+fn line_end(doc: &Document, line: usize) -> usize {
+    doc.char_index(line, doc.line_len(line))
+}
+
+// Jolt keeps the file's actual line breaks in the rope. IntelliJ has already normalized
+// them to LF by the time the handlers run.
+fn separator(doc: &Document, line: usize) -> String {
+    doc.text(line_end(doc, line), doc.char_index(line + 1, 0))
+}
+
+pub(crate) fn duplicate(doc: &Document, caret: Position, selection: Selection) -> Replacement {
+    if let Some((a, b)) = selection {
+        let end = offset(doc, b);
+        let column = if a.line == b.line { b.column + (b.column - a.column) } else { b.column };
+        return Replacement {
+            start: end,
+            end,
+            text: doc.text(offset(doc, a), end),
+            caret: Position { line: b.line + (b.line - a.line), column },
+            anchor: Some(b),
+        };
+    }
+    let line = caret.line;
+    let (end, text) = if line + 1 < doc.line_count() {
+        let end = doc.char_index(line + 1, 0);
+        (end, doc.text(doc.char_index(line, 0), end))
+    } else {
+        let mut text = if line == 0 { "\n".to_owned() } else { separator(doc, line - 1) };
+        text.push_str(&doc.line(line));
+        (doc.len_chars(), text)
+    };
+    Replacement { start: end, end, text, caret: Position { line: line + 1, ..caret }, anchor: None }
+}
+
+/// The line starting exactly at the end of a selection is outside it.
+fn lines((a, b): (Position, Position)) -> (usize, usize) {
+    (a.line, b.line - usize::from(b.column == 0 && b.line > a.line))
+}
+
+pub(crate) fn delete(doc: &Document, caret: Position, selection: Selection) -> Replacement {
+    let (first, last) = lines(selection.unwrap_or((caret, caret)));
+    let (start, end, target) = if last + 1 < doc.line_count() {
+        (doc.char_index(first, 0), doc.char_index(last + 1, 0), last + 1)
+    } else {
+        let previous = first.saturating_sub(1);
+        (if first == 0 { 0 } else { line_end(doc, previous) }, doc.len_chars(), previous)
+    };
+    let line = first.min(target);
+    let column = if start == 0 && end == doc.len_chars() {
+        0
+    } else {
+        let visual = visual_column(&doc.line_slice(caret.line, 0, caret.column));
+        let mut x = 0;
+        doc.line_slice(target, 0, visual)
+            .chars()
+            .take_while(|&ch| {
+                x = advance(x, ch);
+                x <= visual
+            })
+            .count()
+    };
+    Replacement { start, end, text: String::new(), caret: Position { line, column }, anchor: None }
+}
+
+fn advance(column: usize, ch: char) -> usize {
+    let tab = crate::editor::TAB_SIZE;
+    column + if ch == '\t' { tab - column % tab } else { 1 }
+}
+
+pub(crate) fn visual_column(text: &str) -> usize {
+    text.chars().fold(0, advance)
+}
+
+pub(crate) fn permutation_range(doc: &Document, selection: Selection) -> Option<(usize, usize)> {
+    let (start, end) = lines(selection.unwrap_or_else(|| {
+        let line = doc.line_count() - 1;
+        (Position::default(), Position { line, column: doc.line_len(line) })
+    }));
+    (start < end).then_some((start, end))
+}
+
+pub(crate) fn permute(doc: &Document, caret: Position, selection: Selection, sort: bool) -> Option<Replacement> {
+    let (first, last) = permutation_range(doc, selection)?;
+    // Retain line identity, even among equal strings (AbstractPermuteLinesHandler).
+    let mut rows: Vec<_> = (first..=last).map(|i| (i, doc.line(i))).collect();
+    if sort {
+        // Java's String.compareTo orders UTF-16 code units.
+        rows.sort_by(|a, b| a.1.encode_utf16().cmp(b.1.encode_utf16()));
+    } else {
+        rows.reverse();
+    }
+    let mut text = String::new();
+    let mut target = caret;
+    for (i, (original, row)) in rows.iter().enumerate() {
+        if i > 0 {
+            text.push_str(&separator(doc, first + i - 1));
+        }
+        if *original == caret.line {
+            target.line = first + i;
+        }
+        text.push_str(row);
+    }
+    let anchor = selection.map(|_| {
+        target = if last + 1 < doc.line_count() {
+            Position { line: last + 1, column: 0 }
+        } else {
+            Position { line: last, column: rows[last - first].1.chars().count() }
+        };
+        Position { line: first, column: 0 }
+    });
+    Some(Replacement { start: doc.char_index(first, 0), end: line_end(doc, last), text, caret: target, anchor })
+}
+
+pub(crate) fn toggle_case(doc: &Document, caret: Position, (a, b): (Position, Position)) -> Replacement {
+    let (start, end) = (offset(doc, a), offset(doc, b));
+    let original = doc.text(start, end);
+    let lower = original.to_lowercase();
+    let text = if lower == original { original.to_uppercase() } else { lower };
+    let last = text.rsplit(['\n', '\r']).next().unwrap_or_default();
+    let b = Position { line: b.line, column: last.chars().count() + if a.line == b.line { a.column } else { 0 } };
+    let (anchor, caret) = if caret == a { (b, a) } else { (a, b) };
+    Replacement { start, end, text, caret, anchor: Some(anchor) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pos(line: usize, column: usize) -> Position {
+        Position { line, column }
+    }
+
+    fn result(mut doc: Document, change: Replacement) -> (String, Position, Option<Position>) {
+        doc.replace(change.start, change.end, &change.text);
+        (doc.contents(), change.caret, change.anchor)
+    }
+
+    #[test]
+    fn duplicate_selection_and_final_line() {
+        let doc = Document::from_text("αbc\r\ndef");
+        let copy = duplicate(&doc, pos(0, 1), Some((pos(0, 1), pos(1, 2))));
+        assert_eq!(result(doc.clone(), copy), ("αbc\r\ndebc\r\ndef".into(), pos(2, 2), Some(pos(1, 2))));
+        let copy = duplicate(&doc, pos(1, 2), None);
+        assert_eq!(result(doc, copy), ("αbc\r\ndef\r\ndef".into(), pos(2, 2), None));
+        let doc = Document::from_text("");
+        let copy = duplicate(&doc, pos(0, 0), None);
+        assert_eq!(result(doc, copy), ("\n".into(), pos(1, 0), None));
+    }
+
+    #[test]
+    fn delete_keeps_visual_column_and_excludes_next_line() {
+        let doc = Document::from_text("\tx\r\nxyz\r\nabcdef");
+        let cut = delete(&doc, pos(0, 1), Some((pos(0, 1), pos(2, 0))));
+        assert_eq!(result(doc.clone(), cut), ("abcdef".into(), pos(0, 4), None));
+        let cut = delete(&doc, pos(2, 5), None);
+        assert_eq!(result(doc, cut), ("\tx\r\nxyz".into(), pos(1, 3), None));
+    }
+
+    #[test]
+    fn sort_follows_duplicate_lines_and_keeps_final_break() {
+        let doc = Document::from_text("b\na\nb\na\n");
+        let sort = permute(&doc, pos(3, 1), None, true).unwrap();
+        assert_eq!(result(doc, sort), ("a\na\nb\nb\n".into(), pos(1, 1), None));
+    }
+
+    #[test]
+    fn reverse_reselects_whole_lines_only() {
+        let doc = Document::from_text("abc\r\nb\r\nc");
+        assert!(permutation_range(&doc, Some((pos(0, 0), pos(1, 0)))).is_none());
+        let reverse = permute(&doc, pos(2, 0), Some((pos(0, 2), pos(2, 0))), false).unwrap();
+        assert_eq!(result(doc, reverse), ("b\r\nabc\r\nc".into(), pos(2, 0), Some(pos(0, 0))));
+    }
+
+    #[test]
+    fn toggle_case_keeps_a_reversed_selection_as_it_expands() {
+        let doc = Document::from_text("aß");
+        let change = toggle_case(&doc, pos(0, 1), (pos(0, 1), pos(0, 2)));
+        assert_eq!(result(doc, change), ("aSS".into(), pos(0, 1), Some(pos(0, 3))));
+    }
+}

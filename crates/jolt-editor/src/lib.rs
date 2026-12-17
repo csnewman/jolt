@@ -6,6 +6,7 @@ pub mod document;
 mod editor;
 mod error_stripe;
 pub mod gutter;
+mod line_actions;
 pub mod metrics;
 pub mod search;
 mod search_bar;
