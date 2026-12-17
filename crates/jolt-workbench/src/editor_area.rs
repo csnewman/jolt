@@ -7,6 +7,9 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (layoutComp, entry point position)
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayout.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (invokePopup)
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/ContextMenuPopupHandler.java
+// - platform/lang-impl/src/com/intellij/ide/actions/CopyReferenceAction.java
+// - platform/refactoring/src/com/intellij/ide/actions/FqnUtil.java
 
 //! The editor area: editor tabs over the open file's editor.
 
@@ -44,7 +47,7 @@ pub struct EditorArea {
     tabs: Vec<EditorTab>,
     active: Option<usize>,
     focus_handle: FocusHandle,
-    /// The gutter's popup menu while it shows.
+    /// The text or gutter popup while it shows.
     context_menu: ContextMenu,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
     closed: Vec<PathBuf>,
@@ -104,6 +107,10 @@ impl EditorArea {
                 // The status bar shows the caret position.
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
+                    EditorEvent::ContentPopup { position } => {
+                        let entries = crate::context_menus::editor_menu(editor.read(cx).selection().is_some(), cx);
+                        this.show_popup(entries, *position, window, cx);
+                    }
                     EditorEvent::GutterPopup { position, .. } => this.show_gutter_popup(editor.clone(), *position, window, cx),
                 })
                 .detach();
@@ -315,6 +322,16 @@ impl EditorArea {
             }
             true
         });
+        self.show_popup(entries, position, window, cx);
+    }
+
+    fn show_popup(
+        &mut self,
+        entries: Vec<jolt_ui::popup_menu::MenuEntry>,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The chosen action goes to the editor, which takes it or leaves it to the IDE.
         ContextMenu::show(
             self,
@@ -325,6 +342,24 @@ impl EditorArea {
             window,
             cx,
         );
+    }
+
+    fn perform(&mut self, action: &jolt_ui::PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return cx.propagate() };
+        match action.id.as_ref() {
+            "Annotate" => self.toggle_annotation(cx),
+            "RevealIn" => crate::context_menus::reveal(&tab.path),
+            "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
+            "CopyReference" => {
+                let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
+                // CopyReferenceAction without a language provider: FqnUtil's project-relative
+                // path (absolute outside the project) followed by the one-based line.
+                let path = tab.path.strip_prefix(&self.root).unwrap_or(&tab.path);
+                let line = editor.read(cx).caret().line + 1;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{}:{line}", path.display())));
+            }
+            _ => cx.propagate(),
+        }
     }
 
     /// Whether the editor of `path` shows its annotation.
@@ -517,11 +552,7 @@ impl Render for EditorArea {
         div()
             .id("editor-area")
             .track_focus(&self.focus_handle)
-            // Editor actions the editor leaves to the IDE: "Annotate with Git Blame".
-            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| match action.id.as_ref() {
-                "Annotate" => this.toggle_annotation(cx),
-                _ => cx.propagate(),
-            }))
+            .on_action(cx.listener(Self::perform))
             .size_full()
             .flex()
             .flex_col()

@@ -2,6 +2,11 @@
 // Modified by the Jolt authors: ported to Rust from the update methods of these actions in intellij-community:
 // - platform/lang-impl/src/com/intellij/ide/actions/WeighingNewActionGroup.java
 // - platform/lang-impl/src/com/intellij/ide/actions/CopyReferencePopup.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorCopyPastProvider.java
+// - platform/platform-impl/src/com/intellij/ide/actions/CopyAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/CutAction.java
+// - platform/lang-impl/src/com/intellij/find/actions/FindSelectionInPathAction.kt
+// - platform/lang-impl/src/com/intellij/openapi/editor/richcopy/CopyAsPlainTextAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/FileNameState.kt (checkFileNameInput)
 // - platform/lang-impl/src/com/intellij/ide/actions/CreateDirectoryOrPackageHandler.java (checkInput)
 // - platform/platform-impl/src/com/intellij/ide/actions/RevealFileAction.java
@@ -139,17 +144,8 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.enabled = true;
         }
         "OverrideFileTypeAction" | "OpenInRightSplit" => return file,
-        "RevealGroup" => {}
-        // `RevealFileAction.getFileManagerName`, as the Open In popup names it.
-        "RevealIn" => {
-            item.text = file_manager_name().into();
-            item.enabled = true;
-        }
-        "OpenInAssociatedApplication" => {
-            item.enabled = true;
-            return file;
-        }
-        "ShowFilePath" => {}
+        "OpenInAssociatedApplication" if !file => return false,
+        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item),
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {}
         // `VcsGroupsWrapper`: the file's version control's own group.
         "VcsFileGroupPopup" => {
@@ -168,6 +164,57 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         item.enabled = true;
     }
     true
+}
+
+/// EditorImpl.DefaultPopupHandler uses EditorPopupMenu with ActionPlaces.EDITOR_POPUP.
+/// The generic inspection popup uses a different place, which always shows Cut and Copy.
+pub(crate) fn editor_menu(selection: bool, cx: &App) -> Vec<MenuEntry> {
+    present(ActionGroups::entries("EditorPopupMenu", cx), &|item| present_editor(item, selection))
+}
+
+fn present_editor(item: &mut MenuItem, selection: bool) -> bool {
+    match item.id.as_ref() {
+        // CutAction / CopyAction consult isCutVisible / isCopyVisible only in the editor popup.
+        "$Cut" | "$Copy" | "CopyAsPlainText" => {
+            item.enabled = selection;
+            return selection;
+        }
+        "$Paste" | "EditorPasteSimple" | "CopyReference" | "Copy.Paste.Special" => item.enabled = true,
+        "FindSelectionInPath" | "$SearchWeb" | "LocalHistory.ShowSelectionHistory" => return selection,
+        "EditorToggleColumnMode" => item.icon = MenuIcon::Unchecked,
+        "ShowIntentionActions" | "RenameElement" | "Generate" | "PasteMultiple" | "CompareClipboardWithSelection" => {}
+        "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.enabled = true,
+        "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
+        "GotoDeclaration"
+        | "GotoImplementation"
+        | "GotoTypeDeclaration"
+        | "GotoSuperMethod"
+        | "GotoRelated"
+        | "Refactorings.QuickListPopupAction"
+        | "Move"
+        | "CopyElement"
+        | "SafeDelete"
+        | "CollapseSelection"
+        | "CollapseBlock"
+        | "LocalHistory.ShowHistory"
+        | "LocalHistory.PutLabel"
+        | "RecentChanges" => {}
+        id if id.starts_with("Expand") || id.starts_with("Collapse") => item.enabled = item.submenu.is_some(),
+        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item),
+        _ => return false,
+    }
+    true
+}
+
+fn present_open_in(item: &mut MenuItem) {
+    match item.id.as_ref() {
+        "RevealGroup" | "OpenInAssociatedApplication" => item.enabled = true,
+        "RevealIn" => {
+            item.text = file_manager_name().into();
+            item.enabled = true;
+        }
+        _ => {}
+    }
 }
 
 /// An editor tab a popup menu acts on (`EditorWindow.DATA_KEY` and the tab's file) and the tabs
@@ -792,6 +839,19 @@ pub(crate) fn open_in_associated_application(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_popup_limits_selection_actions_to_selected_text() {
+        for id in ["$Cut", "$Copy", "CopyAsPlainText", "FindSelectionInPath", "$SearchWeb"] {
+            assert!(!present_editor(&mut MenuItem::new(id, ""), false));
+            assert!(present_editor(&mut MenuItem::new(id, ""), true));
+        }
+        for id in ["$Paste", "Copy.Paste.Special", "EditorPasteSimple", "CopyReference"] {
+            let mut item = MenuItem::new(id, "");
+            item.enabled = false;
+            assert!(present_editor(&mut item, false) && item.enabled);
+        }
+    }
 
     fn message(input: &str, directory: &Path, is_directory: bool) -> Option<String> {
         check_new_name(input, directory, is_directory).map(|message| match message {

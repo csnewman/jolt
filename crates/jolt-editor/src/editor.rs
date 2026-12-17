@@ -5,6 +5,8 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (caret metrics)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (line numbers, separator)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorCopyPastProvider.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (mouse press and popup)
+// - platform/platform-impl/src/com/intellij/openapi/editor/ex/util/EditorUtil.java (isCaretInsideSelection)
 
 //! A text editor: the gutter with line numbers, then the text, painted for the visible lines only
 //! so the cost does not grow with the file.
@@ -133,6 +135,8 @@ pub enum EditorEvent {
     /// A right click in the gutter at a window position, on a line: its popup menu
     /// (`EditorGutterComponentImpl.invokePopup` with `IdeActions.GROUP_EDITOR_GUTTER`).
     GutterPopup { position: Point<Pixels>, line: usize },
+    /// The editor content's popup, separate from the gutter (EditorImpl.invokePopupIfNeeded).
+    ContentPopup { position: Point<Pixels> },
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -833,16 +837,25 @@ impl Editor {
         Position { line, column: column_for_x(&self.document, line, x, &metrics, font, size, window) }
     }
 
-    /// A right click: in the gutter, its popup menu.
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (bounds, _) = self.painted.get();
-        let gutter = self.gutter(cx);
-        if self.embedded.is_some() || event.position.x - bounds.origin.x >= px(gutter.width) {
+        if self.embedded.is_some() {
             return;
         }
+        let (bounds, _) = self.painted.get();
+        let position = event.position;
+        let target = self.position_at(position, window, cx);
         window.focus(&self.focus_handle, cx);
-        let line = self.position_at(event.position, window, cx).line;
-        cx.emit(EditorEvent::GutterPopup { position: event.position, line });
+        if position.x - bounds.origin.x < px(self.gutter(cx).width) {
+            cx.emit(EditorEvent::GutterPopup { position, line: target.line });
+        } else {
+            // EditorUtil.isCaretInsideSelection includes both endpoints. Keep the selection
+            // there so the popup's cut/copy/paste actions operate on the whole range.
+            if !self.selection().is_some_and(|(a, b)| a <= target && target <= b) {
+                self.preferred_column = None;
+                self.set_caret(target, false, cx);
+            }
+            cx.emit(EditorEvent::ContentPopup { position });
+        }
         cx.stop_propagation();
     }
 
