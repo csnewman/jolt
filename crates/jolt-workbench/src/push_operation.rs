@@ -20,14 +20,11 @@ use crate::workbench::{Workbench, notify};
 
 /// `GitPushOperation.MAX_PUSH_ATTEMPTS`.
 const MAX_PUSH_ATTEMPTS: usize = 10;
-/// `GitVcsSettings.PUSH_AUTO_UPDATE`: update silently when a push is rejected.
-const AUTO_UPDATE_KEY: &str = "git.PUSH_AUTO_UPDATE";
 
 /// A push in progress.
 #[derive(Clone)]
 pub(crate) struct Push {
     pub repository: Repository,
-    pub root: std::path::PathBuf,
     pub request: std::sync::Arc<PushRequest>,
     pub force: bool,
     pub window: AnyWindowHandle,
@@ -73,8 +70,10 @@ impl Push {
             self.update(method, attempt, updates, cx);
             return;
         }
-        let auto = jolt_settings::ProjectProperties::get(&self.root, AUTO_UPDATE_KEY).and_then(|value| value.as_bool()).unwrap_or(false);
-        let saved = UpdateMethod::saved(&self.root);
+        // `GitVcsSettings.autoUpdateIfPushRejected`: "Auto-update if push of the current branch was
+        // rejected".
+        let auto = update_process::git_options(cx).auto_update_on_push;
+        let saved = UpdateMethod::saved(cx);
         if auto {
             self.update(saved, attempt, updates, cx);
             return;
@@ -101,9 +100,9 @@ impl Push {
                         }
                     };
                     // `showDialogAndGetExitCode` and `savePushUpdateSettings`.
-                    jolt_settings::ProjectProperties::set(&this.root, AUTO_UPDATE_KEY, remember.into());
+                    update_process::update_git_options(cx, |options| options.auto_update_on_push = remember);
                     if !problem && method != saved {
-                        method.save(&this.root);
+                        method.save(cx);
                     }
                     this.update(method, attempt, updates, cx);
                 },
@@ -119,7 +118,8 @@ impl Push {
     /// conflicts to check.
     fn update(self, method: UpdateMethod, attempt: usize, mut updates: Updates, cx: &mut App) {
         let repository = self.repository.clone();
-        let task = cx.background_spawn(async move { update_process::update(&repository, method, false) });
+        let tags = jolt_git::FetchTagsMode::from_index(update_process::git_options(cx).fetch_tags);
+        let task = cx.background_spawn(async move { update_process::update(&repository, method, tags, false) });
         cx.spawn(async move |cx| {
             let outcome = task.await;
             cx.update(|cx| {

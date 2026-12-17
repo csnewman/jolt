@@ -637,7 +637,6 @@ impl Workbench {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
         let root = self.root.clone();
-        let push_root = self.root.clone();
         let content = cx.new(|cx| crate::push_dialog::PushDialog::new(repository.clone(), root, window, cx));
         let content_size = content.read(cx).preferred_size();
         let options_width = content.read(cx).options_width(window, cx);
@@ -678,7 +677,6 @@ impl Workbench {
                 let Some(request) = content.read(cx).request(cx) else { return };
                 crate::push_operation::Push {
                     repository,
-                    root: push_root,
                     request: std::sync::Arc::new(request),
                     force,
                     window: handle,

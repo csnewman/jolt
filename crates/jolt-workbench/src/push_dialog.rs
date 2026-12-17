@@ -84,8 +84,6 @@ const ICON_TEXT_GAP: f32 = 2.;
 /// `JBColor.blue` in the dark themes (`DarculaColors.BLUE`): `SYNTHETIC_ATTRIBUTES`, which an idle
 /// link of the target panel takes.
 const SYNTHETIC_BLUE: u32 = 0x589DF6;
-/// `GitSharedSettings.State.FORCE_PUSH_PROHIBITED_PATTERNS`'s default.
-const PROTECTED_BRANCHES: [&str; 2] = ["master", "main"];
 
 /// Where a push goes (`GitPushTarget`): a remote's branch, new when the remote doesn't have it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,10 +114,13 @@ impl PushTarget {
         format!("{}/{}", self.remote, self.branch)
     }
 
-    /// `GitSharedSettings.isBranchProtected`: a pattern matching the whole name.
-    pub(crate) fn is_protected(&self) -> bool {
-        PROTECTED_BRANCHES
-            .iter()
+    /// `GitSharedSettings.isBranchProtected`: a pattern of the settings' "Protected branches"
+    /// (`master;main` by default) matching the whole name.
+    pub(crate) fn is_protected(&self, patterns: &str) -> bool {
+        patterns
+            .split(';')
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty())
             .any(|pattern| regex::Regex::new(&format!("^{pattern}$")).is_ok_and(|pattern| pattern.is_match(&self.branch)))
     }
 }
@@ -167,6 +168,8 @@ pub(crate) struct PushDialog {
     push_tags: bool,
     tag_mode: Entity<ComboBox>,
     tag_mode_width: f32,
+    /// The settings' protected branches.
+    protected: String,
     show_details: bool,
     /// The selected commit's details (`CommitDetailsPanel.setCommit`), for one selected commit.
     details: Option<commit_details::Details>,
@@ -265,6 +268,7 @@ impl PushDialog {
             push_tags,
             tag_mode,
             tag_mode_width,
+            protected: cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default().protected_branches,
             show_details: jolt_settings::ProjectProperties::get(&root_for_settings, SHOW_DETAILS_KEY).and_then(|value| value.as_bool()).unwrap_or(true),
             details: None,
             details_refs: Default::default(),
@@ -296,7 +300,7 @@ impl PushDialog {
 
     /// `ForcePushAction`: allowed unless the target branch is protected.
     pub fn can_force_push(&self) -> bool {
-        self.can_push() && self.target.as_ref().is_some_and(|target| !target.is_protected())
+        self.can_push() && self.target.as_ref().is_some_and(|target| !target.is_protected(&self.protected))
     }
 
     /// The push the dialog sets up, with the tag mode saved for next time (`GitPusher.push`).
@@ -771,6 +775,8 @@ mod tests {
         assert!(!existing.new_branch);
         let new = PushTarget::default_for("y", &refs, &remotes).unwrap();
         assert!(new.new_branch && new.remote == "origin");
-        assert!(tracked.is_protected() == false && PushTarget { remote: "o".into(), branch: "main".into(), new_branch: false }.is_protected());
+        assert!(!tracked.is_protected("master;main"));
+        assert!(PushTarget { remote: "o".into(), branch: "main".into(), new_branch: false }.is_protected("master;main"));
+        assert!(PushTarget { remote: "o".into(), branch: "release-1".into(), new_branch: false }.is_protected("release-.*"));
     }
 }

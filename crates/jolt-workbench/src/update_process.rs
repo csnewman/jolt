@@ -35,24 +35,28 @@ pub(crate) enum UpdateMethod {
 }
 
 impl UpdateMethod {
-    /// `GitVcsSettings.UPDATE_TYPE`, saved by name; merge by default.
-    pub(crate) fn saved(root: &std::path::Path) -> Self {
-        match jolt_settings::ProjectProperties::get(root, UPDATE_TYPE_KEY).and_then(|value| value.as_str().map(str::to_owned)).as_deref() {
-            Some("REBASE") => Self::Rebase,
-            _ => Self::Merge,
-        }
+    /// `GitVcsSettings.getUpdateMethod`: the Git settings' "Update method", merge by default.
+    pub(crate) fn saved(cx: &gpui::App) -> Self {
+        if git_options(cx).update_rebase { Self::Rebase } else { Self::Merge }
     }
 
-    pub(crate) fn save(self, root: &std::path::Path) {
-        let name = match self {
-            Self::Merge => "MERGE",
-            Self::Rebase => "REBASE",
-        };
-        jolt_settings::ProjectProperties::set(root, UPDATE_TYPE_KEY, name.into());
+    pub(crate) fn save(self, cx: &mut gpui::App) {
+        update_git_options(cx, |options| options.update_rebase = self == Self::Rebase);
     }
 }
 
-const UPDATE_TYPE_KEY: &str = "git.UPDATE_TYPE";
+/// The Git settings.
+pub(crate) fn git_options(cx: &gpui::App) -> jolt_settings::GitOptions {
+    cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default()
+}
+
+/// Changes the Git settings and saves them.
+pub(crate) fn update_git_options(cx: &mut gpui::App, change: impl FnOnce(&mut jolt_settings::GitOptions)) {
+    let mut options = git_options(cx);
+    change(&mut options);
+    cx.set_global(options);
+    jolt_settings::save(cx);
+}
 
 /// `GitUpdateResult`, from the least to the most severe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,7 +136,8 @@ fn unresolved(title: &str, additional: &str) -> Notice {
 /// `GitUpdateProcess.update` for the repository's current branch, run off the main thread.
 /// `check_tracked` reports a branch without an upstream (`checkForTrackedBranchExistence`), as
 /// Update Project does and a push's update doesn't.
-pub(crate) fn update(repository: &Repository, method: UpdateMethod, check_tracked: bool) -> UpdateOutcome {
+/// `tags` are the settings' fetch tags mode (`GitFetchSpec`).
+pub(crate) fn update(repository: &Repository, method: UpdateMethod, tags: FetchTagsMode, check_tracked: bool) -> UpdateOutcome {
     // `isUpdateNotReady`: a rebase in progress, or files with conflicts.
     if repository.state() == RepositoryState::Rebasing {
         return UpdateOutcome::new(UpdateResult::NotReady).with(unresolved(
@@ -175,7 +180,7 @@ pub(crate) fn update(repository: &Repository, method: UpdateMethod, check_tracke
         };
     };
     // `fetchAndNotify`: the upstream's remote only.
-    let fetched = repository.fetch(&remote, FetchTagsMode::Default);
+    let fetched = repository.fetch(&remote, tags);
     if let Some(error) = fetched.error {
         return UpdateOutcome::new(UpdateResult::NotReady).with(notification(
             VCS_NOTIFICATIONS,
