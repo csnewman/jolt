@@ -73,7 +73,7 @@ impl TextField {
             anchor: None,
             marked: None,
             placeholder: SharedString::default(),
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             scroll_x: px(0.),
             style: None,
             enabled: true,

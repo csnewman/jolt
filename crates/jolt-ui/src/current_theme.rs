@@ -526,6 +526,68 @@ pub mod tree {
     }
 }
 
+/// `JBUI.CurrentTheme.Table` and the table header's keys (`DarculaTableHeaderUI`).
+pub mod table {
+    use super::*;
+
+    /// `Table.rowHeight`, the least a row is.
+    pub fn row_height(t: &Theme) -> f32 {
+        t.int("Table.rowHeight", 20) as f32
+    }
+
+    pub fn background(t: &Theme) -> Hsla {
+        t.color_or("Table.background", 0x1E1F22)
+    }
+
+    pub fn foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["Table.foreground", "Label.foreground"], 0xDFE1E5)
+    }
+
+    pub fn selection_background(t: &Theme, focused: bool) -> Hsla {
+        if focused {
+            t.color_or("Table.selectionBackground", 0x2E436E)
+        } else {
+            t.color_or("Table.selectionInactiveBackground", 0x43454A)
+        }
+    }
+
+    pub fn selection_foreground(t: &Theme, focused: bool) -> Hsla {
+        if focused {
+            t.color_chain(&["Table.selectionForeground", "Label.selectedForeground", "Label.foreground"], 0xDFE1E5)
+        } else {
+            t.color_chain(&["Table.selectionInactiveForeground", "Table.foreground", "Label.foreground"], 0xDFE1E5)
+        }
+    }
+
+    /// `JBTable.getHoveredRowBackground`: `Table.Hover.background(true)`.
+    pub fn hover_background(t: &Theme) -> Hsla {
+        t.color_or("Table.hoverBackground", 0x2E3035)
+    }
+
+    /// `TableHeader.height`, the least the header is.
+    pub fn header_height(t: &Theme) -> f32 {
+        t.int("TableHeader.height", 25) as f32
+    }
+
+    pub fn header_background(t: &Theme) -> Hsla {
+        t.color_chain(&["TableHeader.background", "Table.background"], 0x1E1F22)
+    }
+
+    pub fn header_foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["TableHeader.foreground", "Label.foreground"], 0xDFE1E5)
+    }
+
+    /// `TableHeader.bottomSeparatorColor` and `separatorColor` (`ColorUtil.shift` of the
+    /// background where unset).
+    pub fn header_bottom_separator(t: &Theme) -> Hsla {
+        t.color_or("TableHeader.bottomSeparatorColor", 0x1E1F22)
+    }
+
+    pub fn header_separator(t: &Theme) -> Hsla {
+        t.color_or("TableHeader.separatorColor", 0x1E1F22)
+    }
+}
+
 pub mod editor {
     use super::*;
 

@@ -1280,6 +1280,59 @@ impl Repository {
         Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect())
     }
 
+    /// The remotes with their URLs (`GitRepository.getRemotes`, read from the configuration's
+    /// `remote.<name>.url` entries), as git lists them.
+    pub fn remotes_with_urls(&self) -> Result<Vec<(String, Vec<String>)>> {
+        let names = self.remotes()?;
+        let output = self.git().args(["config", "--get-regexp", r"^remote\..*\.url$"]).output();
+        let text = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
+        let mut urls: Vec<(String, String)> = Vec::new();
+        for line in text.lines() {
+            let Some((key, url)) = line.split_once(' ') else { continue };
+            if let Some(name) = key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".url")) {
+                urls.push((name.to_owned(), url.to_owned()));
+            }
+        }
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                let found = urls.iter().filter(|(remote, _)| remote.eq_ignore_ascii_case(&name)).map(|(_, url)| url.clone()).collect();
+                (name, found)
+            })
+            .collect())
+    }
+
+    /// `GitImpl.addRemote`: `git remote add <name> <url>`.
+    pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
+        self.run(self.git().args(["remote", "add", name, url]))?;
+        Ok(())
+    }
+
+    /// `GitImpl.removeRemote`: `git remote remove <name>`.
+    pub fn remove_remote(&self, name: &str) -> Result<()> {
+        self.run(self.git().args(["remote", "remove", name]))?;
+        Ok(())
+    }
+
+    /// `GitImpl.renameRemote`: `git remote rename <old> <new>`.
+    pub fn rename_remote(&self, old: &str, new: &str) -> Result<()> {
+        self.run(self.git().args(["remote", "rename", old, new]))?;
+        Ok(())
+    }
+
+    /// `GitImpl.setRemoteUrl`: `git remote set-url <name> <url>`.
+    pub fn set_remote_url(&self, name: &str, url: &str) -> Result<()> {
+        self.run(self.git().args(["remote", "set-url", name, url]))?;
+        Ok(())
+    }
+
+    /// `GitImpl.lsRemote` of a URL: `git ls-remote <url>`, whose failure says the URL can't be
+    /// reached.
+    pub fn ls_remote(&self, url: &str) -> Result<()> {
+        self.run(self.git().args(["ls-remote", url]))?;
+        Ok(())
+    }
+
     /// The branches and tags, with the commits they point to (a tag's own commit, not the tag
     /// object).
     pub fn refs(&self) -> Result<Vec<Ref>> {

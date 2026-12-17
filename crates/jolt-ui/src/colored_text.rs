@@ -19,6 +19,8 @@ use crate::{ActiveTheme, FontMetrics, icon};
 
 /// `myIpad`'s left inset (`JBInsets.create(1, 2)`).
 pub const IPAD_LEFT: f32 = 2.;
+/// `myIpad`'s top and bottom.
+pub const IPAD_TOP: f32 = 1.;
 /// `myIconTextGap`.
 pub const ICON_TEXT_GAP: f32 = 2.;
 /// The empty border `SimpleColoredComponent` keeps before its text.
@@ -157,6 +159,15 @@ impl ColoredCell {
 
     fn text_x_after(ipad: f32, has_icon: bool) -> f32 {
         ipad + if has_icon { ICON_SIZE + ICON_TEXT_GAP } else { 0. } + TEXT_BORDER
+    }
+
+    /// The cell's preferred height (`SimpleColoredComponent.computePreferredHeight`) without an
+    /// icon: the ipad's top and bottom, and the text inside its border, at least as tall as an
+    /// icon (`getMinHeight`).
+    pub fn preferred_height(cx: &App) -> f32 {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        2. * IPAD_TOP + (metrics.height as f32).max(ICON_SIZE) + 2. * TEXT_BORDER
     }
 
     /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the

@@ -27,12 +27,7 @@ pub const VISUAL_PADDING: f32 = 3.;
 const FOCUS_WIDTH: f32 = 2.;
 const LINE_WIDTH: f32 = 1.;
 
-/// `DarculaUIUtil.Outline`: the field's validation state (`JComponent.outline`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outline {
-    Error,
-    Warning,
-}
+pub use jolt_ui::form::Outline;
 
 pub struct EditorTextField {
     editor: Entity<Editor>,
@@ -127,15 +122,7 @@ impl Render for EditorTextField {
         let background = theme.color_or("TextField.background", 0x191A1C);
         // `DarculaUIUtil.getOutlineColor`.
         let outline = if focused { theme.color_or("Component.focusedBorderColor", 0x3871E1) } else { theme.color_or("Component.borderColor", 0x40434A) };
-        // `Outline.setGraphicsColor`: a validation outline in its colors, focused or not; else
-        // the focus ring while focused.
-        let ring = match self.outline {
-            Some(Outline::Error) if focused => Some(theme.color_or("Component.errorFocusColor", 0xE55765)),
-            Some(Outline::Error) => Some(theme.color_or("Component.inactiveErrorFocusColor", 0x8C3A42)),
-            Some(Outline::Warning) if focused => Some(theme.color_or("Component.warningFocusColor", 0xE2A53A)),
-            Some(Outline::Warning) => Some(theme.color_or("Component.inactiveWarningFocusColor", 0x86661C)),
-            None => focused.then(|| theme.color_or("Component.focusColor", 0x3871E1)),
-        };
+        let ring = jolt_ui::form::outline_ring(self.outline, focused, cx);
         // An outline replaces the border line.
         let border_line = self.outline.is_none();
         // The border paints inside a pixel of the field; the outline the focus width in from that.

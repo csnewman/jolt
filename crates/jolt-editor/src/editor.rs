@@ -325,7 +325,7 @@ impl Editor {
     }
 
     pub fn new(document: Arc<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus_handle = cx.focus_handle();
+        let focus_handle = cx.focus_handle().tab_stop(true);
         cx.on_focus(&focus_handle, window, |this, _, cx| this.restart_blink(cx)).detach();
         cx.on_blur(&focus_handle, window, |this, _, cx| {
             this.blink_epoch += 1;

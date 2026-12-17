@@ -391,6 +391,35 @@ impl Workbench {
         crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), Some(position), window, cx);
     }
 
+    /// `GitConfigureRemotesAction`: the Git Remotes dialog, whose only button is OK.
+    fn configure_remotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let workbench = cx.weak_entity();
+        let on_changed: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+            workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
+        });
+        let project_window = window.window_handle();
+        let content = cx.new(|cx| crate::remotes_dialog::RemotesDialog::new(&repository, project_window, on_changed, window, cx));
+        let content_size = content.read(cx).preferred_size(cx);
+        let focus = content.read(cx).focus(cx);
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: None,
+            title: "Git Remotes".into(),
+            content: content.into(),
+            content_size,
+            buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
+            help: false,
+            focus: Some(focus),
+            error: None,
+            before_close: None,
+        };
+        jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);
+    }
+
     /// `GitResetHead`: the Reset Head dialog, then `git reset`, a failure reported; the views read
     /// the repository again.
     fn reset_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1363,6 +1392,7 @@ impl Workbench {
             "GitCheckoutFromInputAction" => self.checkout_revision(window, cx),
             "Git.Tag" => self.tag(window, cx),
             "Git.Reset" => self.reset_head(window, cx),
+            "Git.Configure.Remotes" => self.configure_remotes(window, cx),
             // `CommonCheckinProjectAction`: the commit tool window, shown and active.
             "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),
             _ => return false,

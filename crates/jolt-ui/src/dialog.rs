@@ -35,13 +35,21 @@ const ERROR_TOP: f32 = 16.;
 const ERROR_BOTTOM: f32 = 8.;
 const ERROR_SIDE: f32 = 1.;
 
-actions!(dialog, [CancelDialog, ConfirmDialog]);
+actions!(dialog, [CancelDialog, ConfirmDialog, FocusNextComponent, FocusPreviousComponent]);
 
 const KEY_CONTEXT: &str = "Dialog";
 
-/// Escape and Enter in a dialog (`DialogWrapper.registerKeyboardShortcuts`, the default button).
+/// Escape and Enter in a dialog (`DialogWrapper.registerKeyboardShortcuts`, the default button),
+/// and Tab and Shift+Tab, which move the focus through the dialog's components in their order
+/// (the focus traversal keys, with `LayoutFocusTraversalPolicy`'s order: the components as laid
+/// out, top to bottom and left to right).
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CancelDialog, Some(KEY_CONTEXT)), KeyBinding::new("enter", ConfirmDialog, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", CancelDialog, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", ConfirmDialog, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", FocusNextComponent, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPreviousComponent, Some(KEY_CONTEXT)),
+    ]);
 }
 
 /// An action of the south panel (`createActions`).
@@ -261,6 +269,14 @@ impl DialogWrapper {
         .detach();
     }
 
+    /// Closes the dialog whose window this is with a result, as its content does once its own
+    /// checks pass (`DialogWrapper.close` from `doOKAction`).
+    pub fn close_window(result: DialogResult, window: &mut Window, cx: &mut App) {
+        if let Some(Some(dialog)) = window.root::<Self>() {
+            dialog.update(cx, |dialog, cx| dialog.close(result, window, cx));
+        }
+    }
+
     /// Closes the dialog with a result (`DialogWrapper.close`).
     pub fn close(&mut self, result: DialogResult, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(before_close) = self.before_close.clone()
@@ -477,6 +493,8 @@ impl Render for DialogWrapper {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
+            .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
             .size_full()
             .flex()
             .flex_col()

@@ -26,6 +26,7 @@ mod push_operation;
 mod rebase_dialog;
 mod rebase_process;
 mod ref_dialog;
+mod remotes_dialog;
 mod rename_dialog;
 mod reset_dialog;
 mod rollback_dialog;
@@ -72,6 +73,7 @@ impl OpenProjects {
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
     jolt_ui::tree::bind_keys(cx);
+    jolt_ui::table::bind_keys(cx);
 }
 
 /// Opens a window for the project at `root`.

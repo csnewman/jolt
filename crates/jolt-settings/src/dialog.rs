@@ -77,6 +77,7 @@ actions!(settings, [Cancel, Confirm]);
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Cancel, Some("SettingsDialog")), KeyBinding::new("enter", Confirm, Some("SettingsDialog"))]);
     jolt_ui::tree::bind_keys(cx);
+    jolt_ui::table::bind_keys(cx);
 }
 
 /// The page the dialog showed last, which it opens on next time.

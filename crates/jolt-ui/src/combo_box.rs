@@ -172,7 +172,7 @@ impl ComboBox {
             enabled: true,
             open: false,
             hovered: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             icons: Vec::new(),
             editor: None,
             editor_kind: EditorKind::TextField,

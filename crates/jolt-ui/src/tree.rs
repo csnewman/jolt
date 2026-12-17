@@ -313,7 +313,7 @@ impl<T: TreeId> Tree<T> {
             size: gpui::Size::default(),
             origin: Point::default(),
             renderer: Rc::new(renderer),
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             scroll_handle,
             scrollbar,
             horizontal_scrollbar,

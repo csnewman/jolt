@@ -56,6 +56,26 @@ pub fn field_style(cx: &App) -> TextFieldStyle {
     }
 }
 
+/// `DarculaUIUtil.Outline`: a field's validation state (`JComponent.outline`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outline {
+    Error,
+    Warning,
+}
+
+/// `Outline.setGraphicsColor`: the ring a field paints, a validation outline in its colors focused
+/// or not, otherwise the focus ring while focused.
+pub fn outline_ring(outline: Option<Outline>, focused: bool, cx: &App) -> Option<gpui::Hsla> {
+    let theme = cx.theme();
+    match outline {
+        Some(Outline::Error) if focused => Some(theme.color_or("Component.errorFocusColor", 0xE55765)),
+        Some(Outline::Error) => Some(theme.color_or("Component.inactiveErrorFocusColor", 0x8C3A42)),
+        Some(Outline::Warning) if focused => Some(theme.color_or("Component.warningFocusColor", 0xE2A53A)),
+        Some(Outline::Warning) => Some(theme.color_or("Component.inactiveWarningFocusColor", 0x86661C)),
+        None => focused.then(|| theme.color_or("Component.focusColor", 0x3871E1)),
+    }
+}
+
 /// A text field with its border: a one pixel ring inside the focus room, two pixels in the focus
 /// color when focused, filled with the field's background.
 #[derive(IntoElement)]
@@ -70,11 +90,18 @@ pub struct BorderedField {
     text_insets: Option<(f32, f32)>,
     /// A background other than the text field's, such as a search field's with no matches.
     background: Option<gpui::Hsla>,
+    outline: Option<Outline>,
 }
 
 impl BorderedField {
     pub fn new(field: Entity<TextField>, width: f32) -> Self {
-        Self { field, width, extensions: Vec::new(), font: None, text_insets: None, background: None }
+        Self { field, width, extensions: Vec::new(), font: None, text_insets: None, background: None, outline: None }
+    }
+
+    /// A validation outline in place of the border (`JComponent.outline`).
+    pub fn outline(mut self, outline: Option<Outline>) -> Self {
+        self.outline = outline;
+        self
     }
 
     pub fn text_insets(mut self, left: f32, right: f32) -> Self {
@@ -118,7 +145,7 @@ impl RenderOnce for BorderedField {
         let (text_x, text_right) = self.text_insets.unwrap_or((layout.text_left, layout.text_right));
         let theme = cx.theme();
         let width = self.width;
-        let ring = if focused {
+        let ring = if let Some(color) = outline_ring(self.outline, focused, cx) {
             div()
                 .absolute()
                 .left(px(FIELD_INSETS - 1.))
@@ -126,7 +153,7 @@ impl RenderOnce for BorderedField {
                 .w(px(width - 2. * FIELD_INSETS + 2.))
                 .h(px(30.))
                 .border_2()
-                .border_color(theme.color_or("Component.focusColor", 0x3871E1))
+                .border_color(color)
         } else {
             div()
                 .absolute()
