@@ -41,6 +41,7 @@ use crate::context_menus::{self, ChangesContext, ChangesNode, FileContext, Stage
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
+use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
 pub struct Workbench {
     root: PathBuf,
@@ -66,6 +67,9 @@ pub struct Workbench {
     hovered_tool_window: Option<&'static str>,
     /// The window's notification balloons.
     notifications: Entity<NotificationBalloons>,
+    /// The tool windows' notification balloon, and the stripe buttons it points at, by tool window.
+    tool_window_balloon: Entity<ToolWindowBalloon>,
+    stripe_bounds: StripeBounds,
     /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
     fetching: bool,
     _subscriptions: Vec<Subscription>,
@@ -95,7 +99,17 @@ impl Workbench {
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), cx));
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
-        cx.default_global::<WindowBalloons>().0.insert(window_id, (notifications.downgrade(), root.clone()));
+        let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
+        let stripe_bounds = StripeBounds::default();
+        cx.default_global::<WindowBalloons>().0.insert(
+            window_id,
+            WindowNotifications {
+                balloons: notifications.downgrade(),
+                root: root.clone(),
+                tool_window_balloon: tool_window_balloon.downgrade(),
+                stripe_bounds: stripe_bounds.clone(),
+            },
+        );
         cx.on_release(move |_, cx| {
             cx.default_global::<WindowBalloons>().0.remove(&window_id);
         })
@@ -122,6 +136,8 @@ impl Workbench {
         // A key starts the balloons' timers, as the mouse does (`BalloonImpl`'s AWT event listener).
         let balloon_keys = cx.observe_keystrokes(|this, _, window, cx| {
             this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx));
+            // `BalloonImpl`'s `hideOnKeyOutside`.
+            this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
         });
 
         let subscription = cx.subscribe_in(&project_view, window, |this, _, event: &OpenFile, window, cx| {
@@ -178,6 +194,8 @@ impl Workbench {
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
             hovered_tool_window: None,
             notifications,
+            tool_window_balloon,
+            stripe_bounds,
             fetching: false,
             _subscriptions: vec![
                 subscription,
@@ -964,7 +982,23 @@ impl Workbench {
         let theme = cx.theme();
         let id = tw.id;
         let active = tw.visible && self.is_active(id, window, cx);
-        stripe_cell(theme, left).child(
+        let bounds = self.stripe_bounds.clone();
+        stripe_cell(theme, left)
+            .relative()
+            // Where the button is, for the balloons that point at it.
+            .child(
+                gpui::canvas(
+                    move |cell, _, _| {
+                        bounds.borrow_mut().insert(id, cell);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .child(
             ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
                 .size(stripe_button_size(theme, left))
                 .icon_size(tool_window::stripe::icon_size(theme))
@@ -1364,17 +1398,27 @@ impl Render for Workbench {
             .on_drag_move(cx.listener(Self::drag_divider))
             // The mouse starts the balloons' timers (`BalloonImpl`'s AWT event listener).
             .on_mouse_move(cx.listener(|this, _, window, cx| this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx))))
-            .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx))))
-            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| match action.id.as_ref() {
-                "Git.Fetch" => {
-                    if this.log_view.read(cx).has_remotes() {
-                        this.fetch(window, cx);
-                    }
-                }
-                "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => this.abort_operation(&action.id, window, cx),
-                "Git.Merge.Commit" => this.merge_commit(window, cx),
-                _ => cx.propagate(),
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx));
+                this.tool_window_balloon.update(cx, |balloon, cx| balloon.mouse_down(event.position, event.button, event.modifiers.shift, cx));
             }))
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
+                // `BalloonImpl`'s `hideOnAction`.
+                this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
+                match action.id.as_ref() {
+                    "Git.Fetch" => {
+                        if this.log_view.read(cx).has_remotes() {
+                            this.fetch(window, cx);
+                        }
+                    }
+                    "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => {
+                        this.abort_operation(&action.id, window, cx)
+                    }
+                    "Git.Merge.Commit" => this.merge_commit(window, cx),
+                    _ => cx.propagate(),
+                }
+            }))
+            .child(self.tool_window_balloon.clone())
             .children(gradient)
             .font_family(font_family)
             .font_features(jolt_ui::fonts::ui_font_features())
@@ -1429,26 +1473,47 @@ fn project_do_not_ask(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The balloons of each project window and its project's folder, for notifications from anywhere
-/// in the window.
+/// The stripe buttons' bounds in the window, by tool window.
+type StripeBounds = std::rc::Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<Pixels>>>>;
+
+/// What a project window shows notifications in.
+#[derive(Clone)]
+struct WindowNotifications {
+    balloons: gpui::WeakEntity<NotificationBalloons>,
+    root: PathBuf,
+    tool_window_balloon: gpui::WeakEntity<ToolWindowBalloon>,
+    stripe_bounds: StripeBounds,
+}
+
+/// The notifications of each project window, for notifications from anywhere in the window.
 #[derive(Default)]
-struct WindowBalloons(HashMap<gpui::WindowId, (gpui::WeakEntity<NotificationBalloons>, PathBuf)>);
+struct WindowBalloons(HashMap<gpui::WindowId, WindowNotifications>);
 
 impl gpui::Global for WindowBalloons {}
 
 /// `Notification.notify(project)`: shows the notification in the window's balloons, unless the
 /// user chose not to see it again (`Notification.canShowFor`).
 pub(crate) fn notify(window: &Window, notification: Notification, cx: &mut App) {
-    let window_id = window.window_handle().window_id();
-    let Some((balloons, root)) = cx.try_global::<WindowBalloons>().and_then(|windows| windows.0.get(&window_id).cloned()) else {
-        return;
-    };
-    let id = notification.do_not_ask_id();
-    if jolt_settings::DoNotAsk::contains(&id, cx) || project_do_not_ask(&root).iter().any(|ignored| *ignored == *id) {
+    let Some(target) = window_notifications(window, cx) else { return };
+    if !can_show(&notification, &target.root, cx) {
         return;
     }
-    balloons.update(cx, |balloons, cx| balloons.notify(notification, cx)).ok();
+    target.balloons.update(cx, |balloons, cx| balloons.notify(notification, cx)).ok();
 }
+
+fn window_notifications(window: &Window, cx: &App) -> Option<WindowNotifications> {
+    let window_id = window.window_handle().window_id();
+    cx.try_global::<WindowBalloons>().and_then(|windows| windows.0.get(&window_id).cloned())
+}
+
+/// `Notification.canShowFor`: unless the user chose not to see it again, here or anywhere.
+fn can_show(notification: &Notification, root: &Path, cx: &App) -> bool {
+    let id = notification.do_not_ask_id();
+    !jolt_settings::DoNotAsk::contains(&id, cx) && !project_do_not_ask(root).iter().any(|ignored| *ignored == *id)
+}
+
+/// The tool window that `VcsNotifier.toolWindowNotification`'s group ("Vcs Messages") shows in.
+const VCS_TOOL_WINDOW: &str = "Version Control";
 
 /// `StringUtil.capitalizeWords(text, true)`: each word's first letter upper case, words split at
 /// whitespace.
@@ -1476,12 +1541,31 @@ pub(crate) fn notify_error(window: &Window, display_id: &str, title: &str, messa
 }
 
 /// `VcsNotifier.notifySuccess`: a message in the Version Control tool window's balloon ("Vcs
-/// Messages", `TOOL_WINDOW`).
+/// Messages", `TOOL_WINDOW`): the title and the content on lines of their own
+/// (`NotificationsManagerImpl`), pointing at the tool window's stripe button; in a balloon of its
+/// own when the tool window has no button.
 pub(crate) fn notify_success(window: &Window, display_id: &str, title: &str, message: &str, cx: &mut App) {
+    // A blank message takes the title (`VcsNotifier.createNotification`).
+    let (title, message) = if message.trim().is_empty() { ("", title) } else { (title, message) };
     let mut notification =
         Notification::new("Vcs Messages", title.to_owned(), message.to_owned(), jolt_ui::notification_balloon::NotificationType::Information);
     notification.display_id = Some(display_id.to_owned().into());
-    notify(window, notification, cx);
+    let Some(target) = window_notifications(window, cx) else { return };
+    if !can_show(&notification, &target.root, cx) {
+        return;
+    }
+    let button = target.stripe_bounds.borrow().get(VCS_TOOL_WINDOW).copied();
+    let Some(button) = button else {
+        target.balloons.update(cx, |balloons, cx| balloons.notify(notification, cx)).ok();
+        return;
+    };
+    let text = if title.is_empty() { message.to_owned() } else { format!("{title}\n{message}") };
+    // `notifySquareButtonByBalloon`: at the button's right edge, half its height down.
+    let point = gpui::point(button.right(), button.top() + px((f32::from(button.size.height) as i32 / 2) as f32));
+    target
+        .tool_window_balloon
+        .update(cx, |balloon, cx| balloon.show(text.into(), jolt_ui::tool_window_balloon::MessageType::Info, Vec::new(), point, cx))
+        .ok();
 }
 
 /// The checked-out branch, read from `.git/HEAD`.

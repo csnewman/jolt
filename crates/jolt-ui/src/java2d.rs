@@ -118,6 +118,19 @@ pub fn paint_path(segments: &[Segment], paint: Paint, clip: Bounds<Pixels>, wind
     window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
 }
 
+/// `segments` painted with `paint` into an image of `width` by `height` logical pixels at the
+/// window's `scale`, the path's origin at the image's, as when the image goes at a whole device
+/// pixel: for what is drawn from a painted component's pixels, such as its shadow.
+pub fn render_path(segments: &[Segment], paint: Paint, width: f32, height: f32, scale: f32, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let (device_width, device_height) = ((width * scale).round() as i32, (height * scale).round() as i32);
+    if device_width <= 0 || device_height <= 0 {
+        return None;
+    }
+    let fill = path_data(segments, scale, (0., 0.), false);
+    let stroke = path_data(segments, scale, (0., 0.), paint.normalize);
+    rasterize(svg_document(&fill, &stroke, device_width, device_height, paint, scale), device_width, device_height, cx)
+}
+
 /// The SVG path data of `segments` in device pixels relative to `origin`, normalized: each end
 /// point snaps, and a curve's control points move with the end they leave from or lead to.
 fn path_data(segments: &[Segment], scale: f32, origin: (f32, f32), normalize_points: bool) -> String {
