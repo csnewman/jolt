@@ -126,7 +126,7 @@ impl<T: GitOption> Options<T> {
             let enabled = option.available() && (chosen || self.chosen.iter().all(|other| other.allows(option)));
             let mut item = ListItem::new(option.flag(), option.description()).enabled(enabled).column(option.flag());
             if chosen {
-                item = item.icon("darcula/checkmark.svg");
+                item = item.checked();
             }
             entries.push(ListEntry::Item(item));
         }

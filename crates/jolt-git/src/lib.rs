@@ -124,6 +124,17 @@ pub enum RefKind {
     Tag,
 }
 
+/// A stash (`StashInfo`): its commit, its name (`stash@{0}`), the branch it was made on as its
+/// subject says ("WIP on main"), its message and when it was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StashInfo {
+    pub hash: String,
+    pub stash: String,
+    pub branch: Option<String>,
+    pub message: String,
+    pub author_time: i64,
+}
+
 /// A branch or tag and the commit it points to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ref {
@@ -891,7 +902,19 @@ impl Repository {
     /// `GitStashUtils.unstash`: `git stash pop` of the latest stash, what stopped it read from its
     /// output.
     pub fn stash_pop(&self) -> std::result::Result<(), StashPopFailure> {
-        let output = self.git().args(["stash", "pop"]).output().map_err(|error| StashPopFailure::Error(format!("cannot run git: {error}")))?;
+        self.unstash(None, true, false)
+    }
+
+    /// `GitUnstashDialog.doOKAction`'s command: `git stash pop` or `apply`, with `--index` to
+    /// reinstate the index, of `stash` or the latest; what stopped it read from its output.
+    pub fn unstash(&self, stash: Option<&str>, pop: bool, reinstate_index: bool) -> std::result::Result<(), StashPopFailure> {
+        let mut command = self.git();
+        command.args(["stash", if pop { "pop" } else { "apply" }]);
+        if reinstate_index {
+            command.arg("--index");
+        }
+        command.args(stash);
+        let output = command.output().map_err(|error| StashPopFailure::Error(format!("cannot run git: {error}")))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let text = format!("{stdout}{stderr}");
@@ -908,6 +931,90 @@ impl Repository {
             return Err(StashPopFailure::LocalChangesOverwritten);
         }
         if output.status.success() { Ok(()) } else { Err(StashPopFailure::Error(stderr.trim().to_owned())) }
+    }
+
+    /// `GitStashUtils.loadStashStack`: the stashes, newest first.
+    pub fn stash_list(&self) -> Result<Vec<StashInfo>> {
+        let output = self.run(self.git().args(["stash", "list", "--pretty=format:%H:%P:%at:%gd:%s"]))?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                // The subject is usually "WIP on <branch>: <message>".
+                let parts: Vec<&str> = line.splitn(6, ':').collect();
+                if parts.len() < 5 {
+                    return None;
+                }
+                let branch = (parts.len() == 6).then(|| parts[4].trim().to_owned());
+                Some(StashInfo {
+                    hash: parts[0].to_owned(),
+                    stash: parts[3].to_owned(),
+                    branch,
+                    message: parts[parts.len() - 1].trim().to_owned(),
+                    author_time: parts[2].parse().unwrap_or(0),
+                })
+            })
+            .collect())
+    }
+
+    /// `GitStashUtils.dropStashWithConfirmation`'s command: `git stash drop <stash>`.
+    pub fn stash_drop(&self, stash: &str) -> Result<()> {
+        self.run(self.git().args(["stash", "drop", stash]))?;
+        Ok(())
+    }
+
+    /// `GitStashUtils.clearStashesWithConfirmation`'s command: `git stash clear`.
+    pub fn stash_clear(&self) -> Result<()> {
+        self.run(self.git().args(["stash", "clear"]))?;
+        Ok(())
+    }
+
+    /// `GitUnstashDialog`'s branch: `git stash branch <branch> <stash>`.
+    pub fn stash_branch(&self, branch: &str, stash: &str) -> Result<()> {
+        self.run(self.git().args(["stash", "branch", branch, stash]))?;
+        Ok(())
+    }
+
+    /// `GitTagDialog.runAction`'s command: `git tag`, annotated with the message where it has one
+    /// (read from standard input, where IntelliJ writes a file), forced if asked, on `object` or
+    /// HEAD.
+    pub fn create_tag(&self, name: &str, force: bool, message: &str, object: &str) -> Result<()> {
+        use std::io::Write as _;
+        let annotated = !message.trim().is_empty();
+        let mut command = self.git();
+        command.arg("tag");
+        if annotated {
+            command.arg("-a");
+        }
+        if force {
+            command.arg("-f");
+        }
+        if annotated {
+            command.args(["-F", "-"]);
+        }
+        command.arg(name);
+        if !object.trim().is_empty() {
+            command.arg(object.trim());
+        }
+        command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().map_err(|error| Error(format!("cannot run git: {error}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            if annotated {
+                stdin.write_all(message.as_bytes()).map_err(|error| Error(error.to_string()))?;
+            }
+        }
+        let output = child.wait_with_output().map_err(|error| Error(format!("cannot run git: {error}")))?;
+        if output.status.success() { Ok(()) } else { Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_owned())) }
+    }
+
+    /// `GitResetDialog.handler`: `git reset --<mode>` to `commit`, or HEAD.
+    pub fn reset_head(&self, mode: &str, commit: &str) -> Result<()> {
+        let mut command = self.git();
+        command.args(["reset", &format!("--{mode}")]);
+        if !commit.trim().is_empty() {
+            command.arg(commit.trim());
+        }
+        self.run(&mut command)?;
+        Ok(())
     }
 
     /// Whether tracked files have changes, staged or not (`git status --porcelain

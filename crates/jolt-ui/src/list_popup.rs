@@ -54,11 +54,13 @@ pub struct ListItem {
     pub enabled: bool,
     /// Grey text in a column after the text (`OptionListCellRenderer`'s option).
     pub column: Option<SharedString>,
+    /// The icon while the row is selected (`ListPopupStep.getSelectedIconFor`), where it differs.
+    pub selected_icon: Option<SharedString>,
 }
 
 impl ListItem {
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), shortcut: None, icon: None, enabled: true, column: None }
+        Self { id: id.into(), text: text.into(), shortcut: None, icon: None, enabled: true, column: None, selected_icon: None }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -69,6 +71,17 @@ impl ListItem {
     pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
         self.icon = Some(icon.into());
         self
+    }
+
+    pub fn selected_icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.selected_icon = Some(icon.into());
+        self
+    }
+
+    /// A toggle that is on (`ActionStepBuilder.calcRawIcons`): `LafIconLookup`'s check mark, its
+    /// selected variant on the selected row.
+    pub fn checked(self) -> Self {
+        self.icon("darcula/checkmark.svg").selected_icon("darcula/checkmarkSelected.svg")
     }
 
     pub fn column(mut self, column: impl Into<SharedString>) -> Self {
@@ -382,7 +395,7 @@ impl Render for ListPopup {
                                     .bg(selection),
                             )
                         })
-                        .children(item.icon.clone().map(|path| {
+                        .children(if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }.map(|path| {
                             div()
                                 .absolute()
                                 .left(px(content_x))

@@ -252,6 +252,55 @@ fn quoted(name: &str) -> String {
     format!("'{}'", truncate_branch_name(name))
 }
 
+/// The popup's settings (`GitVcsSettings`): its header menu's toggles, kept with the project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PopupSettings {
+    /// "Show Actions in Search Results" (`GitBranchesTreeFilters.byActions`).
+    filter_actions: bool,
+    /// "Group by Directory" (`DvcsBranchSettings`' `GROUPING_BY_DIRECTORY`).
+    grouping: bool,
+    show_recent: bool,
+    show_tags: bool,
+}
+
+const SETTINGS_KEY: &str = "Git.Branches.Popup.Settings";
+
+impl PopupSettings {
+    /// All on, as `GitVcsSettings` starts.
+    fn load(root: &std::path::Path) -> Self {
+        let saved = jolt_settings::ProjectProperties::get(root, SETTINGS_KEY);
+        let flag = |key: &str| saved.as_ref().and_then(|value| value.get(key)).and_then(|value| value.as_bool()).unwrap_or(true);
+        Self { filter_actions: flag("filterActions"), grouping: flag("grouping"), show_recent: flag("showRecent"), show_tags: flag("showTags") }
+    }
+
+    fn save(self, root: &std::path::Path) {
+        let value = serde_json::json!({
+            "filterActions": self.filter_actions,
+            "grouping": self.grouping,
+            "showRecent": self.show_recent,
+            "showTags": self.show_tags,
+        });
+        jolt_settings::ProjectProperties::set(root, SETTINGS_KEY, value);
+    }
+}
+
+/// The header's Settings menu (`Git.Branches.Popup.Settings`), its toggles for one repository.
+fn settings_entries(settings: PopupSettings) -> Vec<ListEntry> {
+    let toggle = |id: &str, text: &str, on: bool| {
+        let item = ListItem::new(id.to_owned(), text.to_owned());
+        ListEntry::Item(if on { item.checked() } else { item })
+    };
+    vec![
+        toggle("git.branches.popup.filter.by.action", "Show Actions in Search Results", settings.filter_actions),
+        ListEntry::Separator,
+        toggle("git.branches.group.by.directory", "Group by Directory", settings.grouping),
+        toggle("git.branches.show.recent", "Show Recent Branches", settings.show_recent),
+        toggle("git.branches.show.tags", "Show Tags", settings.show_tags),
+        // `GitBranchesTreePopupResizeAction`: once the popup was resized, which isn't kept yet.
+        ListEntry::Item(ListItem::new("git.branches.popup.resize", "Restore Popup Size").enabled(false)),
+    ]
+}
+
 /// What the tree shows for a filter: its roots, the node to select, and the paths to expand.
 struct Built {
     roots: Vec<TreeNode<Node>>,
@@ -263,10 +312,25 @@ struct Built {
 struct Model {
     actions: Vec<Option<ActionRow>>,
     refs: RefsState,
-    /// "Group by Directory", "Show Recent Branches", "Show Tags" (`GitVcsSettings`).
+    /// "Show Actions in Search Results", "Group by Directory", "Show Recent Branches", "Show
+    /// Tags" (`GitVcsSettings`).
+    filter_actions: bool,
     grouping: bool,
     show_recent: bool,
     show_tags: bool,
+}
+
+impl Model {
+    fn apply(&mut self, settings: PopupSettings) {
+        self.filter_actions = settings.filter_actions;
+        self.grouping = settings.grouping;
+        self.show_recent = settings.show_recent;
+        self.show_tags = settings.show_tags;
+    }
+
+    fn settings(&self) -> PopupSettings {
+        PopupSettings { filter_actions: self.filter_actions, grouping: self.grouping, show_recent: self.show_recent, show_tags: self.show_tags }
+    }
 }
 
 /// A group's refs as a tree of folders (`LazyRefsSubtreeHolder.buildSubTree`), in the order the
@@ -312,7 +376,8 @@ impl Model {
     /// The popup's actions, filtered by the pattern (`LazyActionsHolder`): with one, only the
     /// actions whose text matches, without separators; and the best match.
     fn matched_actions(&self, matcher: Option<&Matcher>) -> (Vec<(usize, Option<&ActionRow>)>, Option<SharedString>) {
-        let Some(matcher) = matcher else {
+        // `needFilter`: without "Show Actions in Search Results" the actions aren't matched.
+        let Some(matcher) = matcher.filter(|_| self.filter_actions) else {
             return (self.actions.iter().enumerate().map(|(index, action)| (index, action.as_ref())).collect(), None);
         };
         let mut top: Option<(SharedString, i32)> = None;
@@ -541,6 +606,8 @@ pub(crate) struct BranchesPopup {
     window: Option<AnyWindowHandle>,
     /// A branch's actions, open to the right, and the branch.
     submenu: Option<(Node, WindowHandle<ListPopup>)>,
+    /// The header's Settings menu while it shows.
+    settings_menu: Option<WindowHandle<ListPopup>>,
     closed: bool,
     /// Whether the workbench's fetch runs, to read the refs again when it ends.
     fetching: bool,
@@ -620,7 +687,8 @@ impl BranchesPopup {
         cx: &mut App,
     ) {
         let (top, list) = crate::context_menus::branches_popup_actions(context, cx);
-        let model = Model { actions: action_rows(top, list), refs, grouping: true, show_recent: true, show_tags: true };
+        let mut model = Model { actions: action_rows(top, list), refs, filter_actions: true, grouping: true, show_recent: true, show_tags: true };
+        model.apply(PopupSettings::load(repository.root()));
         let built = model.build(None, cx);
         let rows = model.visible_rows(&built);
         let root_count = built.roots.len();
@@ -737,6 +805,7 @@ impl BranchesPopup {
             owner,
             window: Some(window.window_handle()),
             submenu: None,
+            settings_menu: None,
             closed: false,
             fetching,
             focus_handle: cx.focus_handle(),
@@ -940,9 +1009,10 @@ impl BranchesPopup {
                 };
                 let popup_active = active(this.window, cx);
                 let submenu_active = active(this.submenu.as_ref().map(|(_, handle)| (*handle).into()), cx);
+                let settings_active = active(this.settings_menu.map(Into::into), cx);
                 if popup_active {
                     this.close_submenu(cx);
-                } else if !submenu_active {
+                } else if !submenu_active && !settings_active {
                     this.close(cx);
                 }
             })
@@ -957,6 +1027,11 @@ impl BranchesPopup {
         }
         self.closed = true;
         self.close_submenu(cx);
+        if let Some(handle) = self.settings_menu.take() {
+            cx.defer(move |cx| {
+                handle.update(cx, |_, window, _| window.remove_window()).ok();
+            });
+        }
         if let Some(window) = self.window.take() {
             cx.defer(move |cx| {
                 window.update(cx, |_, window, _| window.remove_window()).ok();
@@ -1119,6 +1194,101 @@ impl BranchesPopup {
         cx.notify();
     }
 
+    /// The Settings menu under its button (`showUnderneathOf`: 2 in from the button's left, at its
+    /// bottom); a toggle changes the setting and the tree is built again.
+    fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_menu.is_some() {
+            return;
+        }
+        let settings = self.shared.borrow().model.settings();
+        let list = cx.new(|cx| ListPopup::new(None, settings_entries(settings), gpui::Point::default(), cx).with_style(ListStyle { own_window: true, ..Default::default() }));
+        let list_size = list.read(cx).size_for_window(window, cx);
+        let bounds = window.bounds();
+        let toolbar_x = f32::from(bounds.size.width) - SEARCH_RIGHT - (TOOLBAR_LEFT + 2. * jolt_ui::action_toolbar::BUTTON_WIDTH);
+        let button_x = toolbar_x + TOOLBAR_LEFT + jolt_ui::action_toolbar::BUTTON_WIDTH;
+        let button_bottom = DRAG_AREA_HEIGHT + 2. * DRAG_AREA_BORDER + ((search_field::HEIGHT - jolt_ui::action_toolbar::BUTTON_HEIGHT) / 2.).floor()
+            + jolt_ui::action_toolbar::BUTTON_HEIGHT;
+        let origin = bounds.origin + point(px(button_x + 2.), px(button_bottom));
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(list_size.width), px(list_size.height))))),
+            titlebar: None,
+            focus: true,
+            kind: gpui::WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        cx.subscribe(&list, |this, _, event: &ListPopupEvent, cx| {
+            if let ListPopupEvent::Chosen(id) = event {
+                this.toggle_setting(id, cx);
+            }
+            this.close_settings(cx);
+        })
+        .detach();
+        let root = list.clone();
+        let this = cx.weak_entity();
+        let task = cx.open_window(options, move |window, cx| {
+            root.update(cx, |_, cx| {
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    if !window.is_window_active() {
+                        this.update(cx, |this, cx| this.close_settings(cx)).ok();
+                    }
+                })
+                .detach();
+            });
+            let focus = root.focus_handle(cx);
+            window.focus(&focus, cx);
+            root
+        });
+        let this = cx.weak_entity();
+        cx.spawn(async move |_, cx| {
+            let Ok(handle) = task.await else { return };
+            this.update(cx, |popup, _| popup.settings_menu = Some(handle)).ok();
+        })
+        .detach();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_menu.take() {
+            cx.defer(move |cx| {
+                handle.update(cx, |_, window, _| window.remove_window()).ok();
+            });
+        }
+        if let Some(window) = self.window {
+            let tree = self.tree.clone();
+            cx.defer(move |cx| {
+                window
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        window.focus(&tree.focus_handle(cx), cx);
+                    })
+                    .ok();
+            });
+        }
+    }
+
+    /// `GitBranchesPopupSettingsToggleAction.changeSetting`.
+    fn toggle_setting(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut settings = self.shared.borrow().model.settings();
+        match id {
+            "git.branches.popup.filter.by.action" => settings.filter_actions = !settings.filter_actions,
+            "git.branches.group.by.directory" => settings.grouping = !settings.grouping,
+            "git.branches.show.recent" => settings.show_recent = !settings.show_recent,
+            "git.branches.show.tags" => settings.show_tags = !settings.show_tags,
+            _ => return,
+        }
+        settings.save(self.repository.root());
+        let built = {
+            let mut shared = self.shared.borrow_mut();
+            shared.model.apply(settings);
+            shared.model.build(shared.matcher.as_ref(), cx)
+        };
+        self.show_built(built, cx);
+        cx.notify();
+    }
+
     /// `GitBranchPopupFetchAction`: the fetch, unless one runs; the popup stays open.
     fn fetch(&mut self, cx: &mut Context<Self>) {
         if self.fetching {
@@ -1144,7 +1314,7 @@ impl Render for BranchesPopup {
             .insets_x(TOOLBAR_LEFT, 0.)
             .height(search_field::HEIGHT)
             .button(ActionButton::new("branches-fetch", "expui/vcs/fetch.svg").on_click(cx.listener(|this, _, _, cx| this.fetch(cx))))
-            .button(ActionButton::new("branches-settings", "expui/general/settings.svg"));
+            .button(ActionButton::new("branches-settings", "expui/general/settings.svg").on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))));
         let toolbar_width = toolbar.preferred_width();
         div()
             .track_focus(&self.focus_handle)
@@ -1288,6 +1458,7 @@ fn branch_menu(ty: RefType, name: &str, refs: &RefsState, cx: &App) -> Vec<ListE
                 icon: None,
                 enabled: item.enabled,
                 column: None,
+                selected_icon: None,
             }),
         })
         .collect()
