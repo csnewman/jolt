@@ -95,6 +95,23 @@ one command per line (`move`, `down`, `up`, `click`, `scroll`, `key`, `capture P
 so it works while the screen is locked. `JOLT_SCROLLBAR_STYLE=legacy` or `overlay` fixes the scroll
 bar style, which otherwise follows the system's.
 
+For editor menus, `menubar Edit` lists the native menu (disabled actions in brackets),
+`group EditorPopupMenu` lists the registered actions before filtering, and `perform ID` dispatches
+an action to the focused element. Use `rclick X Y` to open the actual popup, `move X Y` to hover
+a row, and `cursor` to check the pointer, which is absent from the PNG. Capture once immediately
+and once after the submenu delay. Check Escape and an outside click return focus to the editor.
+
+The local Community reference build has a separate, uncommitted `JoltInspectionPort.kt` patch.
+When built with it, launch with `IJ_INSPECT_SOCKET` set to a different socket path. Use `windows`
+and `use N` to target a frame, `openin PATH` to open the same fixture and `action ID` for editor
+actions. For pixel comparisons use **`vcapture PATH`**, which paints through the window's GPU
+pipeline (Metal on macOS). Plain `capture` and `popupcapture` use a software image and can give
+different text smoothing. For a heavyweight submenu, use `popuparm I`, list `windows` again,
+select the popup window with `use N`, then `vcapture` it separately. Finish with `popupclose` and
+`use frame`. The inspection command `popup GROUP X Y` supplies its own action place, so check
+place-dependent visibility against the source. In particular, the real editor popup hides Cut
+and Copy outside selected text (`EditorCopyPastProvider`).
+
 ## Conventions
 
 - Files ported from IntelliJ start with the original copyright line and a line naming the source:

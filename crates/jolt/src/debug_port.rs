@@ -3,7 +3,10 @@
 //! line per command (`ok`, a value, or `error: ...`). Coordinates are window points.
 //!
 //! - `move X Y`, `down X Y [N]`, `up X Y [N]`, `click X Y [N]`: mouse input, N the click count;
-//!   `move` while the button is down drags.
+//!   `move` while the button is down drags. `rclick X Y` opens a context menu.
+//! - `cursor`: the cursor requested at the mouse position (the system cursor is absent from PNGs).
+//! - `menubar NAME`, `group ID`, `perform ID`: inspect the native menu, inspect an action group,
+//!   or dispatch a named action to the focused element.
 //! - `scroll X Y DX DY`: a precise (pixel) scroll at a point.
 //! - `key KEYSTROKE`: a key press such as `cmd-o` or `down`; `type TEXT`: types the text.
 //! - `capture PATH`: renders the current frame offscreen and saves it as a PNG, which works when
@@ -124,7 +127,24 @@ impl State {
         let Some(window) = cx.windows().get(self.target).or(cx.windows().first()).copied() else {
             return "error: no window".into();
         };
+        if command == "cursor" {
+            // Read outside window.update, where the target would only be listed as "updating".
+            let state = cx.debug_state();
+            let id = window.window_id().as_u64();
+            return state["windows"]
+                .as_array()
+                .and_then(|windows| windows.iter().find(|w| w["id"] == id))
+                .and_then(|w| w["cursor_style"].as_str())
+                .unwrap_or("default")
+                .to_owned();
+        }
         let result = window.update(cx, |_, window: &mut Window, cx: &mut App| -> Result<String, String> {
+            // A popup may have opened or closed in a subscription after the previous command
+            // drew. Refresh its hitboxes before the next event even with the display link stopped.
+            if matches!(command, "move" | "down" | "up" | "click" | "rclick" | "scroll" | "key" | "type" | "perform") {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
             let at = || match (number(0), number(1)) {
                 (Some(x), Some(y)) => Ok(point(px(x), px(y))),
                 _ => Err("expected X Y".to_string()),
