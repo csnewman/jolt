@@ -24,8 +24,12 @@ use gpui::{
     div, point, px,
 };
 
-use crate::text_metrics::java_string_width;
+use crate::text_metrics::{java_string_width, painter_string_width};
 use crate::{ActiveTheme, FontMetrics, icon};
+
+/// IdeaMenuUI.installDefaults delegates to BasicMenuUI, which sets JMenu's delay
+/// before posting a submenu on mouse entry. Keyboard and click open it immediately.
+const SUBMENU_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// `PopupMenu.borderInsets` (6, 1): above and below the items, and the border's width at the sides.
 const POPUP_INSET_Y: f32 = 6.;
@@ -145,6 +149,8 @@ pub struct PopupMenu {
     /// The armed item of each open level: the menu, then the submenu of the armed item of the
     /// level before.
     armed: Vec<Option<usize>>,
+    /// Dropping the task cancels the pending open when the pointer or keyboard moves on.
+    pending_submenu: Option<gpui::Task<()>>,
     focus_handle: FocusHandle,
 }
 
@@ -159,12 +165,13 @@ impl Focusable for PopupMenu {
 impl PopupMenu {
     /// A menu to show at a window position, as a click shows one.
     pub fn new(entries: Vec<MenuEntry>, position: Point<Pixels>, cx: &mut Context<Self>) -> Self {
-        Self { entries: tidy(entries), position, armed: vec![None], focus_handle: cx.focus_handle() }
+        Self { entries: tidy(entries), position, armed: vec![None], pending_submenu: None, focus_handle: cx.focus_handle() }
     }
 
     /// The mouse left the menus: the deepest level's item is disarmed unless it opened a
     /// submenu (`BasicMenuItemUI.Handler.mouseExited`).
     fn mouse_out(&mut self, cx: &mut Context<Self>) {
+        self.pending_submenu = None;
         let level = self.armed.len() - 1;
         if self.armed[level].is_some() {
             self.armed[level] = None;
@@ -184,15 +191,27 @@ impl PopupMenu {
         Some(entries)
     }
 
-    /// Arms an item of a level, closing deeper levels, and opens its submenu if it has one
-    /// (Swing opens a submenu when the mouse rests on its item).
-    fn arm(&mut self, level: usize, index: usize, cx: &mut Context<Self>) {
+    /// Arm immediately. Only the submenu waits for the mouse to rest on the item
+    /// (IdeaMenuUI inherits BasicMenuUI's mouseEntered and setupPostTimer).
+    fn hover_item(&mut self, level: usize, index: usize, cx: &mut Context<Self>) {
+        let Some(&armed) = self.armed.get(level) else { return };
+        if armed == Some(index) {
+            return;
+        }
+        self.pending_submenu = None;
         self.armed.truncate(level + 1);
         self.armed[level] = Some(index);
         if let Some(MenuEntry::Item(MenuItem { submenu: Some(_), enabled: true, .. })) =
             self.level_entries(level).and_then(|entries| entries.get(index))
         {
-            self.armed.push(None);
+            self.pending_submenu = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SUBMENU_DELAY).await;
+                this.update(cx, |menu, cx| {
+                    menu.armed.push(None);
+                    cx.notify();
+                })
+                .ok();
+            }));
         }
         cx.notify();
     }
@@ -203,7 +222,11 @@ impl PopupMenu {
             return;
         }
         if item.submenu.is_some() {
-            self.arm(level, index, cx);
+            self.pending_submenu = None;
+            self.armed.truncate(level + 1);
+            self.armed[level] = Some(index);
+            self.armed.push(None);
+            cx.notify();
             return;
         }
         cx.emit(PopupMenuEvent::Chosen(item.id));
@@ -224,6 +247,7 @@ impl PopupMenu {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pending_submenu = None;
         // The deepest open level takes the keys (`BasicPopupMenuUI`'s actions on the last popup).
         let level = self.armed.len() - 1;
         let navigable = self.navigable(level);
@@ -284,7 +308,11 @@ impl PopupMenu {
     fn render_level(&self, level: usize, entries: &[MenuEntry], window: &Window, cx: &mut Context<Self>) -> (AnyElement, gpui::Size<f32>) {
         let theme = cx.theme();
         let colors = Colors::new(theme);
+        // BegMenuItemUI.getPreferredSize measures with the component's integer metrics.
+        // BegMenuItemUI.paint and IdeaMenuUI.paint call UISettings.setupAntialiasing
+        // before laying out and painting the text, including the right-aligned shortcut.
         let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let painter = crate::fonts::painter_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text_width = |text: &str| f32::from(java_string_width(text, &font, size, window));
@@ -306,6 +334,7 @@ impl PopupMenu {
                 MenuEntry::Separator => rows.push(
                     div()
                         .relative()
+                        .on_mouse_move(cx.listener(|this, _, _, cx| this.mouse_out(cx)))
                         .h(px(SEPARATOR_HEIGHT))
                         .w(px(width))
                         .child(
@@ -390,17 +419,13 @@ impl PopupMenu {
                         } else {
                             colors.accelerator
                         };
-                        let x = width - ITEM_INSET_X - text_width(shortcut);
+                        let x = width - ITEM_INSET_X - f32::from(painter_string_width(shortcut, &painter, size, window));
                         row = row.child(text(shortcut.clone(), x, shortcut_color));
                     }
                     rows.push(
-                        row.on_mouse_move(cx.listener(move |this, _, _, cx| {
-                            if this.armed.get(level).copied().flatten() != Some(index) {
-                                this.arm(level, index, cx);
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(level, index, cx)))
-                        .into_any_element(),
+                        row.on_mouse_move(cx.listener(move |this, _, _, cx| this.hover_item(level, index, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose(level, index, cx)))
+                            .into_any_element(),
                     );
                 }
             }
@@ -414,7 +439,7 @@ impl PopupMenu {
             .w(px(panel_width))
             .py(px(POPUP_INSET_Y - in_border))
             .px(px(POPUP_INSET_X - in_border))
-            .font(font)
+            .font(painter)
             .text_size(size)
             .children(rows)
             .into_any_element();

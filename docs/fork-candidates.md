@@ -49,6 +49,10 @@ be rediscovered.
   `GraphicsUtil.fontMetrics`, which is always fractional, but its minimum size
   (`computeTextComponentMinimumSize`) still uses the integer metrics.
 - **Jolt:** the main toolbar's run configuration selector reproduces these widths (`main_toolbar.rs`).
+- The same split affects popup menus. `BegMenuItemUI.getPreferredSize` takes integer widths,
+  then `BegMenuItemUI.paint` and `IdeaMenuUI.paint` use `UISettings.setupAntialiasing`.
+  Jolt's `PopupMenu::render_level` keeps the integer panel width but draws the labels and
+  positions the shortcuts with the painter's metrics.
 - **Fork:** measure and paint with the same metrics.
 
 ### Odd pixels of centred text go above
