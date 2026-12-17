@@ -168,11 +168,11 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
 
 /// EditorImpl.DefaultPopupHandler uses EditorPopupMenu with ActionPlaces.EDITOR_POPUP.
 /// The generic inspection popup uses a different place, which always shows Cut and Copy.
-pub(crate) fn editor_menu(selection: bool, cx: &App) -> Vec<MenuEntry> {
-    present(ActionGroups::entries("EditorPopupMenu", cx), &|item| present_editor(item, selection))
+pub(crate) fn editor_menu(selection: bool, column_mode: bool, cx: &App) -> Vec<MenuEntry> {
+    present(ActionGroups::entries("EditorPopupMenu", cx), &|item| present_editor(item, selection, column_mode))
 }
 
-fn present_editor(item: &mut MenuItem, selection: bool) -> bool {
+fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bool {
     match item.id.as_ref() {
         // CutAction / CopyAction consult isCutVisible / isCopyVisible only in the editor popup.
         "$Cut" | "$Copy" | "CopyAsPlainText" => {
@@ -185,7 +185,10 @@ fn present_editor(item: &mut MenuItem, selection: bool) -> bool {
             return selection;
         }
         "FindSelectionInPath" | "LocalHistory.ShowSelectionHistory" => return selection,
-        "EditorToggleColumnMode" => item.icon = MenuIcon::Unchecked,
+        "EditorToggleColumnMode" => {
+            item.enabled = true;
+            item.icon = if column_mode { MenuIcon::Checked } else { MenuIcon::Unchecked };
+        }
         "ShowIntentionActions" | "Generate" => item.enabled = true,
         "RenameElement" | "PasteMultiple" | "CompareClipboardWithSelection" => {}
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.enabled = true,
@@ -848,13 +851,13 @@ mod tests {
     #[test]
     fn editor_popup_limits_selection_actions_to_selected_text() {
         for id in ["$Cut", "$Copy", "CopyAsPlainText", "FindSelectionInPath", "$SearchWeb"] {
-            assert!(!present_editor(&mut MenuItem::new(id, ""), false));
-            assert!(present_editor(&mut MenuItem::new(id, ""), true));
+            assert!(!present_editor(&mut MenuItem::new(id, ""), false, false));
+            assert!(present_editor(&mut MenuItem::new(id, ""), true, false));
         }
         for id in ["$Paste", "Copy.Paste.Special", "EditorPasteSimple", "CopyReference"] {
             let mut item = MenuItem::new(id, "");
             item.enabled = false;
-            assert!(present_editor(&mut item, false) && item.enabled);
+            assert!(present_editor(&mut item, false, false) && item.enabled);
         }
     }
 

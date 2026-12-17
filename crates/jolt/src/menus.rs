@@ -193,7 +193,8 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
                 // The workbench's actions present themselves for the active project.
                 match jolt_workbench::main_menu::present_main_menu(id, text, cx) {
                     Some(presentation) if !presentation.visible => {}
-                    Some(presentation) => items.push(MenuItem::action(presentation.text, action).disabled(!presentation.enabled)),
+                    Some(presentation) => items
+                        .push(MenuItem::action(presentation.text, action).checked(presentation.checked).disabled(!presentation.enabled)),
                     None => items.push(MenuItem::action(text.clone(), action).disabled(!IMPLEMENTED.contains(&id.as_str()))),
                 }
             }

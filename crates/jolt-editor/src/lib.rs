@@ -2,6 +2,7 @@
 //! painting of text, line numbers and caret. Language features come from language servers.
 
 pub mod annotation;
+mod column;
 pub mod document;
 mod editor;
 mod error_stripe;

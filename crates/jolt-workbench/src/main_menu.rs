@@ -34,6 +34,7 @@ impl Global for RefreshMenus {}
 
 /// An action as the main menu shows it.
 pub struct MenuPresentation {
+    pub checked: bool,
     pub visible: bool,
     pub enabled: bool,
     pub text: String,
@@ -57,15 +58,16 @@ pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         submenu: None,
     };
     let visible = crate::context_menus::present_main_menu(&mut item, context)?;
-    Some(MenuPresentation { visible, enabled: item.enabled, text: item.text.to_string() })
+    Some(MenuPresentation { checked: false, visible, enabled: item.enabled, text: item.text.to_string() })
 }
 
 fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -> Option<MenuPresentation> {
     if editor.in_search_field && !matches!(id, "Find" | "Replace" | "FindNext" | "FindPrevious" | "$Paste" | "$SelectAll") {
         return None;
     }
-    let mut item = MenuPresentation { visible: true, enabled: true, text: text.to_owned() };
+    let mut item = MenuPresentation { checked: false, visible: true, enabled: true, text: text.to_owned() };
     match id {
+        "EditorToggleColumnMode" => item.checked = editor.column_mode,
         "$Undo" => item.enabled = editor.undo,
         "$Redo" => item.enabled = editor.redo,
         // EditorCopyPastProvider allows cutting and copying the current line too.
@@ -124,6 +126,7 @@ mod tests {
     #[test]
     fn edit_actions_follow_selection_and_history() {
         let mut state = jolt_editor::EditMenuState {
+            column_mode: false,
             selection: false,
             undo: false,
             redo: true,

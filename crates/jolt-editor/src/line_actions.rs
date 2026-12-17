@@ -90,7 +90,7 @@ pub(crate) fn delete(doc: &Document, caret: Position, selection: Selection) -> R
     Replacement { start, end, text: String::new(), caret: Position { line, column }, anchor: None }
 }
 
-fn advance(column: usize, ch: char) -> usize {
+pub(crate) fn advance(column: usize, ch: char) -> usize {
     let tab = crate::editor::TAB_SIZE;
     column + if ch == '\t' { tab - column % tab } else { 1 }
 }

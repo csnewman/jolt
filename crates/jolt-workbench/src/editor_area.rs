@@ -112,7 +112,7 @@ impl EditorArea {
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
                     EditorEvent::ContentPopup { position } => {
-                        let entries = crate::context_menus::editor_menu(editor.read(cx).selection().is_some(), cx);
+                        let entries = crate::context_menus::editor_menu(editor.read(cx).has_selection(), editor.read(cx).column_mode(), cx);
                         this.show_popup(entries, *position, window, cx);
                     }
                     EditorEvent::GutterPopup { position, .. } => this.show_gutter_popup(editor.clone(), *position, window, cx),
@@ -371,7 +371,7 @@ impl EditorArea {
                 let (title, entries) = if action.id == "Generate" {
                     // GenerateGroup has no applicable generators in a plain text editor.
                     (Some("Generate".into()), list_popup::empty_menu())
-                } else if editor.read(cx).selection().is_some() {
+                } else if editor.read(cx).has_selection() {
                     (None, vec![ListEntry::Item(ListItem::new("ScratchFromSelection", "Create new scratch file from selection"))])
                 } else {
                     editor.update(cx, |editor, cx| editor.information_hint("No context actions available at this location", cx));

@@ -1,5 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleColumnModeAction.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/PositionPanel.kt
 // - platform/platform-impl/src/com/intellij/ui/popup/PopupFactoryImpl.java (guessBestPopupLocation)
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintManagerImpl.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintUtil.java
@@ -108,6 +110,7 @@ pub const ACTIONS: &[&str] = &[
     "EditorDeleteToWordStart",
     "EditorDeleteToWordEnd",
     "EditorDeleteLine",
+    "EditorToggleColumnMode",
     "ShowIntentionActions",
     "Generate",
     "EditorDuplicate",
@@ -127,6 +130,7 @@ pub struct Position {
 /// blink or a move within a selection must not rebuild the native menu bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditMenuState {
+    pub column_mode: bool,
     pub selection: bool,
     pub undo: bool,
     pub redo: bool,
@@ -147,6 +151,7 @@ pub enum EditorEvent {
 impl gpui::EventEmitter<EditorEvent> for Editor {}
 
 pub struct Editor {
+    column_mode: bool,
     hint: Option<SharedString>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
@@ -304,6 +309,7 @@ struct Frame {
     horizontal_range: Rc<Cell<ScrollRange>>,
     entity: Entity<Editor>,
     focus_handle: FocusHandle,
+    block: Option<crate::column::Block>,
     selection: Option<(Position, Position)>,
     focused: bool,
     /// The visible search matches, and those parts of them outside the selection, which wins
@@ -393,6 +399,7 @@ impl Editor {
         });
         Self {
             document,
+            column_mode: false,
             hint: None,
             focus_handle,
             scroll: Point::default(),
@@ -519,7 +526,7 @@ impl Editor {
     fn move_caret(&mut self, position: Position, cx: &mut Context<Self>) {
         self.hint = None;
         let line = position.line.min(self.document.line_count().saturating_sub(1));
-        let column = position.column.min(self.document.line_len(line));
+        let column = if self.column_mode { position.column } else { position.column.min(self.document.line_len(line)) };
         self.caret = Position { line, column };
         self.scroll_to_caret(cx);
         self.restart_blink(cx);
@@ -630,10 +637,7 @@ impl Editor {
             return;
         }
         let settings = cx.try_global::<FindSettings>().cloned().unwrap_or_default();
-        let selected = self
-            .selection()
-            .map(|(start, end)| self.document.text(self.char_index(start), self.char_index(end)))
-            .filter(|text| !text.contains('\n'));
+        let selected = self.selected_text().filter(|text| !text.contains('\n'));
         let text = match selected {
             Some(text) if settings.options.regex => regex::escape(&text),
             Some(text) => text,
@@ -788,6 +792,9 @@ impl Editor {
     /// The caret position widget's text (`PositionPanel.getPositionText`): the line and the column
     /// counting tabs as expanded, then the selected characters and line breaks.
     pub fn position_text(&self) -> String {
+        if let Some(block) = self.block() {
+            return format!("{} carets", block.last - block.first + 1);
+        }
         let line_text = self.document.line_slice(self.caret.line, 0, self.caret.column);
         let column = crate::line_actions::visual_column(&line_text);
         let mut text = format!("{}:{}", self.caret.line + 1, column + 1);
@@ -810,8 +817,9 @@ impl Editor {
         }
         let selection = self.selection();
         Some(EditMenuState {
+            column_mode: self.column_mode,
             in_search_field,
-            selection: selection.is_some(),
+            selection: self.has_selection(),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
@@ -819,7 +827,23 @@ impl Editor {
         })
     }
 
+    pub fn column_mode(&self) -> bool {
+        self.column_mode
+    }
+
+    fn block(&self) -> Option<crate::column::Block> {
+        let a = self.anchor?;
+        (self.column_mode && a.line != self.caret.line).then(|| crate::column::Block::new(&self.document, a, self.caret))
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.block().map_or_else(|| self.selection().is_some(), |b| b.left != b.right)
+    }
+
     pub fn selected_text(&self) -> Option<String> {
+        if let Some(block) = self.block() {
+            return (block.left != block.right).then(|| block.copy(&self.document));
+        }
         let (start, end) = self.selection()?;
         Some(self.document.text(self.char_index(start), self.char_index(end)))
     }
@@ -869,7 +893,12 @@ impl Editor {
         let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(self.document.line_count() - 1);
         let x = point.x - bounds.origin.x - px(gutter.width) + self.scroll.x;
         let (font, size) = self.font(cx);
-        Position { line, column: column_for_x(&self.document, line, x, &metrics, font, size, window) }
+        let mut column = column_for_x(&self.document, line, x, &metrics, font, size, window);
+        if self.column_mode && column == self.document.line_len(line) {
+            let end = crate::line_actions::visual_column(&self.document.line(line));
+            column += ((f32::from(x) / metrics.space_width).round() as usize).saturating_sub(end);
+        }
+        Position { line, column }
     }
 
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -885,7 +914,10 @@ impl Editor {
         } else {
             // EditorUtil.isCaretInsideSelection includes both endpoints. Keep the selection
             // there so the popup's cut/copy/paste actions operate on the whole range.
-            if !self.selection().is_some_and(|(a, b)| a <= target && target <= b) {
+            if !self.block().map_or_else(
+                || self.selection().is_some_and(|(a, b)| a <= target && target <= b),
+                |block| block.contains(&self.document, target),
+            ) {
                 self.preferred_column = None;
                 self.set_caret(target, false, cx);
             }
@@ -1178,12 +1210,94 @@ impl Editor {
         };
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
-        let selection = self.selection();
+        let mut selection = self.selection();
+        if let Some(block) = self.block() {
+            match base {
+                "$Copy" | "CopyAsPlainText" | "$Cut" if block.left == block.right => {
+                    let from = self.document.char_index(block.first, 0);
+                    let to = self.char_index(self.line_range(block.last).1);
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.document.text(from, to)));
+                    if base == "$Cut" {
+                        self.edit(from, to, "", false, cx);
+                    }
+                    return;
+                }
+                "$Copy" | "CopyAsPlainText" | "$Cut" => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(block.copy(&self.document)));
+                    if base == "$Cut" {
+                        self.replace_lines(block.replace(&self.document, "", false, false), cx);
+                    }
+                    return;
+                }
+                "$Paste" | "EditorPasteSimple" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                        self.replace_lines(block.replace(&self.document, &text, false, false), cx);
+                    }
+                    return;
+                }
+                "EditorBackSpace" | "$Delete" | "EditorDelete" => {
+                    return self.replace_lines(block.replace(&self.document, "", base == "EditorBackSpace", base != "EditorBackSpace"), cx);
+                }
+                "EditorDuplicate" if block.left != block.right => {
+                    let text = block.copy(&self.document);
+                    let insertion = crate::column::Block { left: block.right, ..block };
+                    return self.replace_lines(insertion.replace(&self.document, &text, false, false), cx);
+                }
+                "EditorDeleteToWordStart" | "EditorDeleteToWordEnd" if block.left != block.right => {
+                    return self.replace_lines(block.replace(&self.document, "", false, false), cx);
+                }
+                "EditorTab" => {
+                    return self
+                        .replace_lines(block.replace(&self.document, &" ".repeat(TAB_SIZE - block.left % TAB_SIZE), false, false), cx);
+                }
+                "EditorToggleCase" if block.left != block.right => {
+                    let original = block.copy(&self.document);
+                    let lower = original.to_lowercase();
+                    let changed = if original == lower { original.to_uppercase() } else { lower };
+                    return self.replace_lines(block.replace(&self.document, &changed, false, false), cx);
+                }
+                "EditorLeft" | "EditorRight" if !extend => {
+                    let col = if base == "EditorLeft" {
+                        block.left.saturating_sub(usize::from(block.left == block.right))
+                    } else {
+                        block.right + usize::from(block.left == block.right)
+                    };
+                    self.anchor = Some(crate::column::position(&self.document, self.anchor.unwrap().line, col));
+                    return self.move_caret(crate::column::position(&self.document, line, col), cx);
+                }
+                // A command without a block implementation must never replace
+                // the contiguous text between the two corners.
+                "EditorEnter"
+                | "EditorStartNewLine"
+                | "EditorDeleteToWordStart"
+                | "EditorDeleteToWordEnd"
+                | "EditorToggleCase"
+                | "EditorDuplicate" => {
+                    self.anchor = None;
+                    selection = None;
+                }
+                _ => {}
+            }
+        }
         let vertical = |this: &mut Self, line: usize| {
+            if this.column_mode {
+                return crate::column::position(&this.document, line, crate::column::logical(&this.document, this.caret));
+            }
             let preferred = *this.preferred_column.get_or_insert(column);
             Position { line, column: preferred.min(this.document.line_len(line)) }
         };
         let target = match base {
+            "EditorToggleColumnMode" => {
+                self.column_mode = !self.column_mode;
+                if !self.column_mode {
+                    if let Some(anchor) = self.anchor.as_mut() {
+                        anchor.column = anchor.column.min(self.document.line_len(anchor.line));
+                    }
+                    self.move_caret(self.caret, cx);
+                }
+                cx.notify();
+                return;
+            }
             // Without shift, a selection collapses to its start or end.
             "EditorLeft" => match selection {
                 Some((start, _)) if !extend => start,
@@ -1193,7 +1307,7 @@ impl Editor {
             },
             "EditorRight" => match selection {
                 Some((_, end)) if !extend => end,
-                _ if column < self.document.line_len(line) => Position { line, column: column + 1 },
+                _ if self.column_mode || column < self.document.line_len(line) => Position { line, column: column + 1 },
                 _ if line < last_line => Position { line: line + 1, column: 0 },
                 _ => self.caret,
             },
@@ -1370,6 +1484,7 @@ impl Editor {
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
             focus_handle: self.focus_handle.clone(),
+            block: self.block(),
             selection: self.selection(),
             focused: self.focus_handle.is_focused(window),
             matches,
@@ -1564,7 +1679,15 @@ impl Frame {
         let text = window.insert_hitbox(text_area, gpui::HitboxBehavior::Normal);
         let mut layout = TextLayout { first, last, text, selection: Vec::new(), selected_text: Vec::new() };
         if let Some((start, end)) = self.selection {
-            layout.selection = self.rows(start, end, first, last, bounds, text_area, true, window);
+            if let Some(block) = self.block {
+                for line in block.first.max(first.saturating_sub(1))..=block.last.min(last) {
+                    let from = crate::column::position(&self.document, line, block.left);
+                    let to = crate::column::position(&self.document, line, block.right);
+                    layout.selection.extend(self.rows(from, to, first, last, bounds, text_area, true, window));
+                }
+            } else {
+                layout.selection = self.rows(start, end, first, last, bounds, text_area, true, window);
+            }
             // EditorImpl.getDefaultCursor: the I-beam becomes an arrow over selected text,
             // except during a drag. Clip the hits like the selection, clear of the gutter.
             if !dragging {
@@ -1597,13 +1720,11 @@ impl Frame {
 
         // The caret row, across the gutter and the text (`paintCaretRowBackground` and the caret
         // row attributes of `IterationState`).
-        if let Some(color) = self.colors.caret_row.filter(|_| !embedded)
-            && (first..last).contains(&self.caret.line)
-        {
-            window.paint_quad(fill(
-                Bounds::new(point(bounds.origin.x, line_top(self.caret.line)), size(bounds.size.width, line_height)),
-                color,
-            ));
+        let has_caret = |line: usize| self.block.map_or(line == self.caret.line, |b| (b.first..=b.last).contains(&line));
+        if let Some(color) = self.colors.caret_row.filter(|_| !embedded) {
+            for line in (first..last).filter(|&line| has_caret(line)) {
+                window.paint_quad(fill(Bounds::new(point(bounds.origin.x, line_top(line)), size(bounds.size.width, line_height)), color));
+            }
         }
 
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
@@ -1676,7 +1797,7 @@ impl Frame {
         for line in (first..last).filter(|_| line_numbers) {
             let text: SharedString = (line + 1).to_string().into();
             let color = match self.colors.line_number_on_caret_row {
-                Some(color) if line == self.caret.line => color,
+                Some(color) if has_caret(line) => color,
                 _ => self.colors.line_numbers,
             };
             let shaped = self.shape(text, self.number_font_size, color, window);
@@ -1689,8 +1810,8 @@ impl Frame {
         // The text, clipped to the area right of the gutter.
         let mut widest = px(0.);
         let text_metrics = self.metrics.font;
-        let caret = window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
-            let mut caret_x = None;
+        let carets = window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+            let mut caret_x = Vec::new();
             for line in first..last {
                 let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
                 let shaped = self.shape(display.text.clone().into(), self.font_size, self.colors.text, window);
@@ -1699,8 +1820,9 @@ impl Frame {
                 let baseline = f32::from(line_top(line)) as i32 + self.metrics.ascent;
                 let origin = point(x, text_metrics.top_for_baseline(baseline));
                 shaped.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
-                if line == self.caret.line {
-                    caret_x = Some(x + display.x_for_column(self.caret.column, &shaped, &self.metrics));
+                if self.caret_visible && has_caret(line) {
+                    let col = self.block.map_or(self.caret.column, |b| crate::column::position(&self.document, line, b.lead).column);
+                    caret_x.push((line, x + display.x_for_column(col, &shaped, &self.metrics)));
                 }
             }
             // An embedded editor's placeholder while it is empty (`EditorImpl.setPlaceholder`),
@@ -1739,15 +1861,13 @@ impl Frame {
         // height tall, a wider bar moved a device pixel left when not at the line start so it
         // covers antialiased pixels; in Islands its ends rounded (`CARET_DIRECTION_MARK_SIZE` at
         // most, half its width), quadratic curves filled with antialiasing.
-        if self.caret_visible
-            && let Some(mut x) = caret
-        {
+        for (line, mut x) in carets {
             let width = self.caret_width;
             if x > text_area.origin.x && width > 1. {
                 x -= px(1. / window.scale_factor());
             }
             let top_overhang = text_metrics.height - self.metrics.line_height + self.metrics.descent - text_metrics.descent;
-            let y = line_top(self.caret.line) - px(top_overhang as f32);
+            let y = line_top(line) - px(top_overhang as f32);
             let height = text_metrics.height as f32;
             let radius = if cx.theme().is_islands() { (width / 2.).min(CARET_DIRECTION_MARK_SIZE) } else { 0. };
             let (x, y) = (f32::from(x), f32::from(y));
@@ -1992,7 +2112,8 @@ impl DisplayLine {
             return px(column as f32 * metrics.space_width);
         }
         let index = self.starts[(column - self.first_column).min(self.starts.len() - 1)];
-        self.x + shaped.x_for_index(index)
+        let virtual_spaces = column.saturating_sub(self.first_column + self.starts.len() - 1);
+        self.x + shaped.x_for_index(index) + px(virtual_spaces as f32 * metrics.space_width)
     }
 
     /// The column nearest to `x`, from the line start.
@@ -2068,11 +2189,21 @@ impl EntityInputHandler for Editor {
     }
 
     fn replace_text_in_range(&mut self, range: Option<std::ops::Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_none()
+            && range.is_none()
+            && let Some(block) = self.block()
+        {
+            return self.replace_lines(block.replace(&self.document, text, false, false), cx);
+        }
         let (start, end) = match range {
             Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),
             None => self.marked.unwrap_or_else(|| self.selected_chars()),
         };
         self.marked = None;
+        if self.column_mode && start == end && self.caret.column > self.document.line_len(self.caret.line) {
+            let padding = " ".repeat(self.caret.column - self.document.line_len(self.caret.line));
+            return self.edit(start, end, &(padding + text), true, cx);
+        }
         self.edit(start, end, text, true, cx);
     }
 
