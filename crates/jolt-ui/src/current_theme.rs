@@ -515,6 +515,11 @@ pub mod tree {
     }
 }
 
+/// `JBUI.CurrentTheme.BigPopup.maxListHeight`.
+pub fn big_popup_max_list_height() -> Pixels {
+    px(600.)
+}
+
 /// `JBUI.CurrentTheme.Table` and the table header's keys (`DarculaTableHeaderUI`).
 pub mod table {
     use super::*;

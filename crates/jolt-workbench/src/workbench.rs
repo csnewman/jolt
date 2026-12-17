@@ -411,7 +411,7 @@ impl Workbench {
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
             ToolbarWidget::Project => self.show_project_widget(bounds, window, cx),
             // `SearchEverywhereAction`: the popup on its All tab.
-            ToolbarWidget::SearchEverywhere => crate::search_everywhere::show("AllTab", window, cx),
+            ToolbarWidget::SearchEverywhere => self.show_search_everywhere("AllTab", window, cx),
         }
     }
 
@@ -440,6 +440,19 @@ impl Workbench {
             cx,
         );
         self.toolbar_popup = Some(popup);
+    }
+
+    /// Search Everywhere on `tab`, opening what it chooses in this window.
+    pub(crate) fn show_search_everywhere(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        let open_file: crate::search_everywhere::OpenFile = std::rc::Rc::new(move |path, cx| {
+            cx.update_window(handle, |_, window, cx| {
+                workbench.update(cx, |this, cx| this.open_file(path, window, cx)).ok();
+            })
+            .ok();
+        });
+        crate::search_everywhere::show(tab, self.root.clone(), open_file, window, cx);
     }
 
     /// Where a popup under a toolbar button shows, on the screen
@@ -1665,6 +1678,9 @@ impl Workbench {
             "Git.Configure.Remotes" => self.configure_remotes(window, cx),
             // `VcsShowLogAction`: the tool window with the main log.
             "Vcs.Show.Log" => self.show_tool_window(VCS_TOOL_WINDOW, window, cx),
+            // `GotoFileAction`: Search Everywhere on its Files tab; `SearchEverywhereAction` on All.
+            "GotoFile" => self.show_search_everywhere("FileSearchEverywhereContributor", window, cx),
+            "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             // `ActivateToolWindowAction`: the tool window hidden while active, else shown and
             // activated, its button put on its stripe.
             id if id.starts_with("Activate") && id.ends_with("ToolWindow") => {
