@@ -1634,6 +1634,15 @@ impl Workbench {
             "Git.Configure.Remotes" => self.configure_remotes(window, cx),
             // `VcsShowLogAction`: the tool window with the main log.
             "Vcs.Show.Log" => self.show_tool_window(VCS_TOOL_WINDOW, window, cx),
+            // `ActivateToolWindowAction`: the tool window hidden while active, else shown and
+            // activated, its button put on its stripe.
+            id if id.starts_with("Activate") && id.ends_with("ToolWindow") => {
+                let name = &id["Activate".len()..id.len() - "ToolWindow".len()];
+                let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id.replace(' ', "") == name) else { return false };
+                tw.on_stripe = true;
+                let id = tw.id;
+                self.stripe_button_clicked(id, window, cx);
+            }
             // `RefreshAction`: every file marked dirty, and the changes read again.
             "ChangesView.Refresh" => {
                 self.commit_view.update(cx, |view, cx| view.refresh(cx));
@@ -2066,10 +2075,14 @@ impl Workbench {
         let left = side == Anchor::Left;
         // The left stripe also holds the bottom tool windows; split bottom ones go right.
         let (top_anchor, bottom_split) = if left { (Anchor::Left, false) } else { (Anchor::Right, true) };
-        let top: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && !tw.split).collect();
-        let top_split: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && tw.split).collect();
+        let on_stripe = |tw: &&ToolWindowInfo| tw.on_stripe;
+        let top: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && !tw.split).filter(on_stripe).collect();
+        let top_split: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && tw.split).filter(on_stripe).collect();
         // The bottom group stacks up from the bottom edge: the first tool window is lowest.
-        let bottom: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == Anchor::Bottom && tw.split == bottom_split).rev().collect();
+        let bottom: Vec<_> =
+            self.tool_windows.iter().filter(|tw| tw.anchor == Anchor::Bottom && tw.split == bottom_split).filter(on_stripe).rev().collect();
+        // `MoreSquareStripeButton.isAvailable`: while some tool window has no stripe button.
+        let more = left && self.tool_windows.iter().any(|tw| !tw.on_stripe);
 
         let cell = tool_window::stripe::button_size(theme);
         let mut stripe = div()
@@ -2088,19 +2101,84 @@ impl Workbench {
             .children(top.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
             .when(!top_split.is_empty(), |d| d.child(stripe_separator(theme, left)))
             .children(top_split.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)));
-        if left {
-            // "More tool windows": lists those without a stripe button. None yet.
+        if more {
+            // `ShowMoreToolWindowsAction`: lists those without a stripe button, beside the stripe
+            // level with the button.
+            let bounds = self.stripe_bounds.clone();
             stripe = stripe.child(
-                stripe_cell(theme, left).child(
-                    ActionButton::new("stripe-more", general::MORE_HORIZONTAL_20)
-                        .size(stripe_button_size(theme, left))
-                        .icon_size(tool_window::stripe::icon_size(theme))
-                        .radius(tool_window::stripe::button_radius(theme))
-                        .hover_background(tool_window::stripe::button_hover_background(theme)),
-                ),
+                stripe_cell(theme, left)
+                    .relative()
+                    .child(
+                        gpui::canvas(move |cell, _, _| _ = bounds.borrow_mut().insert(MORE_TOOL_WINDOWS, cell), |_, _, _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+                    .child(
+                        ActionButton::new("stripe-more", general::MORE_HORIZONTAL_20)
+                            .size(stripe_button_size(theme, left))
+                            .icon_size(tool_window::stripe::icon_size(theme))
+                            .radius(tool_window::stripe::button_radius(theme))
+                            .hover_background(tool_window::stripe::button_hover_background(theme))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.show_more_tool_windows(window, cx))),
+                    ),
             );
         }
         stripe.child(div().flex_1()).children(bottom.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
+    }
+
+    /// `ShowMoreToolWindowsAction`: the tool windows without a stripe button
+    /// (`ToolWindowsGroup.getToolWindowActions` skipping those shown), by their ⌘ digit and then
+    /// their id, at least 300 wide, at the stripe's right edge level with the More button.
+    /// Choosing one shows it, which puts its button on its stripe.
+    fn show_more_tool_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
+        const MIN_POPUP_WIDTH: f32 = 300.;
+        let Some(button) = self.stripe_bounds.borrow().get(MORE_TOOL_WINDOWS).copied() else { return };
+        // `ActivateToolWindowAction.Manager.getActionIdForToolWindow`: spaces left out.
+        let action_id = |id: &str| format!("Activate{}ToolWindow", id.replace(' ', ""));
+        let mut windows: Vec<(&'static str, SharedString, &'static str, Option<SharedString>)> = self
+            .tool_windows
+            .iter()
+            .filter(|tw| !tw.on_stripe)
+            .map(|tw| (tw.id, tw.title.clone(), tw.small_icon, jolt_ui::popup_menu::ActionShortcuts::text(&action_id(tw.id), cx)))
+            .collect();
+        // `comparingMnemonic`: the ⌘ digit's, then the id ignoring case.
+        let mnemonic = |shortcut: &Option<SharedString>| {
+            shortcut.as_ref().and_then(|text| text.strip_prefix('\u{2318}')).and_then(|digit| digit.parse::<u32>().ok()).unwrap_or(u32::MAX)
+        };
+        windows.sort_by(|a, b| mnemonic(&a.3).cmp(&mnemonic(&b.3)).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        let entries = windows
+            .into_iter()
+            .map(|(id, title, icon, shortcut)| ListEntry::Item(ListItem { icon: Some(icon.into()), shortcut, ..ListItem::new(id, title) }))
+            .collect();
+        let origin = window.bounds().origin + gpui::point(button.left() + button.size.width + px(1.), button.top());
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        let popup = PopupWindow::open(
+            None,
+            entries,
+            ListStyle { min_width: MIN_POPUP_WIDTH, ..Default::default() },
+            origin,
+            window,
+            move |id, cx| {
+                cx.update_window(handle, |_, window, cx| {
+                    workbench
+                        .update(cx, |this, cx| {
+                            if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == id.as_ref()) {
+                                tw.on_stripe = true;
+                                let id = tw.id;
+                                this.show_tool_window(id, window, cx);
+                            }
+                        })
+                        .ok();
+                })
+                .ok();
+            },
+            cx,
+        );
+        self.toolbar_popup = Some(popup);
     }
 
     /// A tool window's stripe button (`SquareStripeButtonLook`): selected while the tool window is
@@ -2917,6 +2995,8 @@ fn can_show(notification: &Notification, root: &Path, cx: &App) -> bool {
 
 /// The tool window that `VcsNotifier.toolWindowNotification`'s group ("Vcs Messages") shows in.
 const VCS_TOOL_WINDOW: &str = "Version Control";
+/// The stripe bounds' key for the More button.
+const MORE_TOOL_WINDOWS: &str = "<more tool windows>";
 
 /// `StringUtil.capitalizeWords(text, true)`: each word's first letter upper case, words split at
 /// whitespace.

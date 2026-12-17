@@ -40,6 +40,9 @@ pub fn init(cx: &mut App) {
     collect_ids(&system.registry.menu(MAIN_MENU), &mut ids);
     // The app menu's own items, which macOS puts outside the main menu.
     ids.insert("ShowSettings".to_owned());
+    // The tool windows' activation actions (`ActivateToolWindowAction`), which the main menu's
+    // dynamic Tool Windows group holds.
+    ids.extend(system.keymap.action_ids().filter(|id| id.starts_with("Activate") && id.ends_with("ToolWindow")).map(str::to_owned));
     let mut bindings =
         vec![KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None)];
     for id in ids {
@@ -70,7 +73,9 @@ pub fn init(cx: &mut App) {
 
     // Popup menus build their entries from the same registry and keymap.
     let groups = std::rc::Rc::new(ActionSystem::load_bundled(MAC_KEYMAP));
+    let keymap = groups.clone();
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group| popup_entries(&groups, &groups.registry.menu(group)))));
+    cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_text(&keymap, id))));
 
     cx.set_global(Actions(system));
     // The workbench has the menu bar rebuilt when what its actions see changes.
@@ -80,6 +85,17 @@ pub fn init(cx: &mut App) {
 
 /// A group's entries for a popup menu: each action's text and first shortcut as macOS shows it,
 /// disabled until the menu's owner presents it.
+/// The first shortcut of the action `id`, as macOS shows it.
+fn shortcut_text(system: &ActionSystem, id: &str) -> Option<gpui::SharedString> {
+    system.keymap.shortcuts(id).first().map(|shortcut| {
+        let strokes: Vec<_> = std::iter::once(&shortcut.first)
+            .chain(shortcut.second.as_ref())
+            .map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str()))
+            .collect();
+        jolt_ui::popup_menu::mac_shortcut_text(&strokes).into()
+    })
+}
+
 fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::popup_menu::MenuEntry> {
     use jolt_ui::popup_menu::{MenuEntry as Entry, MenuIcon, MenuItem};
     entries
@@ -87,13 +103,7 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::p
         .map(|entry| match entry {
             MenuEntry::Separator => Entry::Separator,
             MenuEntry::Action { id, text } => {
-                let shortcut = system.keymap.shortcuts(id).first().map(|shortcut| {
-                    let strokes: Vec<_> = std::iter::once(&shortcut.first)
-                        .chain(shortcut.second.as_ref())
-                        .map(|stroke| (stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key.as_str()))
-                        .collect();
-                    jolt_ui::popup_menu::mac_shortcut_text(&strokes).into()
-                });
+                let shortcut = shortcut_text(system, id);
                 // `ActionMenuItem.updateIcon`: the action's icon, in the menu's icon gutter.
                 let icon = system
                     .registry

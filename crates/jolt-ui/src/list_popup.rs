@@ -480,6 +480,8 @@ impl Render for ListPopup {
         let disabled = theme.color_or("Label.disabledForeground", 0x4C4F56);
         let selection = theme.color_or("List.selectionBackground", 0x2A4371);
         let shortcut_color = theme.color_or("MenuItem.acceleratorForeground", 0x73767C);
+        // `PopupListElementRenderer.customizeComponent`: a selected row's shortcut.
+        let selected_shortcut_color = theme.color_or("MenuItem.acceleratorSelectionForeground", 0xBBBBBB);
         let separator = theme.color_or("Popup.separatorColor", 0x33353B);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
@@ -575,7 +577,8 @@ impl Render for ListPopup {
                         }))
                         .children(item.shortcut.clone().map(|shortcut| {
                             let shortcut_width = f32::from(java_string_width(&shortcut, &font, font_size, window));
-                            text(shortcut, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut_width, shortcut_color)
+                            let color = if selected { selected_shortcut_color } else { shortcut_color };
+                            text(shortcut, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut_width, color)
                         }))
                         // `myNextStepLabel`: the arrow at the content's end.
                         .when(item.submenu, |row| {

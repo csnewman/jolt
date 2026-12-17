@@ -165,3 +165,6 @@ platform/icons/src/expui/general/previewHorizontally.svg
 platform/dvcs-impl/shared/resources/icons/new/changesPush@12x12.svg
 platform/dvcs-impl/shared/resources/icons/new/changesUpdate@12x12.svg
 platform/icons/src/expui/nodes/starEmpty.svg
+platform/icons/src/expui/toolwindows/find.svg
+platform/icons/src/expui/toolwindows/run.svg
+platform/icons/src/expui/toolwindows/debug.svg

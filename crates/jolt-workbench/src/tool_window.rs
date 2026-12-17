@@ -28,6 +28,11 @@ pub struct ToolWindowInfo {
     /// Its content starts with a toolbar of its own (`ToolWindow.hasTopToolbar`), which the
     /// header's bottom line divides from the header.
     pub top_toolbar: bool,
+    /// Its button is on a stripe (`isShowStripeButton`); the others are listed under the stripe's
+    /// More button until they are shown.
+    pub on_stripe: bool,
+    /// The icon its list rows show (the tool window's 16 pixel icon).
+    pub small_icon: &'static str,
 }
 
 impl ToolWindowInfo {
@@ -41,7 +46,16 @@ impl ToolWindowInfo {
             visible: false,
             empty_text: "Nothing to show".into(),
             top_toolbar: false,
+            on_stripe: true,
+            small_icon: icon,
         }
+    }
+
+    /// Registered without a stripe button (`isShowStripeButton` false in the default layout).
+    fn off_stripe(mut self, small_icon: &'static str) -> Self {
+        self.on_stripe = false;
+        self.small_icon = small_icon;
+        self
     }
 
     fn top_toolbar(mut self) -> Self {
@@ -80,5 +94,13 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new("Problems View", "Problems", toolwindows::PROBLEMS, Bottom).empty_text("No problems found"),
         ToolWindowInfo::new("Terminal", "Terminal", toolwindows::TERMINAL, Bottom),
         ToolWindowInfo::new("Services", "Services", toolwindows::SERVICES, Bottom).empty_text("No services configured"),
+        // The platform's tool windows without a stripe button until shown: their contents are
+        // not ported yet.
+        ToolWindowInfo::new("Bookmarks", "Bookmarks", "expui/toolwindows/bookmarks@20x20.svg", Left)
+            .off_stripe("expui/toolwindows/bookmarks.svg"),
+        ToolWindowInfo::new("Find", "Find", "expui/toolwindows/find@20x20.svg", Bottom).off_stripe("expui/toolwindows/find.svg"),
+        ToolWindowInfo::new("Run", "Run", "expui/toolwindows/run@20x20.svg", Bottom).off_stripe("expui/toolwindows/run.svg"),
+        ToolWindowInfo::new("Debug", "Debug", "expui/toolwindows/debug@20x20.svg", Bottom).off_stripe("expui/toolwindows/debug.svg"),
+        ToolWindowInfo::new("TODO", "TODO", "expui/toolwindows/todo@20x20.svg", Bottom).off_stripe("expui/toolwindows/todo.svg"),
     ]
 }

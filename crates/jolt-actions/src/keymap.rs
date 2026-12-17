@@ -229,6 +229,11 @@ impl ResolvedKeymap {
         self.shortcuts.get(action_id).map(Vec::as_slice).unwrap_or_default()
     }
 
+    /// The ids of the actions with shortcuts.
+    pub fn action_ids(&self) -> impl Iterator<Item = &str> {
+        self.shortcuts.iter().filter(|(_, list)| !list.is_empty()).map(|(id, _)| id.as_str())
+    }
+
     /// Gives each bound action its source's shortcuts where it has none of its own
     /// (`KeymapImpl.getOwnOrBoundShortcuts`).
     pub fn bind(&mut self, bindings: &[(String, String)]) {
