@@ -230,3 +230,15 @@ be rediscovered.
 - **Jolt:** `commit_details::render_in` with `refs_set` false and the viewport's height, from
   `PushDialog::render_details`.
 - **Fork:** hide the empty panels and keep the details at the top.
+
+## Search
+
+### The name matcher splits characters outside the BMP
+
+- **IntelliJ:** `MinusculeMatcherImpl` works on UTF-16 units. A character outside the Basic
+  Multilingual Plane (an emoji, say) is two surrogate halves to it, neither a letter, digit nor cased,
+  and `NameUtilCore.isWordStart` looks at the unit before a letter, so any letter after such a
+  character starts a word.
+- **Jolt:** `jolt_ui::name_matcher` matches on UTF-16 units the same way, reporting fragments as
+  character indexes.
+- **Fork:** match on code points.

@@ -3,7 +3,8 @@
 // - platform/util/base/src/com/intellij/openapi/util/text/NaturalComparator.java
 // - platform/util/base/src/com/intellij/openapi/util/text/Strings.java (compare, charsMatch)
 // - platform/util-rt/src/com/intellij/openapi/util/text/StringUtilRt.java (toUpperCase, toLowerCase)
-// - platform/util/src/com/intellij/openapi/util/text/StringUtil.java (naturalCompare, commonPrefixLength)
+// - platform/util/src/com/intellij/openapi/util/text/StringUtil.java (naturalCompare, commonPrefixLength,
+//   shortenTextWithEllipsis)
 // - platform/editor-ui-api/src/com/intellij/ide/util/treeView/FileNameComparator.java
 
 //! String helpers the IDE's comparators use. They work on UTF-16 code units, as Java's `char`s,
@@ -179,6 +180,22 @@ fn skip_char(s: &[u16], mut start: usize, c: u16) -> usize {
         start += 1;
     }
     start
+}
+
+
+/// `StringUtil.shortenTextWithEllipsis` with the ellipsis symbol: a text longer than `max_length`
+/// (in UTF-16 units, as Java counts) keeps its first `max_length - suffix_length - 1` and last
+/// `suffix_length`, "…" between them.
+pub fn shorten_text_with_ellipsis(text: &str, max_length: usize, suffix_length: usize) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() <= max_length {
+        return text.to_owned();
+    }
+    let prefix = max_length.saturating_sub(suffix_length + 1);
+    let mut out = String::from_utf16_lossy(&units[..prefix]);
+    out.push('\u{2026}');
+    out.push_str(&String::from_utf16_lossy(&units[units.len() - suffix_length..]));
+    out
 }
 
 #[cfg(test)]

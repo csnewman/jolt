@@ -365,9 +365,21 @@ impl Workbench {
     /// name in it (`createOrCheckoutNewBranch`), then the branch created or checked out.
     fn create_new_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let refs = repository.refs().unwrap_or_default();
         let initial = repository.current_branch().unwrap_or_default();
-        let content = cx.new(|cx| crate::new_branch_dialog::NewBranchDialog::new(&initial, &refs, window, cx));
+        self.new_branch_from(repository, "HEAD".into(), "Create New Branch".into(), initial, window, cx);
+    }
+
+    /// `GitBranchesAction`: the Branches popup, centered in the window.
+    fn show_branches_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), window, cx);
+    }
+
+    /// `GitRenameBranchAction`: the branch dialog in its rename mode, then the rename.
+    pub(crate) fn rename_branch(&mut self, repository: jolt_git::Repository, branch: String, has_upstream: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let refs = repository.refs().unwrap_or_default();
+        let mode = crate::new_branch_dialog::Mode::Rename { has_upstream };
+        let content = cx.new(|cx| crate::new_branch_dialog::NewBranchDialog::new(&branch, &refs, mode, window, cx));
         let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
         let focus = content.read(cx).focus(cx);
         let (valid, apply, result) = (content.downgrade(), content.clone(), content.clone());
@@ -377,7 +389,63 @@ impl Workbench {
             do_not_ask: None,
             left_buttons: Vec::new(),
             pack: None,
-            title: "Create New Branch".into(),
+            title: format!("Rename Branch {branch}").into(),
+            content: content.into(),
+            content_size,
+            buttons: vec![
+                jolt_ui::dialog::DialogButton::new("Cancel"),
+                jolt_ui::dialog::DialogButton::default("Rename").enabled_when(move |cx| {
+                    valid.upgrade().is_some_and(|dialog| dialog.read(cx).validation(cx).is_none_or(|validation| validation.warning))
+                }),
+            ],
+            help: false,
+            focus: Some(focus),
+            error: None,
+            before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
+                closed != jolt_ui::dialog::DialogResult::Button(1) || apply.update(cx, |dialog, cx| dialog.apply(cx))
+            })),
+        };
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| {
+                if closed != jolt_ui::dialog::DialogResult::Button(1) {
+                    return;
+                }
+                let dialog = result.read(cx);
+                let action = crate::branch_actions::BranchAction::Rename { old: branch.clone(), new: dialog.name(cx), unset_upstream: dialog.unset_upstream() };
+                crate::branch_actions::run(repository.clone(), action, handle, workbench.clone(), cx);
+            },
+            cx,
+        );
+    }
+
+    /// `createOrCheckoutNewBranch`: the Create New Branch dialog, then the branch made from
+    /// `start` and checked out as the dialog chose.
+    pub(crate) fn new_branch_from(
+        &mut self,
+        repository: jolt_git::Repository,
+        start: String,
+        title: SharedString,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let refs = repository.refs().unwrap_or_default();
+        let mode = crate::new_branch_dialog::Mode::Create;
+        let content = cx.new(|cx| crate::new_branch_dialog::NewBranchDialog::new(&initial, &refs, mode, window, cx));
+        let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
+        let focus = content.read(cx).focus(cx);
+        let (valid, apply, result) = (content.downgrade(), content.clone(), content.clone());
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: None,
+            title,
             content: content.into(),
             content_size,
             buttons: vec![
@@ -406,7 +474,7 @@ impl Workbench {
                 let dialog = result.read(cx);
                 let (name, checkout, reset) = (dialog.name(cx), dialog.checkout(), dialog.overwrite());
                 cx.update_window(handle, |_, window, cx| {
-                    workbench.update(cx, |this, cx| this.branch_from_head(repository, refs, name, checkout, reset, window, cx)).ok();
+                    workbench.update(cx, |this, cx| this.branch_from(repository, refs, name, start, checkout, reset, window, cx)).ok();
                 })
                 .ok();
             },
@@ -414,49 +482,50 @@ impl Workbench {
         );
     }
 
-    /// `GitBranchCheckoutOperation.perform` from `HEAD`: a branch of that name with commits `HEAD`
-    /// lacks is asked about first (`checkLocalHasMoreCommits`).
+    /// `GitBranchCheckoutOperation.perform` from `start`: a branch of that name with commits
+    /// `start` lacks is asked about first (`checkLocalHasMoreCommits`).
     #[allow(clippy::too_many_arguments)]
-    fn branch_from_head(
+    fn branch_from(
         &mut self,
         repository: jolt_git::Repository,
         refs: Vec<jolt_git::Ref>,
         name: String,
+        start: String,
         checkout: bool,
         reset: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        const START: &str = "HEAD";
+        let start_point = start.as_str();
         let local = refs.iter().find(|r| r.kind == jolt_git::RefKind::LocalBranch && crate::new_branch_dialog::same_branch(&r.name, &name));
-        let has_more = local.is_some_and(|local| repository.has_commits_beyond(START, &local.name));
+        let has_more = local.is_some_and(|local| repository.has_commits_beyond(start_point, &local.name));
         if !has_more {
             let operation = match (checkout, reset) {
                 (true, _) => BranchOperation::CheckoutNew { reset },
                 (false, force) => BranchOperation::Create { force },
             };
-            self.run_branch_operation(repository, name, operation, window, cx);
+            self.run_branch_operation(repository, name, start, operation, window, cx);
             return;
         }
         // `performCheckout`/`performCreate`'s questions.
         let (message, options, operations): (String, Vec<SharedString>, Vec<BranchOperation>) = match (checkout, reset) {
             (true, true) => (
-                format!("Local branch '{name}' has commits that do not exist in '{START}'. Rebase '{name}' onto '{START}', or drop local commits?"),
+                format!("Local branch '{name}' has commits that do not exist in '{start_point}'. Rebase '{name}' onto '{start_point}', or drop local commits?"),
                 vec!["Rebase onto Remote".into(), "Drop Local Commits".into(), "Cancel".into()],
                 vec![BranchOperation::Rebase, BranchOperation::CheckoutNew { reset: true }],
             ),
             (true, false) => (
-                format!("Local branch '{name}' has commits that do not exist in '{START}'. Rebase '{name}' onto '{START}', or checkout '{name}'?"),
+                format!("Local branch '{name}' has commits that do not exist in '{start_point}'. Rebase '{name}' onto '{start_point}', or checkout '{name}'?"),
                 vec!["Rebase onto Remote".into(), "Checkout Local Branch".into(), "Cancel".into()],
                 vec![BranchOperation::Rebase, BranchOperation::CheckoutExisting],
             ),
             (false, true) => (
-                format!("Local branch '{name}' has commits that do not exist in '{START}'. Do you want to drop local commits?"),
+                format!("Local branch '{name}' has commits that do not exist in '{start_point}'. Do you want to drop local commits?"),
                 vec!["Drop Local Commits".into(), "Cancel".into()],
                 vec![BranchOperation::Create { force: true }],
             ),
             (false, false) => (
-                format!("Local branch '{name}' has commits that do not exist in '{START}'. Do you want to create a branch in other repositories?"),
+                format!("Local branch '{name}' has commits that do not exist in '{start_point}'. Do you want to create a branch in other repositories?"),
                 vec!["Create".into(), "Cancel".into()],
                 vec![BranchOperation::Create { force: false }],
             ),
@@ -464,7 +533,7 @@ impl Workbench {
         let alert = jolt_ui::alert_dialog::AlertOptions {
             do_not_ask: None,
             help: false,
-            title: format!("Checkout {START}").into(),
+            title: format!("Checkout {start_point}").into(),
             message: message.into(),
             options,
             default: 0,
@@ -478,7 +547,7 @@ impl Workbench {
             move |choice, cx| {
                 let Some(operation) = choice.and_then(|choice| operations.get(choice).copied()) else { return };
                 cx.update_window(handle, |_, window, cx| {
-                    workbench.update(cx, |this, cx| this.run_branch_operation(repository, name, operation, window, cx)).ok();
+                    workbench.update(cx, |this, cx| this.run_branch_operation(repository, name, start.clone(), operation, window, cx)).ok();
                 })
                 .ok();
             },
@@ -492,19 +561,19 @@ impl Workbench {
         &mut self,
         repository: jolt_git::Repository,
         name: String,
+        start: String,
         operation: BranchOperation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        const START: &str = "HEAD";
         let task = {
-            let name = name.clone();
+            let (name, start) = (name.clone(), start.clone());
             cx.background_spawn(async move {
                 match operation {
-                    BranchOperation::CheckoutNew { reset } => repository.checkout_new_branch(&name, START, reset),
+                    BranchOperation::CheckoutNew { reset } => repository.checkout_new_branch(&name, &start, reset),
                     BranchOperation::CheckoutExisting => repository.checkout(&name),
-                    BranchOperation::Create { force } => repository.create_branch(&name, START, force),
-                    BranchOperation::Rebase => repository.rebase(START, &name),
+                    BranchOperation::Create { force } => repository.create_branch(&name, &start, force),
+                    BranchOperation::Rebase => repository.rebase(&start, &name),
                 }
             })
         };
@@ -518,7 +587,7 @@ impl Workbench {
                         window,
                         "git.branch.operation.success",
                         "",
-                        &format!("Checked out new branch {} from {}", code(&name), code(START)),
+                        &format!("Checked out new branch {} from {}", code(&name), code(&start)),
                         cx,
                     ),
                     (BranchOperation::CheckoutExisting, Ok(())) => {
@@ -533,7 +602,7 @@ impl Workbench {
                         let mut notification = Notification::new(
                             crate::git_operations::VCS_NOTIFICATIONS,
                             "Rebase successful",
-                            format!("Checked out {name} and rebased it on {START}"),
+                            format!("Checked out {name} and rebased it on {start}"),
                             jolt_ui::notification_balloon::NotificationType::Information,
                         );
                         notification.display_id = Some("git.rebase.successful".into());
@@ -546,13 +615,10 @@ impl Workbench {
                         notify_error(window, "git.rebase.failed", "Rebase failed", &error.to_string(), cx)
                     }
                     (_, Err(error)) => {
-                        notify_error(window, "git.branch.operation.error", &format!("Could not checkout {START}"), &error.to_string(), cx)
+                        notify_error(window, "git.branch.operation.error", &format!("Could not checkout {start}"), &error.to_string(), cx)
                     }
                 }
-                this.toolbar.branch = jolt_git::Repository::discover(&this.root).and_then(|repository| repository.current_branch()).map(Into::into);
-                this.log_view.update(cx, |log, cx| log.refresh(cx));
-                this.commit_view.update(cx, |view, cx| view.refresh(cx));
-                cx.notify();
+                this.refresh_branch(cx);
             })
             .ok();
         })
@@ -633,6 +699,11 @@ impl Workbench {
     /// its Force Push option, pushes in the background (`GitPushOperation`) and reports the result
     /// (`GitPushResultNotification`).
     fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_branch(None, window, cx);
+    }
+
+    /// The Push dialog for `source`, or the current branch (`GitPushBranchAction`, `VcsPushAction`).
+    pub(crate) fn push_branch(&mut self, source: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         // `DvcsUtil.getShortRepositoryName`: the root's path in the project, or its folder's name.
         let name = repository
@@ -643,7 +714,7 @@ impl Workbench {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
         let root = self.root.clone();
-        let content = cx.new(|cx| crate::push_dialog::PushDialog::new(repository.clone(), root, window, cx));
+        let content = cx.new(|cx| crate::push_dialog::PushDialog::new(repository.clone(), root, source, window, cx));
         let content_size = content.read(cx).preferred_size();
         let options_width = content.read(cx).options_width(window, cx);
         let focus = content.read(cx).focus(cx);
@@ -846,6 +917,18 @@ impl Workbench {
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
     }
 
+    /// After a branch operation: the toolbar's branch, the log and the changes.
+    pub(crate) fn refresh_branch(&mut self, cx: &mut Context<Self>) {
+        self.toolbar.branch = jolt_git::Repository::discover(&self.root).and_then(|repository| repository.current_branch()).map(Into::into);
+        self.refresh_vcs(cx);
+        cx.notify();
+    }
+
+    /// Whether a fetch runs (`GitFetchSupport.isFetchRunning`).
+    pub(crate) fn is_fetching(&self) -> bool {
+        self.fetching
+    }
+
     fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
         self.fetching = fetching;
         self.log_view.update(cx, |log, cx| log.set_fetching(fetching, cx));
@@ -1039,8 +1122,9 @@ impl Workbench {
         );
     }
 
-    /// Runs a file action from a popup menu.
-    fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
+    /// Runs a VCS action that needs no selection, from a menu, a popup or the keyboard; false for
+    /// one it doesn't know.
+    pub(crate) fn perform_vcs_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match id {
             "Git.Fetch" => self.fetch(window, cx),
             "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => self.abort_operation(id, window, cx),
@@ -1051,6 +1135,20 @@ impl Workbench {
             "Vcs.UpdateProject" => self.update_project(window, cx),
             "Git.Pull" => self.pull(window, cx),
             "Git.Merge" => self.merge(window, cx),
+            "Git.Branches" => self.show_branches_popup(window, cx),
+            // `CommonCheckinProjectAction`: the commit tool window, shown and active.
+            "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Runs a file action from a popup menu.
+    fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
+        if self.perform_vcs_action(id, window, cx) {
+            return;
+        }
+        match id {
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {
@@ -1421,6 +1519,20 @@ impl Workbench {
         }
         self.activate(id, window, cx);
         cx.notify();
+    }
+
+    /// `ToolWindow.activate`: shows the tool window if hidden and activates it, never hiding it.
+    fn show_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tool_windows.iter().any(|tw| tw.id == id && tw.visible) {
+            self.activate(id, window, cx);
+            cx.notify();
+        } else {
+            self.stripe_button_clicked(id, window, cx);
+        }
+    }
+
+    fn show_commit_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_tool_window("Commit", window, cx);
     }
 
     fn hide_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1921,17 +2033,11 @@ impl Render for Workbench {
                             this.fetch(window, cx);
                         }
                     }
-                    "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => {
-                        this.abort_operation(&action.id, window, cx)
+                    id => {
+                        if !this.perform_vcs_action(id, window, cx) {
+                            cx.propagate();
+                        }
                     }
-                    "Git.Merge.Commit" => this.merge_commit(window, cx),
-                    "Git.CreateNewBranch" => this.create_new_branch(window, cx),
-                    "Git.Stash" => this.stash(window, cx),
-                    "Vcs.Push" => this.push(window, cx),
-                    "Vcs.UpdateProject" => this.update_project(window, cx),
-                    "Git.Pull" => this.pull(window, cx),
-                    "Git.Merge" => this.merge(window, cx),
-                    _ => cx.propagate(),
                 }
             }))
             .child(self.tool_window_balloon.clone())
@@ -2075,7 +2181,7 @@ fn run_update_from(
 /// `GitPull.perform`: with `--rebase` the update rebasing onto the chosen branch; else `git pull`
 /// (`GitMergeAction.perform`), reported as the update reports what it brought, or what stopped it
 /// (`handleResult`).
-fn run_pull(
+pub(crate) fn run_pull(
     repository: jolt_git::Repository,
     request: crate::pull_dialog::PullRequest,
     handle: gpui::AnyWindowHandle,
@@ -2336,6 +2442,19 @@ pub(crate) fn notify_error(window: &Window, display_id: &str, title: &str, messa
 /// (`NotificationsManagerImpl`), pointing at the tool window's stripe button; in a balloon of its
 /// own when the tool window has no button.
 pub(crate) fn notify_success(window: &Window, display_id: &str, title: &str, message: &str, cx: &mut App) {
+    notify_success_with_links(window, display_id, title, message, Vec::new(), cx);
+}
+
+/// [`notify_success`] with the notification's actions as links under the message
+/// (`NotificationsManagerImpl`'s `TOOL_WINDOW` balloon).
+pub(crate) fn notify_success_with_links(
+    window: &Window,
+    display_id: &str,
+    title: &str,
+    message: &str,
+    links: Vec<jolt_ui::tool_window_balloon::BalloonLink>,
+    cx: &mut App,
+) {
     // A blank message takes the title (`VcsNotifier.createNotification`).
     let (title, message) = if message.trim().is_empty() { ("", title) } else { (title, message) };
     let mut notification =
@@ -2355,7 +2474,7 @@ pub(crate) fn notify_success(window: &Window, display_id: &str, title: &str, mes
     let point = gpui::point(button.right(), button.top() + px((f32::from(button.size.height) as i32 / 2) as f32));
     target
         .tool_window_balloon
-        .update(cx, |balloon, cx| balloon.show(text.into(), jolt_ui::tool_window_balloon::MessageType::Info, Vec::new(), point, cx))
+        .update(cx, |balloon, cx| balloon.show(text.into(), jolt_ui::tool_window_balloon::MessageType::Info, links, point, cx))
         .ok();
 }
 

@@ -530,6 +530,47 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
     true
 }
 
+/// The Branches popup's actions (`GitDefaultBranchesPopupStep.topLevelItems`): its own group's
+/// (`Git.Experimental.Branch.Popup.Actions`), then the branch list's (`Git.Branches.List`), each
+/// presented for the repository, the actions Jolt hasn't ported disabled.
+pub(crate) fn branches_popup_actions(context: &FileContext, cx: &App) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
+    let present_item = |item: &mut MenuItem| present_branches_popup(item, context);
+    (
+        present(ActionGroups::entries("Git.Experimental.Branch.Popup.Actions", cx), &present_item),
+        present(ActionGroups::entries("Git.Branches.List", cx), &present_item),
+    )
+}
+
+fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
+    let Some(vcs) = &context.vcs else { return false };
+    match item.id.as_ref() {
+        // `AbstractCommonUpdateAction.update`: "…" when the options dialog shows first.
+        "Vcs.UpdateProject" => {
+            item.enabled = true;
+            if crate::update_project::show_options(&context.path) {
+                item.text = "Update Project\u{2026}".into();
+            }
+        }
+        // `CommonCheckinProjectAction`, or the staging area's commit (`GitStageCommitAction`).
+        "CheckinProject" => {
+            item.enabled = true;
+            return !vcs.staging;
+        }
+        "Git.Commit.Stage" => {
+            item.enabled = true;
+            return vcs.staging;
+        }
+        // `GitCreateWorkingTreeAction`: its icon only in this popup.
+        "Git.CreateNewWorkingTree" => {
+            item.icon = action_icon("com.intellij.vcs.git.icons.GitIcons.Worktree");
+        }
+        // `GitCheckoutFromInputAction`.
+        "GitCheckoutFromInputAction" => item.text = "Checkout Tag or Revision\u{2026}".into(),
+        _ => return present_git(item, context),
+    }
+    true
+}
+
 /// An icon an action sets in code (`StagingAreaOperation.icon`), by its `AllIcons` field.
 fn action_icon(reference: &str) -> MenuIcon {
     jolt_icons::action_icon(reference).map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()))

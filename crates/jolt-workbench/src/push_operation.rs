@@ -62,7 +62,7 @@ impl Push {
     /// again; anything else ends it.
     fn pushed(self, result: PushRepoResult, attempt: usize, method: Option<UpdateMethod>, updates: Updates, cx: &mut App) {
         let rejected = result.kind == PushResultType::RejectedNoFf;
-        if !rejected || self.force || !self.request.tracked_target || attempt + 1 >= MAX_PUSH_ATTEMPTS {
+        if !rejected || self.force || !self.request.tracked_target || !self.request.current_source || attempt + 1 >= MAX_PUSH_ATTEMPTS {
             self.finish(result, updates, cx);
             return;
         }

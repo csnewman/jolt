@@ -117,12 +117,18 @@ impl PushTarget {
     /// `GitSharedSettings.isBranchProtected`: a pattern of the settings' "Protected branches"
     /// (`master;main` by default) matching the whole name.
     pub(crate) fn is_protected(&self, patterns: &str) -> bool {
-        patterns
-            .split(';')
-            .map(str::trim)
-            .filter(|pattern| !pattern.is_empty())
-            .any(|pattern| regex::Regex::new(&format!("^{pattern}$")).is_ok_and(|pattern| pattern.is_match(&self.branch)))
+        is_branch_protected(&self.branch, patterns)
     }
+}
+
+/// `GitSharedSettings.isBranchProtected`: whether one of the `;`-separated patterns matches the
+/// whole branch name.
+pub(crate) fn is_branch_protected(branch: &str, patterns: &str) -> bool {
+    patterns
+        .split(';')
+        .map(str::trim)
+        .filter(|pattern| !pattern.is_empty())
+        .any(|pattern| regex::Regex::new(&format!("^{pattern}$")).is_ok_and(|pattern| pattern.is_match(branch)))
 }
 
 /// What the dialog decided to push (`PushSpec` with `GitPushOptionsPanel`'s value).
@@ -137,6 +143,8 @@ pub(crate) struct PushRequest {
     pub expected_hash: String,
     /// Whether the target is the branch the source tracks (`pushingToNotTrackedBranch` is not).
     pub tracked_target: bool,
+    /// Whether the source is the current branch (`pushingNotCurrentBranch` is not).
+    pub current_source: bool,
 }
 
 /// A row of the tree: the repository's (its source and target), a commit, or "..." for more.
@@ -153,6 +161,8 @@ pub(crate) struct PushDialog {
     module: PathBuf,
     root_name: String,
     source: Option<String>,
+    /// Whether `source` is the current branch.
+    current_source: bool,
     target: Option<PushTarget>,
     tracked: bool,
     has_remotes: bool,
@@ -180,10 +190,13 @@ pub(crate) struct PushDialog {
 }
 
 impl PushDialog {
-    pub fn new(repository: Repository, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The dialog pushing `source`, or the current branch (`GitPushSource.create`).
+    pub fn new(repository: Repository, root: PathBuf, source: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let module = root.strip_prefix(repository.root()).map(PathBuf::from).unwrap_or_default();
-        let source = repository.current_branch();
+        let current = repository.current_branch();
+        let current_source = source.is_none() || source == current;
+        let source = source.or(current);
         let refs = repository.refs().unwrap_or_default();
         let remotes = repository.remotes().unwrap_or_default();
         let target = source.as_deref().and_then(|source| PushTarget::default_for(source, &refs, &remotes));
@@ -254,6 +267,7 @@ impl PushDialog {
             module,
             root_name,
             source,
+            current_source,
             target,
             tracked,
             has_remotes: !remotes.is_empty(),
@@ -312,6 +326,7 @@ impl PushDialog {
         Some(PushRequest {
             set_upstream: target.new_branch && !self.tracked,
             tracked_target: self.tracked && !target.new_branch,
+            current_source: self.current_source,
             expected_hash: self.remote_hash.clone().unwrap_or_default(),
             source,
             target,

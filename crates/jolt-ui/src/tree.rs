@@ -49,6 +49,9 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// `Popup.separatorInsets`' sides: a separator row's line keeps 8 from the tree's sides.
+const SEPARATOR_INSET: f32 = 8.;
+
 /// `DefaultTreeUI.HORIZONTAL_SELECTION_OFFSET`.
 pub const HORIZONTAL_SELECTION_OFFSET: f32 = 12.;
 /// How far the selection reaches past a long renderer's end (`DefaultTreeUI`'s `rendererRight`).
@@ -203,7 +206,14 @@ pub enum TreeEvent<T> {
     ExpansionChanged(T),
     /// A right click on a row, selected first, or on no row (`PopupHandler`).
     ContextMenu { id: Option<T>, position: Point<Pixels> },
+    /// A popup tree's leaf asked to open its next step with Right (`handleSelect(false)`); a click
+    /// or Enter activates it (`handleSelect(true)`).
+    Opened(T),
 }
+
+/// Whether a row is a separator, and the icon a row draws where its expand control would be.
+type RowCheck<T> = dyn Fn(&T) -> bool;
+type ControlIcon<T> = dyn Fn(&T) -> Option<SharedString>;
 
 pub struct Tree<T: TreeId> {
     roots: Vec<TreeNode<T>>,
@@ -235,6 +245,16 @@ pub struct Tree<T: TreeId> {
     cell_width: Option<Rc<CellWidth<T>>>,
     /// The rows' width at the last render, the widest row's.
     content_width: Option<f32>,
+    /// A popup's tree (`GitBranchesPopupBase`'s): the selection follows the mouse, one click
+    /// expands or opens (`toggleClickCount` 1), and the keys cycle round.
+    popup: bool,
+    /// Rows drawn as separators, which can't be selected (`createTreeSeparator`).
+    separators: Option<Rc<RowCheck<T>>>,
+    /// Icons drawn in rows' control slots (`Control.CUSTOM_CONTROL`).
+    custom_controls: Option<Rc<ControlIcon<T>>>,
+    /// `RenderingUtil.CUSTOM_SELECTION_BACKGROUND` set to the focused selection: painted so
+    /// whatever has the focus.
+    selection_always_focused: bool,
 }
 
 type CellWidth<T> = dyn Fn(&TreeRow<T>, &Window, &App) -> f32;
@@ -299,6 +319,10 @@ impl<T: TreeId> Tree<T> {
             horizontal_scrollbar,
             cell_width: None,
             content_width: None,
+            popup: false,
+            separators: None,
+            custom_controls: None,
+            selection_always_focused: false,
         }
     }
 
@@ -354,6 +378,39 @@ impl<T: TreeId> Tree<T> {
     pub fn style(mut self, style: TreeStyle) -> Self {
         self.style = style;
         self
+    }
+
+    /// A popup's tree, see [`Tree::popup`].
+    pub fn popup(mut self, on: bool) -> Self {
+        self.popup = on;
+        self
+    }
+
+    /// The selection painted as focused whatever has the focus.
+    pub fn selection_always_focused(mut self, on: bool) -> Self {
+        self.selection_always_focused = on;
+        self
+    }
+
+    /// The selected row's top in the window (`getPathBounds`), where a popup's next step shows.
+    pub fn selected_row_top(&self) -> Option<Pixels> {
+        let index = self.selected_index()?;
+        let scroll = f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
+        Some(self.origin.y + px(self.layout.inset_top + index as f32 * self.layout.row_height + scroll))
+    }
+
+    /// Rows `separator` picks are separators.
+    pub fn set_separators(&mut self, separator: impl Fn(&T) -> bool + 'static) {
+        self.separators = Some(Rc::new(separator));
+    }
+
+    /// Rows draw the icon `control` gives in their control slot, leaves too.
+    pub fn set_custom_controls(&mut self, control: impl Fn(&T) -> Option<SharedString> + 'static) {
+        self.custom_controls = Some(Rc::new(control));
+    }
+
+    fn is_separator(&self, id: &T) -> bool {
+        self.separators.as_ref().is_some_and(|separator| separator(id))
     }
 
     pub fn hover_painting(mut self, on: bool) -> Self {
@@ -563,14 +620,43 @@ impl<T: TreeId> Tree<T> {
         }
     }
 
+    /// The next row that can be selected, down or up from `from`; a popup's tree cycles round
+    /// (`TreeAction` skipping separators, `ScrollingUtil` cycling).
+    fn step_from(&self, from: Option<usize>, down: bool) -> Option<usize> {
+        let count = self.rows.len();
+        if count == 0 {
+            return None;
+        }
+        let mut index = from;
+        for _ in 0..count {
+            let next = match (index, down) {
+                (None, true) => 0,
+                (None, false) => count - 1,
+                (Some(i), true) if i + 1 < count => i + 1,
+                (Some(_), true) if self.popup => 0,
+                (Some(i), true) => return from.filter(|_| i + 1 >= count),
+                (Some(0), false) if self.popup => count - 1,
+                (Some(0), false) => return from,
+                (Some(i), false) => i - 1,
+            };
+            if !self.is_separator(&self.rows[next].id) {
+                return Some(next);
+            }
+            index = Some(next);
+        }
+        None
+    }
+
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        let next = self.selected_index().map_or(0, |index| index + 1);
-        self.select_index(next, cx);
+        if let Some(next) = self.step_from(self.selected_index(), true) {
+            self.select_index(next, cx);
+        }
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.selected_index().map_or(0, |index| index.saturating_sub(1));
-        self.select_index(previous, cx);
+        if let Some(previous) = self.step_from(self.selected_index(), false) {
+            self.select_index(previous, cx);
+        }
     }
 
     fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
@@ -586,6 +672,10 @@ impl<T: TreeId> Tree<T> {
         let Some(index) = self.selected_index() else { return };
         let row = self.rows[index].clone();
         if row.leaf {
+            // A popup's leaf opens (its submenu).
+            if self.popup {
+                cx.emit(TreeEvent::Opened(row.id));
+            }
             return;
         }
         if !row.expanded {
@@ -627,8 +717,18 @@ impl<T: TreeId> Tree<T> {
     fn mouse_down(&mut self, index: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let Some(row) = self.rows.get(index).cloned() else { return };
-        self.select(Some(row.id), cx);
-        if event.click_count == 2 {
+        if self.is_separator(&row.id) {
+            return;
+        }
+        self.select(Some(row.id.clone()), cx);
+        if self.popup {
+            // `toggleClickCount` 1: a node toggles, a leaf is chosen.
+            if row.leaf {
+                cx.emit(TreeEvent::Activated(row.id));
+            } else {
+                self.toggle(&row.id, cx);
+            }
+        } else if event.click_count == 2 {
             self.activate(index, cx);
         }
     }
@@ -649,6 +749,19 @@ impl<T: TreeId> Tree<T> {
         let row = self.rows[index].clone();
         let layout = self.layout;
         let height = layout.row_height;
+        // A separator: a line across the row's middle, 8 from the tree's sides
+        // (`Popup.separatorInsets`), whatever the tree's insets.
+        if self.is_separator(&row.id) {
+            let color = theme.color_chain(&["Popup.separatorColor", "Separator.separatorColor"], 0x33353B);
+            return div()
+                .id(("tree-row", index))
+                .relative()
+                .h(px(height))
+                .w_full()
+                .child(div().absolute().left(px(SEPARATOR_INSET)).right(px(SEPARATOR_INSET)).top(px((height / 2.).floor())).h(px(1.)).bg(color))
+                .into_any_element();
+        }
+        let custom_control = self.custom_controls.as_ref().and_then(|control| control(&row.id));
         let selected = self.selected.as_ref() == Some(&row.id);
         let hovered = self.hovered.as_ref() == Some(&row.id);
         let state = CellState {
@@ -713,7 +826,18 @@ impl<T: TreeId> Tree<T> {
                 }
                 TreeStyle::Wide => row_element.bg(background),
             })
-            .when(self.style == TreeStyle::Default && !row.leaf, |row_element| {
+            // `Control.CUSTOM_CONTROL`: the row's own icon in the control's slot.
+            .when_some(custom_control.clone(), |row_element, path| {
+                row_element.child(
+                    div()
+                        .absolute()
+                        .left(px(layout.control_x(row.depth.max(1))))
+                        .top(px(((height as i32 - CONTROL_WIDTH) / 2) as f32))
+                        .size(px(CONTROL_WIDTH as f32))
+                        .child(icon(path)),
+                )
+            })
+            .when(self.style == TreeStyle::Default && !row.leaf && custom_control.is_none(), |row_element| {
                 let path = if row.expanded { general::CHEVRON_DOWN } else { general::CHEVRON_RIGHT };
                 row_element.child(
                     div()
@@ -735,6 +859,10 @@ impl<T: TreeId> Tree<T> {
             })
             .child(div().absolute().top_0().bottom_0().left(px(renderer_x)).right_0().child(cell))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                // A popup's selection follows the mouse.
+                if *hovered && this.popup && this.selected.as_ref() != Some(&hover_id) {
+                    this.select(Some(hover_id.clone()), cx);
+                }
                 if *hovered {
                     this.hovered = Some(hover_id.clone());
                 } else if this.hovered.as_ref() == Some(&hover_id) {
@@ -764,7 +892,13 @@ fn find<'a, T: PartialEq>(nodes: &'a [TreeNode<T>], id: &T) -> Option<&'a TreeNo
 
 impl<T: TreeId> Render for Tree<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = if self.always_focused { window.is_window_active() } else { self.focus_handle.contains_focused(window, cx) };
+        let focused = if self.selection_always_focused {
+            true
+        } else if self.always_focused {
+            window.is_window_active()
+        } else {
+            self.focus_handle.contains_focused(window, cx)
+        };
         let theme = cx.theme();
         let foreground = tree::foreground(theme);
         let layout = self.layout;

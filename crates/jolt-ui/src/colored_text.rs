@@ -1,5 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/platform-api/src/com/intellij/ui/SimpleColoredComponent.java.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/SimpleColoredComponent.java
+// - platform/util/ui/src/com/intellij/util/ui/UIUtil.java (drawSearchMatch)
 
 //! Text in fragments of their own weight and color, with an icon before them, as
 //! `SimpleColoredComponent` (and so `ColoredTreeCellRenderer` and `ColoredListCellRenderer`)
@@ -32,15 +34,22 @@ pub struct Fragment {
     pub color: Hsla,
     /// `STYLE_UNDERLINE`, as a link's text has it.
     pub underline: bool,
+    /// `STYLE_SEARCH_MATCH`: a speed search's match, painted over its highlight in dark text.
+    pub search_match: bool,
 }
 
 impl Fragment {
     pub fn new(text: impl Into<SharedString>, color: Hsla) -> Self {
-        Self { text: text.into(), weight: FontWeight::NORMAL, color, underline: false }
+        Self { text: text.into(), weight: FontWeight::NORMAL, color, underline: false, search_match: false }
     }
 
     pub fn bold(text: impl Into<SharedString>, color: Hsla) -> Self {
-        Self { text: text.into(), weight: FontWeight::SEMIBOLD, color, underline: false }
+        Self { text: text.into(), weight: FontWeight::SEMIBOLD, color, underline: false, search_match: false }
+    }
+
+    pub fn search_match(mut self, search_match: bool) -> Self {
+        self.search_match = search_match;
+        self
     }
 
     pub fn underline(mut self, underline: bool) -> Self {
@@ -158,16 +167,30 @@ impl ColoredCell {
 }
 
 impl RenderOnce for ColoredCell {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(self.height as i32);
         let text_x = Self::text_x_after(self.ipad.0, self.icon.is_some());
         let icon_y = ((self.height as i32 - ICON_SIZE as i32) / 2) as f32;
+        // The second pass: each search match's highlight, its text then drawn over it
+        // (`JBColor(Gray._50, Gray._0)`).
+        let match_color = if theme.is_dark() { gpui::black() } else { gpui::rgb(0x323232).into() };
+        let mut highlights = Vec::new();
+        let mut x = text_x;
+        for fragment in &mut self.fragments {
+            let width = fragments_width(std::slice::from_ref(fragment), window, cx);
+            if fragment.search_match {
+                highlights.extend(search_match(x, x + width, self.height as i32, window.scale_factor(), cx));
+                fragment.color = match_color;
+            }
+            x += width;
+        }
         div()
             .relative()
             .size_full()
             .when_some(self.icon, |cell, path| cell.child(div().absolute().left(px(self.ipad.0)).top(px(icon_y)).child(icon(path))))
+            .children(highlights)
             .child(
                 fragments(self.fragments, window, cx)
                     .absolute()
@@ -176,4 +199,35 @@ impl RenderOnce for ColoredCell {
                     .line_height(metrics.line_height()),
             )
     }
+}
+
+/// `UIUtil.drawSearchMatch` from `start` to `end` in a component `height` tall: on a HiDPI screen
+/// a rounded box 2 in from the top and bottom; otherwise a box from 3 down, and where it is wider
+/// than 4, its ends drawn a pixel out and shaded, and its top and bottom rows shaded.
+pub fn search_match(start: f32, end: f32, height: i32, scale: f32, cx: &App) -> Vec<gpui::AnyElement> {
+    use gpui::IntoElement as _;
+    let theme = cx.theme();
+    // The gradient runs from `SearchMatch.startBackground` to `endBackground`, which the themes
+    // set alike.
+    let color = theme.color_chain(&["SearchMatch.startBackground", "SearchMatch.startColor"], 0xFFEAA2);
+    let block = |x: f32, y: f32, w: f32, h: f32, color: Hsla| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(color).into_any_element();
+    if scale > 1. {
+        // `RoundRectangle2D` with an arc of 5.
+        return vec![div().absolute().left(px(start)).top(px(2.)).w(px(end - start)).h(px((height - 4) as f32)).rounded(px(2.5)).bg(color).into_any_element()];
+    }
+    let (start_x, end_x) = (start as i32 as f32, end as i32 as f32);
+    let h = height as f32;
+    let mut parts = vec![block(start_x, 3., end_x - start_x, h - 5., color)];
+    if end - start > 4. {
+        let shade = gpui::Rgba { r: 100. / 255., g: 100. / 255., b: 100. / 255., a: 50. / 255. }.into();
+        for x in [start_x - 1., end_x] {
+            // `LinePainter2D.paint` from 4 to `height - 4`, both ends drawn.
+            parts.push(block(x, 4., 1., h - 7., color));
+            parts.push(block(x, 4., 1., h - 7., shade));
+        }
+        for y in [3., h - 3.] {
+            parts.push(block(start_x, y, end_x - start_x, 1., shade));
+        }
+    }
+    parts
 }

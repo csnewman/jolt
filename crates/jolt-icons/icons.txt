@@ -162,3 +162,6 @@ platform/icons/src/expui/status/warning.svg
 platform/icons/src/expui/status/error.svg
 platform/icons/src/expui/general/chevronUp.svg
 platform/icons/src/expui/general/previewHorizontally.svg
+platform/dvcs-impl/shared/resources/icons/new/changesPush@12x12.svg
+platform/dvcs-impl/shared/resources/icons/new/changesUpdate@12x12.svg
+platform/icons/src/expui/nodes/starEmpty.svg

@@ -7,7 +7,8 @@
 //! The Create New Branch dialog (`GitNewBranchDialog` as `createOrCheckoutNewBranch` opens it):
 //! the name in a one-line editor field, cleaned up as it is typed, and whether to check the
 //! branch out or overwrite one of that name. The name is checked when Create is pressed, the error
-//! then showing on the field until it is fixed.
+//! then showing on the field until it is fixed. `GitRenameBranchAction` opens the same dialog to
+//! rename a branch, with only the option to unset its upstream.
 
 use std::cell::Cell as StdCell;
 use std::rc::Rc;
@@ -24,6 +25,16 @@ use jolt_ui::validation_popup::ValidationTooltip;
 const NAME_LABEL: &str = "Branch Name:";
 const CHECKOUT: &str = "Checkout branch";
 const OVERWRITE: &str = "Overwrite existing branch";
+const UNSET_UPSTREAM: &str = "Unset upstream branch";
+
+/// What the dialog is for (`GitBranchOperationType`), which picks its options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// `showCheckOutOption` and `showResetOption`.
+    Create,
+    /// `RENAME`, with `showUnsetUpstreamOption` when the branch has an upstream.
+    Rename { has_upstream: bool },
+}
 /// `HEAD`, which no branch may be named.
 const HEAD: &str = "HEAD";
 
@@ -36,8 +47,10 @@ pub(crate) struct Validation {
 
 pub(crate) struct NewBranchDialog {
     field: Entity<EditorTextField>,
+    mode: Mode,
     checkout: bool,
     overwrite: bool,
+    unset_upstream: bool,
     local_branches: Vec<String>,
     remote_branches: Vec<String>,
     /// The local branches' folders (`collectDirectories`): `a` and `a/b` of `a/b/c`.
@@ -58,7 +71,7 @@ pub(crate) fn same_branch(a: &str, b: &str) -> bool {
 }
 
 impl NewBranchDialog {
-    pub fn new(initial_name: &str, refs: &[jolt_git::Ref], window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(initial_name: &str, refs: &[jolt_git::Ref], mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| EditorTextField::new(initial_name, window, cx));
         // The name starts selected (`selectAll`).
         let editor = field.read(cx).editor().clone();
@@ -94,8 +107,10 @@ impl NewBranchDialog {
         }
         Self {
             field,
+            mode,
             checkout: true,
             overwrite: false,
+            unset_upstream: false,
             local_branches,
             remote_branches: names(jolt_git::RefKind::RemoteBranch),
             local_directories,
@@ -116,6 +131,10 @@ impl NewBranchDialog {
 
     pub fn overwrite(&self) -> bool {
         self.overwrite
+    }
+
+    pub fn unset_upstream(&self) -> bool {
+        self.unset_upstream
     }
 
     pub fn focus(&self, cx: &App) -> FocusHandle {
@@ -143,9 +162,13 @@ impl NewBranchDialog {
         if self.local_directories.contains(&name) {
             return error(format!("Branch name {name} conflicts with local branch directory with the same name"));
         }
-        // `conflictsWithLocalBranch`: unless overwritten, with the reset option's advice.
+        // `conflictsWithLocalBranch`: unless overwritten, with the reset option's advice where
+        // there is one.
         if self.conflicting_local(&name) && !self.overwrite {
-            return error(format!("Branch name {name} already exists.<br>Change the name or overwrite existing branch"));
+            return match self.mode {
+                Mode::Create => error(format!("Branch name {name} already exists.<br>Change the name or overwrite existing branch")),
+                Mode::Rename { .. } => error(format!("Branch name {name} already exists")),
+            };
         }
         None
     }
@@ -181,6 +204,22 @@ impl NewBranchDialog {
             .child(canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
         let field_cell = Cell::new(field, field_width, field_height, Padding::all(padding), Some(baseline));
         let this = cx.weak_entity();
+        if let Mode::Rename { has_upstream } = self.mode {
+            // `row("")` holds only the unset upstream option, where the branch has an upstream.
+            let options = if has_upstream {
+                let unset = CheckBox::new("new-branch-unset-upstream", UNSET_UPSTREAM, self.unset_upstream).on_toggle(move |checked, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.unset_upstream = checked;
+                        cx.notify();
+                    })
+                    .ok();
+                });
+                vec![Cell::checkbox(unset, CheckBox::width(UNSET_UPSTREAM, window, cx))]
+            } else {
+                Vec::new()
+            };
+            return vec![Row::labeled(NAME_LABEL, vec![field_cell]), Row::labeled("", options)];
+        }
         let checkout = CheckBox::new("new-branch-checkout", CHECKOUT, self.checkout).on_toggle({
             let this = this.clone();
             move |checked, _, cx| {

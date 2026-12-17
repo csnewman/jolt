@@ -60,7 +60,7 @@ impl ProjectView {
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
             TreeEvent::Activated(path) => cx.emit(OpenFile(path.clone())),
             TreeEvent::ContextMenu { id, position } => cx.emit(ShowContextMenu { path: id.clone(), position: *position }),
-            TreeEvent::SelectionChanged(_) => {}
+            TreeEvent::SelectionChanged(_) | TreeEvent::Opened(_) => {}
         })
         .detach();
         // Files take their status's color as version control refreshes (`FileStatusListener`).

@@ -54,11 +54,27 @@ pub struct SearchFieldWithExtension {
     placeholder: SharedString,
     history: bool,
     extension: Vec<AnyElement>,
+    editor: Option<gpui::Entity<crate::text_field::TextField>>,
+    background: Option<gpui::Hsla>,
 }
 
 impl SearchFieldWithExtension {
     pub fn new(placeholder: impl Into<SharedString>) -> Self {
-        Self { placeholder: placeholder.into(), history: false, extension: Vec::new() }
+        Self { placeholder: placeholder.into(), history: false, extension: Vec::new(), editor: None, background: None }
+    }
+
+    /// The field's text editor (`SearchTextField.getTextEditor`): typed into in the text area, the
+    /// placeholder showing while it is empty, and the clear icon after the text while it isn't.
+    pub fn editor(mut self, editor: gpui::Entity<crate::text_field::TextField>) -> Self {
+        self.editor = Some(editor);
+        self
+    }
+
+    /// `SearchFieldWithExtension(field, bgColor)`: a background of its own, where the text field's
+    /// is the default (`fixedBackground`).
+    pub fn background(mut self, background: gpui::Hsla) -> Self {
+        self.background = Some(background);
+        self
     }
 
     /// Whether the field keeps a search history, which its icon's arrow opens.
@@ -80,13 +96,33 @@ impl RenderOnce for SearchFieldWithExtension {
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let border = theme.color_or("Component.borderColor", 0x40434A);
         // `DarculaSearchFieldWithExtensionBorder`: the text field's background inside the border.
-        let background = theme.color_opt("TextField.background");
+        let background = self.background.or_else(|| theme.color_opt("TextField.background"));
         let radius = px(theme.int("Component.arc", 8) as f32 / 2.);
         let info = crate::current_theme::window::info_foreground(theme);
         // The field has no insets of its own; the box's border runs in its content insets.
         let search = Extension::search(self.history);
-        let layout = field_extensions::layout(0., FIELD_HEIGHT, 0., margins(), std::slice::from_ref(&search));
+        let text = self.editor.as_ref().map(|editor| editor.read(cx).text().to_owned()).unwrap_or_default();
+        // `SearchTextField`'s clear extension, while there is text to clear.
+        let clear = self.editor.clone().map(|editor| {
+            Extension::clear(!text.is_empty(), move |window, cx| {
+                editor.update(cx, |editor, cx| editor.set_text("", cx));
+                window.focus(&gpui::Focusable::focus_handle(editor.read(cx), cx), cx);
+            })
+        });
+        let extensions: Vec<Extension> = std::iter::once(search.clone()).chain(clear.clone()).collect();
+        let layout = field_extensions::layout(0., FIELD_HEIGHT, 0., margins(), &extensions);
         let holder = layout.holders[0];
+        let margins = margins();
+        let editor = self.editor.clone().map(|editor| {
+            div()
+                .absolute()
+                .left(px(layout.text_left))
+                .right(px(layout.text_right))
+                .top(margins.top)
+                .bottom(margins.bottom)
+                .child(editor)
+        });
+        let clear_holder = clear.as_ref().and_then(|clear| field_extensions::render_holder("search-clear", clear, layout.holders[1]));
         div().size_full().p(px(BORDER_INSET)).child(
             div()
                 .size_full()
@@ -103,7 +139,9 @@ impl RenderOnce for SearchFieldWithExtension {
                         .h_full()
                         .overflow_hidden()
                         .children(field_extensions::render_holder("search-icon", &search, holder))
-                        .child(
+                        .children(editor)
+                        .children(clear_holder)
+                        .when(text.is_empty(), |field| field.child(
                             div()
                                 .absolute()
                                 // The empty text (`TextComponentEmptyText`, a `StatusText`) as
@@ -116,7 +154,7 @@ impl RenderOnce for SearchFieldWithExtension {
                                 .whitespace_nowrap()
                                 .text_color(info)
                                 .child(self.placeholder),
-                        ),
+                        )),
                 )
                 .child(div().flex_none().h_full().flex().items_center().children(self.extension)),
         )

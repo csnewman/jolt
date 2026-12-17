@@ -23,6 +23,7 @@
 // - plugins/git4idea/backend/src/stash/GitStashChangesSaver.java
 // - plugins/git4idea/backend/src/stash/GitStashUtils.kt
 // - platform/vcs-impl/src/com/intellij/vcs/VcsLocaleHelper.kt
+// - plugins/git4idea/backend/src/repo/GitRecentCheckoutBranches.kt
 // - plugins/git4idea/backend/src/commands/GitImplBase.java (looksLikeProgress)
 
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
@@ -275,6 +276,13 @@ pub enum UpdateFailure {
     LocalChangesOverwritten(Vec<String>),
     /// Untracked files would be overwritten.
     UntrackedOverwritten,
+    Error(String),
+}
+
+/// Why `git branch -d` failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeleteFailure {
+    NotFullyMerged,
     Error(String),
 }
 
@@ -951,6 +959,73 @@ impl Repository {
         let mut command = self.git();
         command.arg("merge").args(options).arg(branch);
         update_outcome(command.output(), &["Automatic merge failed; fix conflicts and then commit the result"])
+    }
+
+    /// `collectRecentCheckoutBranches`: the branches the last 50 checkouts in the reflog moved to,
+    /// newest first, each once, that still exist (`branch` tells which do).
+    pub fn recent_checkouts(&self, exists: impl Fn(&str) -> bool) -> Vec<String> {
+        let Ok(output) = self.run(self.git().args(["reflog", "--max-count", "50", "--grep-reflog", "checkout:", "--"])) else {
+            return Vec::new();
+        };
+        let mut branches: Vec<String> = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let Some(index) = line.rfind(" to ").filter(|index| *index > 0) else { continue };
+            let name = &line[index + 4..];
+            if exists(name) && !branches.iter().any(|known| known == name) {
+                branches.push(name.to_owned());
+            }
+        }
+        branches
+    }
+
+    /// The commits each local branch and its upstream don't share (`GitInOutStateHolder`'s
+    /// counters), by branch: incoming (on the upstream only) and outgoing (on the branch only), as
+    /// git tracks them against the remote branches it last fetched.
+    pub fn in_out_counts(&self) -> std::collections::HashMap<String, (usize, usize)> {
+        let Ok(output) = self.run(self.git().args(["for-each-ref", "--format=%(refname:short)%1f%(upstream:track,nobracket)", "refs/heads"])) else {
+            return Default::default();
+        };
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (name, track) = line.split_once('\u{1f}')?;
+                let count = |label: &str| {
+                    track.split(", ").find_map(|part| part.strip_prefix(label)).and_then(|count| count.trim().parse().ok()).unwrap_or(0)
+                };
+                let (incoming, outgoing) = (count("behind "), count("ahead "));
+                (incoming + outgoing > 0).then(|| (name.to_owned(), (incoming, outgoing)))
+            })
+            .collect()
+    }
+
+    /// `GitImpl.renameBranch`: `git branch -m <old> <new>`.
+    pub fn rename_branch(&self, old: &str, new: &str) -> Result<()> {
+        self.run(self.git().args(["branch", "-m", old, new]))?;
+        Ok(())
+    }
+
+    /// `GitImpl.unsetUpstream`: `git branch --unset-upstream <branch>`.
+    pub fn unset_upstream(&self, branch: &str) -> Result<()> {
+        self.run(self.git().args(["branch", "--unset-upstream", branch]))?;
+        Ok(())
+    }
+
+    /// `GitImpl.branchDelete`: `git branch -d` (or `-D` when forced); whether git refused because
+    /// the branch is not fully merged (`GitSimpleEventDetector.BRANCH_NOT_FULLY_MERGED`).
+    pub fn delete_branch(&self, name: &str, force: bool) -> std::result::Result<(), DeleteFailure> {
+        let output = self
+            .git()
+            .args(["branch", if force { "-D" } else { "-d" }, name])
+            .output()
+            .map_err(|error| DeleteFailure::Error(format!("cannot run git: {error}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("is not fully merged") {
+            return Err(DeleteFailure::NotFullyMerged);
+        }
+        Err(DeleteFailure::Error(stderr.lines().filter(|line| !is_progress_line(line)).collect::<Vec<_>>().join("\n")))
     }
 
     /// `git merge-base`, the commit two revisions share.

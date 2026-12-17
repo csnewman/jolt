@@ -140,11 +140,26 @@ pub struct ActionToolbar {
     items: Vec<Item>,
     height: f32,
     vertical: bool,
+    /// The left and right insets, where the owner sets the toolbar's border.
+    insets_x: Option<(f32, f32)>,
 }
 
 impl ActionToolbar {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), items: Vec::new(), height: HEIGHT, vertical: false }
+        Self { id: id.into(), items: Vec::new(), height: HEIGHT, vertical: false, insets_x: None }
+    }
+
+    /// A horizontal toolbar whose owner sets its border (`component.border`), in place of the
+    /// toolbar insets: `left` and `right` across it, none along.
+    pub fn insets_x(mut self, left: f32, right: f32) -> Self {
+        self.insets_x = Some((left, right));
+        self
+    }
+
+    /// The width the items take with the insets, laid out in full.
+    pub fn preferred_width(&self) -> f32 {
+        let (left, right) = self.insets_x.unwrap_or((INSET_X, INSET_X));
+        left + right + self.items.iter().map(Item::length).sum::<f32>()
     }
 
     /// A vertical toolbar (`SwingConstants.VERTICAL`), as tall as its panel.
@@ -210,7 +225,10 @@ impl RenderOnce for ActionToolbar {
         let bounds = state.read(cx).bounds;
         let visible = match bounds {
             Some(bounds) if vertical => Self::visible_count(left, f32::from(bounds.size.height) - 2. * INSET_Y - right_length),
-            Some(bounds) => Self::visible_count(left, f32::from(bounds.size.width) - 2. * INSET_X - right_length),
+            Some(bounds) => {
+                let (inset_left, inset_right) = self.insets_x.unwrap_or((INSET_X, INSET_X));
+                Self::visible_count(left, f32::from(bounds.size.width) - inset_left - inset_right - right_length)
+            }
             None => left.len(),
         };
         let overflows = visible < left.len();
@@ -246,7 +264,8 @@ impl RenderOnce for ActionToolbar {
         row.extend(right);
         let measured = state.clone();
         let height = self.height;
-        let toolbar = div().relative().overflow_hidden().flex_none().px(px(INSET_X)).flex();
+        let (inset_left, inset_right) = self.insets_x.unwrap_or((INSET_X, INSET_X));
+        let toolbar = div().relative().overflow_hidden().flex_none().pl(px(inset_left)).pr(px(inset_right)).flex();
         let toolbar = if vertical {
             toolbar.w(px(VERTICAL_WIDTH)).h_full().min_h_0().py(px(INSET_Y)).flex_col().items_center()
         } else {

@@ -113,6 +113,8 @@ pub struct ListStyle {
     pub keep_open: bool,
     /// The popup fills a window of its own, rather than lying over its owner's window.
     pub own_window: bool,
+    /// A step of a popup that has a parent (`WizardPopup`'s child): Left closes it, as Escape does.
+    pub nested: bool,
 }
 
 /// A row renderer built on `SimpleColoredComponent`: its icon gap, and the room before the items'
@@ -207,6 +209,8 @@ impl ListPopup {
                 }
             }
             "escape" => cx.emit(ListPopupEvent::Dismissed),
+            // `WizardPopup.goBack`.
+            "left" if self.style.nested => cx.emit(ListPopupEvent::Dismissed),
             _ => return,
         }
         cx.stop_propagation();
