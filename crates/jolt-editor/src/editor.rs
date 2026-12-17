@@ -4,6 +4,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorCaretPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (caret metrics)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (line numbers, separator)
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorCopyPastProvider.java
 
 //! A text editor: the gutter with line numbers, then the text, painted for the visible lines only
 //! so the cost does not grow with the file.
@@ -113,6 +114,18 @@ pub struct Position {
     pub line: usize,
     /// A character index into the line.
     pub column: usize,
+}
+
+/// The parts of the focused editor's state used by Edit menu presentations. A caret
+/// blink or a move within a selection must not rebuild the native menu bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditMenuState {
+    pub selection: bool,
+    pub undo: bool,
+    pub redo: bool,
+    pub multiple_lines: bool,
+    pub searching: bool,
+    pub in_search_field: bool,
 }
 
 /// What an editor tells its owner.
@@ -776,6 +789,22 @@ impl Editor {
         text
     }
 
+    pub fn edit_menu_state(&self, window: &Window, cx: &App) -> Option<EditMenuState> {
+        let in_search_field = self.search_bar.as_ref().is_some_and(|bar| bar.read(cx).is_focused(window, cx));
+        if !in_search_field && !self.focus_handle.is_focused(window) {
+            return None;
+        }
+        let selection = self.selection();
+        Some(EditMenuState {
+            in_search_field,
+            selection: selection.is_some(),
+            undo: !self.undo.is_empty(),
+            redo: !self.redo.is_empty(),
+            multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
+            searching: self.search.is_some(),
+        })
+    }
+
     /// The selected range, start before end, if anything is selected.
     pub fn selection(&self) -> Option<(Position, Position)> {
         let anchor = self.anchor?;
@@ -1150,7 +1179,7 @@ impl Editor {
                 self.move_caret(end, cx);
                 return;
             }
-            "$Copy" => {
+            "$Copy" | "CopyAsPlainText" => {
                 // Without a selection IntelliJ copies the caret's line with its break.
                 let (start, end) = selection.unwrap_or_else(|| self.line_range(line));
                 let text =
@@ -1168,7 +1197,7 @@ impl Editor {
                 self.edit(start, end, "", false, cx);
                 return;
             }
-            "$Paste" => {
+            "$Paste" | "EditorPasteSimple" => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     let (start, end) = self.selected_chars();
                     self.edit(start, end, &text, false, cx);
@@ -1183,14 +1212,14 @@ impl Editor {
                 self.redo(cx);
                 return;
             }
-            "EditorBackSpace" | "EditorDelete" | "EditorDeleteToWordStart" | "EditorDeleteToWordEnd" => {
+            "$Delete" | "EditorBackSpace" | "EditorDelete" | "EditorDeleteToWordStart" | "EditorDeleteToWordEnd" => {
                 let (start, end) = self.selected_chars();
                 let (start, end) = if start != end {
                     (start, end)
                 } else {
                     match base {
                         "EditorBackSpace" => (start.saturating_sub(1), start),
-                        "EditorDelete" => (start, (start + 1).min(self.document.len_chars())),
+                        "$Delete" | "EditorDelete" => (start, (start + 1).min(self.document.len_chars())),
                         "EditorDeleteToWordStart" => (self.char_index(self.previous_word(self.caret)), start),
                         _ => (start, self.char_index(self.next_word(self.caret))),
                     }

@@ -1,3 +1,10 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorCopyPastProvider.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/DuplicateAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/AbstractPermuteLinesHandler.java
+// - platform/lang-impl/src/com/intellij/openapi/editor/richcopy/CopyAsPlainTextAction.java
+
 //! The main menu's presentation of the workbench's actions (`AnAction.update` with the main
 //! menu's data context): what the active project's repository allows, read when a project window
 //! becomes active or its repository changes, after which the app rebuilds its menu bar.
@@ -13,6 +20,7 @@ use crate::context_menus::FileContext;
 /// The active project's root and what the menu's actions see there.
 #[derive(Default)]
 struct MainMenuContext {
+    editor: Option<jolt_editor::EditMenuState>,
     root: Option<PathBuf>,
     context: Option<Rc<FileContext>>,
 }
@@ -33,7 +41,13 @@ pub struct MenuPresentation {
 
 /// The presentation of an action the workbench runs, or none for one it doesn't know.
 pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
-    let context = cx.try_global::<MainMenuContext>()?.context.clone()?;
+    let state = cx.try_global::<MainMenuContext>()?;
+    if let Some(editor) = state.editor
+        && let Some(item) = present_edit_menu(id, text, editor)
+    {
+        return Some(item);
+    }
+    let context = state.context.as_ref()?;
     let mut item = MenuItem {
         id: id.to_owned().into(),
         text: text.to_owned().into(),
@@ -42,8 +56,44 @@ pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         icon: MenuIcon::None,
         submenu: None,
     };
-    let visible = crate::context_menus::present_main_menu(&mut item, &context)?;
+    let visible = crate::context_menus::present_main_menu(&mut item, context)?;
     Some(MenuPresentation { visible, enabled: item.enabled, text: item.text.to_string() })
+}
+
+fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -> Option<MenuPresentation> {
+    if editor.in_search_field && !matches!(id, "Find" | "Replace" | "FindNext" | "FindPrevious" | "$Paste" | "$SelectAll") {
+        return None;
+    }
+    let mut item = MenuPresentation { visible: true, enabled: true, text: text.to_owned() };
+    match id {
+        "$Undo" => item.enabled = editor.undo,
+        "$Redo" => item.enabled = editor.redo,
+        // EditorCopyPastProvider allows cutting and copying the current line too.
+        "$Copy" | "$Cut" | "$Paste" | "EditorPasteSimple" | "$Delete" | "$SelectAll" | "Find" | "Replace" | "EditorToggleCase" => {}
+        "CopyAsPlainText" => item.visible = editor.selection,
+        "FindNext" | "FindPrevious" => item.enabled = editor.searching,
+        "EditorDuplicate" => {
+            // EditorBundle action.duplicate.selection / action.duplicate.line
+            item.text = if editor.selection { "Duplicate Selection" } else { "Duplicate Line" }.into();
+        }
+        "EditorSortLines" | "EditorReverseLines" => item.enabled = editor.multiple_lines,
+        _ => return None,
+    }
+    Some(item)
+}
+
+pub(crate) fn set_editor(editor: Option<jolt_editor::EditMenuState>, cx: &mut App) {
+    let state = cx.default_global::<MainMenuContext>();
+    if state.editor != editor {
+        state.editor = editor;
+        rebuild(cx);
+    }
+}
+
+fn rebuild(cx: &mut App) {
+    if let Some(refresh) = cx.try_global::<RefreshMenus>().map(|refresh| refresh.0.clone()) {
+        refresh(cx);
+    }
 }
 
 /// Reads the project's repository state in the background, then has the menu bar rebuilt.
@@ -59,10 +109,41 @@ pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
             let state = cx.default_global::<MainMenuContext>();
             state.root = Some(root);
             state.context = Some(Rc::new(context));
-            if let Some(refresh) = cx.try_global::<RefreshMenus>().map(|refresh| refresh.0.clone()) {
-                refresh(cx);
-            }
+            rebuild(cx);
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_actions_follow_selection_and_history() {
+        let mut state = jolt_editor::EditMenuState {
+            selection: false,
+            undo: false,
+            redo: true,
+            multiple_lines: true,
+            searching: false,
+            in_search_field: false,
+        };
+        let item = |id, state| present_edit_menu(id, "", state).unwrap();
+        assert_eq!(item("EditorDuplicate", state).text, "Duplicate Line");
+        assert!(item("$Cut", state).enabled);
+        assert!(!item("$Undo", state).enabled);
+        assert!(item("$Redo", state).enabled);
+        assert!(!item("CopyAsPlainText", state).visible);
+        assert!(item("EditorSortLines", state).enabled);
+        state.selection = true;
+        state.multiple_lines = false;
+        assert_eq!(item("EditorDuplicate", state).text, "Duplicate Selection");
+        assert!(item("CopyAsPlainText", state).visible);
+        assert!(!item("EditorReverseLines", state).enabled);
+        state.in_search_field = true;
+        state.searching = true;
+        assert!(item("FindNext", state).enabled);
+        assert!(present_edit_menu("EditorDuplicate", "", state).is_none());
+    }
 }

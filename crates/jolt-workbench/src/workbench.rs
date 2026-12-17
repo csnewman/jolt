@@ -104,6 +104,9 @@ impl Workbench {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 crate::main_menu::refresh(this.root.clone(), cx);
+                crate::main_menu::set_editor(this.editors.read(cx).edit_menu_state(window, cx), cx);
+            } else {
+                crate::main_menu::set_editor(None, cx);
             }
         })
         .detach();
@@ -162,7 +165,19 @@ impl Workbench {
                 this.show_file_menu(path.clone(), event.position, window, cx);
             }
         });
-        let editors_changed = cx.observe(&editors, |_, _, cx| cx.notify());
+        // Leaving the find bar can move focus straight to another tool window.
+        cx.on_focus_out(&editors.focus_handle(cx), window, |_, _, window, cx| {
+            if window.is_window_active() {
+                crate::main_menu::set_editor(None, cx);
+            }
+        })
+        .detach();
+        let editors_changed = cx.observe_in(&editors, window, |_, editors, window, cx| {
+            if window.is_window_active() {
+                crate::main_menu::set_editor(editors.read(cx).edit_menu_state(window, cx), cx);
+            }
+            cx.notify();
+        });
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
         let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {

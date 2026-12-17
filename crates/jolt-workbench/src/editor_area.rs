@@ -236,6 +236,11 @@ impl EditorArea {
         cx.notify();
     }
 
+    pub(crate) fn edit_menu_state(&self, window: &Window, cx: &App) -> Option<jolt_editor::EditMenuState> {
+        let TabContent::Editor(editor) = &self.tabs.get(self.active?)?.content else { return None };
+        editor.read(cx).edit_menu_state(window, cx)
+    }
+
     /// The caret position widget's text for the active editor.
     pub fn position_text(&self, cx: &App) -> Option<String> {
         match &self.tabs.get(self.active?)?.content {

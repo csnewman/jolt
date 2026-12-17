@@ -111,6 +111,10 @@ impl SearchBar {
         px(TOP * 2. + ROW * if self.replace_mode { 2. } else { 1. })
     }
 
+    pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).is_focused(window) || self.replace.read(cx).is_focused(window)
+    }
+
     /// Focuses the search field with its text selected, as opening the bar does.
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
         self.search.update(cx, |field, cx| field.select_all(cx));
