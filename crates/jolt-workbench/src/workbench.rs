@@ -756,7 +756,7 @@ impl Workbench {
         let current = repository.current_branch();
         let content = cx.new(|cx| crate::pull_dialog::PullDialog::new(&repository, self.root.clone(), window, cx));
         let content_size = content.read(cx).preferred_size(window, cx);
-        crate::pull_dialog::fill_branch(&content, content_size.width, window, cx);
+        content.update(cx, |dialog, cx| dialog.fill(content_size.width, window, cx));
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept) = (content.clone(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
@@ -767,7 +767,7 @@ impl Workbench {
             }),
             do_not_ask: None,
             left_buttons: Vec::new(),
-            pack: Some(std::rc::Rc::new(move |cx| packed.read(cx).preferred_height(cx))),
+            pack: Some(std::rc::Rc::new(move |cx| packed.read(cx).preferred_height())),
             // `GitPullDialog.updateTitle`: the local branch it pulls to.
             title: current.map_or_else(|| "Pull".into(), |branch| format!("Pull to {branch}").into()),
             content: content.clone().into(),
@@ -789,6 +789,51 @@ impl Workbench {
                 if closed == jolt_ui::dialog::DialogResult::Button(1) {
                     let request = content.read(cx).request(cx);
                     run_pull(repository, request, handle, workbench, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// `GitMerge`: the Merge dialog (`GitMergeDialog`), then the merge.
+    fn merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let current = repository.current_branch();
+        let content = cx.new(|cx| crate::merge_dialog::MergeDialog::new(&repository, self.root.clone(), window, cx));
+        let content_size = content.read(cx).preferred_size(cx);
+        content.update(cx, |dialog, cx| dialog.fill(content_size.width, cx));
+        let focus = content.read(cx).focus(cx);
+        let (link, packed, accept) = (content.clone(), content.clone(), content.clone());
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: Some(jolt_ui::dialog::SouthAdditional {
+                width: crate::merge_dialog::MergeDialog::link_width(window, cx),
+                render: std::rc::Rc::new(move |window, cx| link.update(cx, |dialog, cx| dialog.render_link(window, cx))),
+            }),
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: Some(std::rc::Rc::new(move |cx| packed.read(cx).preferred_height(cx))),
+            // `updateDialogTitle`.
+            title: current.map_or_else(|| "Merge Changes".into(), |branch| format!("Merge into {branch}").into()),
+            content: content.clone().into(),
+            content_size,
+            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Merge")],
+            help: true,
+            focus: Some(focus),
+            error: None,
+            before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
+                closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(cx))
+            })),
+        };
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| {
+                if closed == jolt_ui::dialog::DialogResult::Button(1) {
+                    let request = content.read(cx).request(cx);
+                    run_merge(repository, request, handle, workbench, cx);
                 }
             },
             cx,
@@ -1005,6 +1050,7 @@ impl Workbench {
             "Vcs.Push" => self.push(window, cx),
             "Vcs.UpdateProject" => self.update_project(window, cx),
             "Git.Pull" => self.pull(window, cx),
+            "Git.Merge" => self.merge(window, cx),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {
@@ -1884,6 +1930,7 @@ impl Render for Workbench {
                     "Vcs.Push" => this.push(window, cx),
                     "Vcs.UpdateProject" => this.update_project(window, cx),
                     "Git.Pull" => this.pull(window, cx),
+                    "Git.Merge" => this.merge(window, cx),
                     _ => cx.propagate(),
                 }
             }))
@@ -2048,6 +2095,7 @@ fn run_pull(
         let upstream_ref = format!("refs/remotes/{upstream}");
         // `GitUpdatedRanges`: the current branch's merge base with the pulled one, before and after.
         let start = repository.merge_base("HEAD", &upstream_ref);
+        use crate::git_options::GitOption as _;
         let flags: Vec<&str> = request.options.iter().map(|option| option.flag()).collect();
         let result = repository.pull(&request.remote, &request.branch, &flags);
         let end = repository.merge_base("HEAD", &upstream_ref);
@@ -2060,54 +2108,123 @@ fn run_pull(
     });
     cx.spawn(async move |cx| {
         let (result, files, commits, commit_after_merge) = task.await;
-        cx.update(|cx| {
-            cx.update_window(handle, |_, window, cx| {
-                use jolt_git::UpdateFailure;
-                use jolt_ui::notification_balloon::{NotificationType, escape_html};
-                let important = |display_id: &str, title: &str, content: String| {
-                    let mut notification = Notification::new("Vcs Important Notifications", title.to_owned(), content, NotificationType::Error);
-                    notification.display_id = Some(display_id.to_owned().into());
+        cx.update(|cx| report_merge(result, files, commits, commit_after_merge, "Pull", save, handle, workbench, cx));
+    })
+    .detach();
+}
+
+/// `GitMergeAction.handleResult` for Pull and Merge (`operation`): what the merge brought, or what
+/// stopped it, and the views refreshed.
+#[allow(clippy::too_many_arguments)]
+fn report_merge(
+    result: Result<(), jolt_git::UpdateFailure>,
+    files: usize,
+    commits: usize,
+    commit_after_merge: bool,
+    operation: &'static str,
+    save: &'static str,
+    handle: gpui::AnyWindowHandle,
+    workbench: gpui::WeakEntity<Workbench>,
+    cx: &mut App,
+) {
+    cx.update_window(handle, |_, window, cx| {
+        use jolt_git::UpdateFailure;
+        use jolt_ui::notification_balloon::{NotificationType, escape_html};
+        let important = |display_id: &str, title: String, content: String| {
+            let mut notification = Notification::new("Vcs Important Notifications", title, content, NotificationType::Error);
+            notification.display_id = Some(display_id.to_owned().into());
+            notification.sticky = true;
+            notification
+        };
+        let failed_id = if operation == "Pull" { "git.pull.failed" } else { "git.merge.failed" };
+        match result {
+            Ok(()) | Err(UpdateFailure::Conflicts) => {
+                if matches!(result, Err(UpdateFailure::Conflicts)) {
+                    // The Conflicts dialog isn't ported: the conflicts stay unresolved
+                    // (`GitConflictResolver.notifyUnresolvedRemain`, untitled by default).
+                    let mut notification =
+                        Notification::new("Vcs Important Notifications", "", "There are pending unresolved conflicts.", NotificationType::Warning);
+                    notification.display_id = Some("git.cannot.resolve.conflict".into());
                     notification.sticky = true;
-                    notification
-                };
-                match result {
-                    Ok(()) | Err(UpdateFailure::Conflicts) => {
-                        if matches!(result, Err(UpdateFailure::Conflicts)) {
-                            // The Conflicts dialog isn't ported: the conflicts stay unresolved
-                            // (`GitConflictResolver.notifyUnresolvedRemain`, untitled by default).
-                            let mut notification = Notification::new(
-                                "Vcs Important Notifications",
-                                "",
-                                "There are pending unresolved conflicts.",
-                                NotificationType::Warning,
-                            );
-                            notification.display_id = Some("git.cannot.resolve.conflict".into());
-                            notification.sticky = true;
-                            notify(window, notification, cx);
-                        }
-                        if commit_after_merge {
-                            let result = crate::update_process::UpdateResult::Success;
-                            notify(window, crate::update_project::finished_notification(result, files, commits), cx);
-                        }
-                    }
-                    Err(UpdateFailure::LocalChangesOverwritten(_)) => notify(
-                        window,
-                        important(
-                            "git.pull.failed",
-                            "Git Pull Failed",
-                            format!("Your local changes will be overwritten by merge.\nCommit, {save}, or revert them to proceed."),
-                        ),
-                        cx,
-                    ),
-                    Err(UpdateFailure::UntrackedOverwritten) => {
-                        notify(window, important("git.untracked.files.overwritten", "Untracked Files Prevent Pull", "Move or commit them before pull".to_owned()), cx)
-                    }
-                    Err(UpdateFailure::Error(error)) => notify(window, important("git.pull.failed", "Git Pull failed", escape_html(&error)), cx),
+                    notify(window, notification, cx);
                 }
-            })
-            .ok();
-            workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
-        });
+                if commit_after_merge {
+                    let result = crate::update_process::UpdateResult::Success;
+                    notify(window, crate::update_project::finished_notification(result, files, commits), cx);
+                }
+            }
+            // `LocalChangesWouldBeOverwrittenHelper.showErrorNotification`.
+            Err(UpdateFailure::LocalChangesOverwritten(_)) => notify(
+                window,
+                important(
+                    failed_id,
+                    format!("Git {operation} Failed"),
+                    format!("Your local changes will be overwritten by merge.\nCommit, {save}, or revert them to proceed."),
+                ),
+                cx,
+            ),
+            Err(UpdateFailure::UntrackedOverwritten) => notify(
+                window,
+                important(
+                    "git.untracked.files.overwritten",
+                    format!("Untracked Files Prevent {operation}"),
+                    format!("Move or commit them before {}", operation.to_lowercase()),
+                ),
+                cx,
+            ),
+            // `merge.action.operation.failed`.
+            Err(UpdateFailure::Error(error)) => notify(window, important(failed_id, format!("Git {operation} failed"), escape_html(&error)), cx),
+        }
+    })
+    .ok();
+    workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
+}
+
+/// `GitMerge`: `git merge` with the dialog's options, the commit message after `-m`, and the
+/// branch, reported as a pull is.
+fn run_merge(
+    repository: jolt_git::Repository,
+    request: crate::merge_dialog::MergeRequest,
+    handle: gpui::AnyWindowHandle,
+    workbench: gpui::WeakEntity<Workbench>,
+    cx: &mut App,
+) {
+    use crate::git_options::GitOption as _;
+    use crate::merge_dialog::MergeOption;
+    let save = if crate::update_process::git_options(cx).save_with_stash { "stash" } else { "shelve" };
+    let remote_ref = repository
+        .refs()
+        .unwrap_or_default()
+        .iter()
+        .find(|r| r.name == request.branch)
+        .map(|r| if r.kind == jolt_git::RefKind::RemoteBranch { format!("refs/remotes/{}", r.name) } else { format!("refs/heads/{}", r.name) })
+        .unwrap_or_else(|| request.branch.clone());
+    let task = cx.background_spawn(async move {
+        let mut args: Vec<String> = Vec::new();
+        for option in &request.options {
+            if *option == MergeOption::CommitMessage {
+                if !request.message.is_empty() {
+                    args.push(option.flag().to_owned());
+                    args.push(request.message.clone());
+                }
+            } else {
+                args.push(option.flag().to_owned());
+            }
+        }
+        // `GitUpdatedRanges`: the merge base with the merged branch, before and after.
+        let start = repository.merge_base("HEAD", &remote_ref);
+        let result = repository.merge_branch(&request.branch, &args);
+        let end = repository.merge_base("HEAD", &remote_ref);
+        let (files, commits) = start
+            .as_ref()
+            .zip(end.as_ref())
+            .map(|(start, end)| (repository.updated_files(start), repository.count_commits(&format!("{start}..{end}")).unwrap_or(0)))
+            .unwrap_or((0, 0));
+        (result, files, commits, !request.options.contains(&MergeOption::NoCommit))
+    });
+    cx.spawn(async move |cx| {
+        let (result, files, commits, commit_after_merge) = task.await;
+        cx.update(|cx| report_merge(result, files, commits, commit_after_merge, "Merge", save, handle, workbench, cx));
     })
     .detach();
 }

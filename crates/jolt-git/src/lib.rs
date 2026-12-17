@@ -13,6 +13,8 @@
 // - plugins/git4idea/backend/src/push/GitPushNativeResultParser.java
 // - plugins/git4idea/backend/src/push/GitOutgoingCommitsProvider.java
 // - plugins/git4idea/backend/src/actions/GitPull.java
+// - plugins/git4idea/backend/src/actions/GitMerge.java
+// - plugins/git4idea/backend/src/merge/GitMergeDialog.kt (loadUnmergedBranchesForRoot)
 // - plugins/git4idea/backend/src/update/GitMergeUpdater.java
 // - plugins/git4idea/backend/src/update/GitRebaseUpdater.java
 // - plugins/git4idea/backend/src/update/GitRebaseOverMergeProblem.java
@@ -928,6 +930,26 @@ impl Repository {
     pub fn pull(&self, remote: &str, branch: &str, options: &[&str]) -> std::result::Result<(), UpdateFailure> {
         let mut command = self.git();
         command.args(["pull", "--no-stat"]).args(options).args(["-v", "--progress", remote, branch]);
+        update_outcome(command.output(), &["Automatic merge failed; fix conflicts and then commit the result"])
+    }
+
+    /// `GitMergeDialog.loadUnmergedBranchesForRoot`: the branches, local and remote, not merged
+    /// into the current one (`git branch --all --no-merged`), by their names as the log shows them.
+    pub fn unmerged_branches(&self) -> Result<std::collections::HashSet<String>> {
+        let output = self.run(self.git().args(["branch", "--format=%(refname)", "--no-color", "--all", "--no-merged"]))?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("refs/heads/").or_else(|| line.trim().strip_prefix("refs/remotes/")))
+            .filter(|name| !name.ends_with("/HEAD"))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// `GitMerge.getHandlerProvider`: `git merge <options> <branch>`, stopped at conflicts as
+    /// `GitSimpleEventDetector.MERGE_CONFLICT` reads them.
+    pub fn merge_branch(&self, branch: &str, options: &[String]) -> std::result::Result<(), UpdateFailure> {
+        let mut command = self.git();
+        command.arg("merge").args(options).arg(branch);
         update_outcome(command.output(), &["Automatic merge failed; fix conflicts and then commit the result"])
     }
 

@@ -321,7 +321,12 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Vcs.Push" | "Vcs.UpdateProject" => item.enabled = true,
         // `GitPull`: with a remote.
         "Git.Pull" => item.enabled = vcs.repository.has_remotes(),
-        "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset"
+        // `GitMerge.update`: hidden while merging, enabled on a branch or a detached head.
+        "Git.Merge" => {
+            item.enabled = matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached);
+            return vcs.state != RepositoryState::Merging;
+        }
+        "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset"
         | "Git.Configure.Remotes" | "Git.Clone" => {}
         "Git.Fetch" => {}
         "Git.Unstash" => {}
