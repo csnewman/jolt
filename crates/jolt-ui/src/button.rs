@@ -185,6 +185,10 @@ impl RenderOnce for Button {
     }
 }
 
+/// The help button's size: its 22 pixel circle inside the button insets
+/// (`DarculaButtonUI.getHelpButtonDiameter` and `DarculaButtonPainter`).
+pub const HELP_SIZE: f32 = 22. + 2. * INSETS;
+
 /// The help button (`JButton.buttonType = help`): a 22 pixel circle outline with the help icon,
 /// in 28 pixels.
 #[derive(IntoElement)]

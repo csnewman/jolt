@@ -284,6 +284,8 @@ impl Workbench {
             (format!("Abort {capitalised}"), format!("Abort {name}?"))
         };
         let options = jolt_ui::alert_dialog::AlertOptions {
+            do_not_ask: None,
+            help: false,
             title: title.into(),
             message: message.into(),
             options: vec!["Abort".into(), "Cancel".into()],
@@ -457,6 +459,8 @@ impl Workbench {
             ),
         };
         let alert = jolt_ui::alert_dialog::AlertOptions {
+            do_not_ask: None,
+            help: false,
             title: format!("Checkout {START}").into(),
             message: message.into(),
             options,
@@ -633,6 +637,7 @@ impl Workbench {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
         let root = self.root.clone();
+        let push_root = self.root.clone();
         let content = cx.new(|cx| crate::push_dialog::PushDialog::new(repository.clone(), root, window, cx));
         let content_size = content.read(cx).preferred_size();
         let options_width = content.read(cx).options_width(window, cx);
@@ -671,45 +676,24 @@ impl Workbench {
                     _ => return,
                 };
                 let Some(request) = content.read(cx).request(cx) else { return };
-                let source = format!("refs/heads/{}", request.source);
-                let target = format!("refs/remotes/{}", request.target.remote_branch());
-                // `createPushSpec`: the target's full name to set an upstream.
-                let target_ref = if request.set_upstream { format!("refs/heads/{}", request.target.branch) } else { request.target.branch.clone() };
-                // `ForceMode.FORCE_WITH_LEASE`, as `git.use.push.force.with.lease` is on by default.
-                let force = if force {
-                    jolt_git::Force::WithLease { branch: request.target.branch.clone(), hash: request.expected_hash.clone() }
-                } else {
-                    jolt_git::Force::None
-                };
-                let options = jolt_git::PushOptions {
-                    remote: request.target.remote.clone(),
-                    spec: format!("{source}:{target_ref}"),
-                    set_upstream: request.set_upstream,
+                crate::push_operation::Push {
+                    repository,
+                    root: push_root,
+                    request: std::sync::Arc::new(request),
                     force,
-                    tag_mode: request.tag_mode.clone(),
-                    skip_hooks: false,
-                };
-                let task = cx.background_spawn(async move {
-                    let output = repository.push(&options);
-                    crate::git_operations::push_repo_result(&repository, &output, &source, &target)
-                });
-                cx.spawn(async move |cx| {
-                    let result = task.await;
-                    cx.update_window(handle, |_, window, cx| {
-                        notify(window, crate::git_operations::push_notification(&result), cx);
-                        workbench
-                            .update(cx, |this, cx| {
-                                this.log_view.update(cx, |log, cx| log.refresh(cx));
-                                this.commit_view.update(cx, |view, cx| view.refresh(cx));
-                            })
-                            .ok();
-                    })
-                    .ok();
-                })
-                .detach();
+                    window: handle,
+                    workbench,
+                }
+                .start(cx);
             },
             cx,
         );
+    }
+
+    /// The Git views read the repository again, after an operation changed it.
+    pub(crate) fn refresh_vcs(&mut self, cx: &mut Context<Self>) {
+        self.log_view.update(cx, |log, cx| log.refresh(cx));
+        self.commit_view.update(cx, |view, cx| view.refresh(cx));
     }
 
     fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
@@ -1095,6 +1079,8 @@ impl Workbench {
         }
         let directory = old.parent().map(|parent| parent.display().to_string()).unwrap_or_default();
         let options = jolt_ui::alert_dialog::AlertOptions {
+            do_not_ask: None,
+            help: false,
             title: "Rename".into(),
             message: format!("File '{name}' already exists in directory '{directory}'").into(),
             options: vec!["Overwrite".into(), "Skip".into()],

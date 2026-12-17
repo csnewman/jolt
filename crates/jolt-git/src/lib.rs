@@ -12,6 +12,14 @@
 // - plugins/git4idea/backend/src/push/GitPushNativeResult.java
 // - plugins/git4idea/backend/src/push/GitPushNativeResultParser.java
 // - plugins/git4idea/backend/src/push/GitOutgoingCommitsProvider.java
+// - plugins/git4idea/backend/src/update/GitMergeUpdater.java
+// - plugins/git4idea/backend/src/update/GitRebaseUpdater.java
+// - plugins/git4idea/backend/src/update/GitRebaseOverMergeProblem.java
+// - plugins/git4idea/backend/src/rebase/GitRebaser.java
+// - plugins/git4idea/backend/src/rebase/GitRebaseProblemDetector.java
+// - plugins/git4idea/backend/src/stash/GitStashChangesSaver.java
+// - plugins/git4idea/backend/src/stash/GitStashUtils.kt
+// - platform/vcs-impl/src/com/intellij/vcs/VcsLocaleHelper.kt
 
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
 //! the rest from the `git` executable (`git status --porcelain -z`, `git commit -F`).
@@ -254,6 +262,53 @@ pub fn parse_push_output<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<PushRe
         .collect()
 }
 
+/// What stopped a merge or rebase that updates a branch (`GitMergeUpdater`, `GitRebaseUpdater`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateFailure {
+    /// It stopped at conflicts.
+    Conflicts,
+    /// Local changes to these files would be overwritten.
+    LocalChangesOverwritten(Vec<String>),
+    /// Untracked files would be overwritten.
+    UntrackedOverwritten,
+    Error(String),
+}
+
+/// What stopped `git stash pop` (`GitStashUtils.unstash`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StashPopFailure {
+    IndexConflict(String),
+    Conflicts,
+    UntrackedOverwritten,
+    LocalChangesOverwritten,
+    Error(String),
+}
+
+/// A merge's or rebase's outcome from its output: done, or stopped at conflicts (a line with one
+/// of `conflicts`), at files it would overwrite, or at an error.
+fn update_outcome(output: std::io::Result<Output>, conflicts: &[&str]) -> std::result::Result<(), UpdateFailure> {
+    let output = output.map_err(|error| UpdateFailure::Error(format!("cannot run git: {error}")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stdout.lines().chain(stderr.lines()).collect();
+    if lines.iter().any(|line| conflicts.iter().any(|message| line.contains(message))) {
+        return Err(UpdateFailure::Conflicts);
+    }
+    if let Some(start) = lines.iter().position(|line| line.contains("Your local changes to the following files would be overwritten by")) {
+        // The files follow, indented, until the advice.
+        let files = lines[start + 1..].iter().take_while(|line| line.starts_with('\t') || line.starts_with("    ")).map(|line| line.trim().to_owned()).collect();
+        return Err(UpdateFailure::LocalChangesOverwritten(files));
+    }
+    if lines.iter().any(|line| line.contains("The following untracked working tree files would be overwritten by")) {
+        return Err(UpdateFailure::UntrackedOverwritten);
+    }
+    let text = if stderr.trim().is_empty() { stdout } else { stderr };
+    Err(UpdateFailure::Error(text.trim().to_owned()))
+}
+
 /// What fetching one remote did (`GitFetchSupportImpl.SingleRemoteResult`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchResult {
@@ -384,7 +439,11 @@ impl Repository {
             .current_dir(&self.root)
             .args(["-c", "core.quotepath=false", "-c", "log.showSignature=false"])
             .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_TERMINAL_PROMPT", "0");
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // `VcsLocaleHelper.getDefaultLocaleEnvironmentVars`: git's messages in English, which
+            // the operations read.
+            .env("LANGUAGE", "")
+            .env("LC_ALL", "en_US.UTF-8");
         command
     }
 
@@ -763,6 +822,107 @@ impl Repository {
         }
         self.run(&mut command)?;
         Ok(())
+    }
+
+    /// `GitStashChangesSaver.save`: `git stash push -m`, and whether it saved anything (git says
+    /// "No local changes to save" when not).
+    pub fn stash_save(&self, message: &str) -> Result<bool> {
+        let output = self.run(self.git().args(["stash", "push", "-m", message]))?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        Ok(!text.contains("No local changes to save"))
+    }
+
+    /// `GitStashUtils.unstash`: `git stash pop` of the latest stash, what stopped it read from its
+    /// output.
+    pub fn stash_pop(&self) -> std::result::Result<(), StashPopFailure> {
+        let output = self.git().args(["stash", "pop"]).output().map_err(|error| StashPopFailure::Error(format!("cannot run git: {error}")))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let text = format!("{stdout}{stderr}");
+        if text.contains("conflicts in index") {
+            return Err(StashPopFailure::IndexConflict(stderr.trim().to_owned()));
+        }
+        if text.contains("conflict") {
+            return Err(StashPopFailure::Conflicts);
+        }
+        if text.contains("The following untracked working tree files would be overwritten by") {
+            return Err(StashPopFailure::UntrackedOverwritten);
+        }
+        if text.contains("Your local changes to the following files would be overwritten by") {
+            return Err(StashPopFailure::LocalChangesOverwritten);
+        }
+        if output.status.success() { Ok(()) } else { Err(StashPopFailure::Error(stderr.trim().to_owned())) }
+    }
+
+    /// Whether tracked files have changes, staged or not (`git status --porcelain
+    /// --untracked-files=no`).
+    pub fn has_tracked_changes(&self) -> bool {
+        self.run(self.git().args(["status", "--porcelain", "--untracked-files=no"])).is_ok_and(|output| !output.stdout.is_empty())
+    }
+
+    /// `GitMergeUpdater.isSaveNeeded`: whether anything is staged, or a file the merge of `range`
+    /// (`HEAD..origin/main`) changes has local changes; a failed check counts as yes.
+    pub fn merge_needs_save(&self, range: &str) -> bool {
+        let names = |args: &[&str]| -> Option<std::collections::HashSet<String>> {
+            let output = self.run(self.git().args(args)).ok()?;
+            Some(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
+        };
+        let Some(staged) = names(&["diff", "--name-only", "--no-renames", "--cached"]) else { return true };
+        if !staged.is_empty() {
+            return true;
+        }
+        let (Some(updated), Some(changed)) = (names(&["diff", "--name-only", "--pretty=format:", range]), names(&["diff", "--name-only", "HEAD"]))
+        else {
+            return true;
+        };
+        updated.iter().any(|path| changed.contains(path))
+    }
+
+    /// `git merge-base`, the commit two revisions share.
+    pub fn merge_base(&self, a: &str, b: &str) -> Option<String> {
+        let output = self.run(self.git().args(["merge-base", a, b])).ok()?;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()).filter(|hash| !hash.is_empty())
+    }
+
+    /// `GitMergeUpdater.doUpdate`: `git merge <upstream> --no-stat -v`.
+    pub fn merge_update(&self, upstream: &str) -> std::result::Result<(), UpdateFailure> {
+        let output = self.git().args(["merge", upstream, "--no-stat", "-v"]).output();
+        update_outcome(output, &["Automatic merge failed; fix conflicts and then commit the result"])
+    }
+
+    /// `GitMergeUpdater`'s fast-forward attempt before a rebase: `git merge <upstream> --ff-only`.
+    pub fn merge_fast_forward(&self, upstream: &str) -> bool {
+        self.run(self.git().args(["merge", upstream, "--ff-only"])).is_ok()
+    }
+
+    /// `GitRebaser.rebase`: `git rebase <upstream>`, with the comment character no message uses.
+    pub fn rebase_update(&self, upstream: &str) -> std::result::Result<(), UpdateFailure> {
+        let output = self.git().args(["-c", "core.commentChar=\u{1}", "rebase", upstream]).env("GIT_EDITOR", "true").output();
+        // `GitRebaseProblemDetector`'s conflict messages.
+        update_outcome(
+            output,
+            &[
+                "Merge conflict in",
+                "after resolving the conflicts, mark the corrected paths",
+                "After resolving the conflicts, mark them with",
+                "Resolve all conflicts manually, mark them as resolved with",
+                "You must edit all merge conflicts",
+                "Failed to merge in the changes",
+                "could not apply",
+            ],
+        )
+    }
+
+    /// `GitRebaseOverMergeProblem.hasProblem`: whether `current` has merge commits over `base`
+    /// whose combined diff isn't empty, which a rebase would make the user resolve again.
+    pub fn has_merges_with_conflicts(&self, base: &str, current: &str) -> bool {
+        let Ok(output) = self.run(self.git().args(["log", "--merges", "-c", "--name-status", "--format=%H", &format!("{base}..{current}"), "--"])) else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+        // Each commit's hash, then its combined diff's files.
+        lines.any(|line| line.contains('\t'))
     }
 
     /// `GitImpl.push` with `--porcelain` (`GitPushOperation.doPush`): the refs' results git reports,

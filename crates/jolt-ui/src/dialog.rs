@@ -29,7 +29,7 @@ pub const INSET_Y: f32 = 8.;
 const SOUTH_TOP: f32 = 8.;
 const BUTTON_GAP: f32 = 6.;
 /// The help button's width (`createHelpButton`: a 28 pixel square in the buttons' height).
-const HELP_WIDTH: f32 = 28.;
+const HELP_WIDTH: f32 = button::HELP_SIZE;
 /// The error text's label insets (`ErrorText.createErrorTextBorder`: 16 above, 8 below, 1 each side).
 const ERROR_TOP: f32 = 16.;
 const ERROR_BOTTOM: f32 = 8.;

@@ -134,6 +134,8 @@ pub(crate) struct PushRequest {
     /// The remote branch's commit as the repository last saw it, which a force push with lease
     /// expects (`GitPushOperation.doPush`).
     pub expected_hash: String,
+    /// Whether the target is the branch the source tracks (`pushingToNotTrackedBranch` is not).
+    pub tracked_target: bool,
 }
 
 /// A row of the tree: the repository's (its source and target), a commit, or "..." for more.
@@ -305,6 +307,7 @@ impl PushDialog {
         jolt_settings::ProjectProperties::set(&self.root, TAG_MODE_KEY, saved);
         Some(PushRequest {
             set_upstream: target.new_branch && !self.tracked,
+            tracked_target: self.tracked && !target.new_branch,
             expected_hash: self.remote_hash.clone().unwrap_or_default(),
             source,
             target,

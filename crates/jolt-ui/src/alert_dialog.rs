@@ -31,6 +31,10 @@ const BUTTONS_TOP: f32 = 14. - button::INSETS;
 const BUTTON_GAP: f32 = 12.;
 /// A button's text padding (`createJButtonForAction`: at least 20 each side).
 const BUTTON_TEXT_PADDING: f32 = 20.;
+/// The "do not ask" check box: 4 below the text's gap (`emptyTop(4)`), its left inset taken from
+/// the gap after the icon so the text keeps its place, and the buttons 22 below its body.
+const CHECK_BOX_TOP: f32 = 4.;
+const CHECK_BOX_BUTTONS_GAP: f32 = 22. - button::INSETS;
 
 actions!(alert_dialog, [CancelAlert, ConfirmAlert]);
 
@@ -68,9 +72,13 @@ pub struct AlertOptions {
     pub options: Vec<SharedString>,
     pub default: usize,
     pub icon: AlertIcon,
+    /// The "do not ask" check box's text (`setDoNotAskOption`), if any.
+    pub do_not_ask: Option<SharedString>,
+    /// Whether the dialog has a help button (`help`).
+    pub help: bool,
 }
 
-type CloseHandler = Box<dyn FnOnce(Option<usize>, &mut App)>;
+type CloseHandler = Box<dyn FnOnce(Option<usize>, bool, &mut App)>;
 
 pub struct AlertDialog {
     title: SharedString,
@@ -78,6 +86,10 @@ pub struct AlertDialog {
     options: Vec<SharedString>,
     default: usize,
     icon: AlertIcon,
+    /// The check box's text in lines, and whether it is checked.
+    do_not_ask: Option<Vec<SharedString>>,
+    checked: bool,
+    help: bool,
     on_close: Option<CloseHandler>,
     focus_handle: FocusHandle,
 }
@@ -152,6 +164,16 @@ impl AlertDialog {
     /// Shows a message dialog over `parent` (`AlertDialog.show`); `on_close` runs with the chosen
     /// option, or none when it was cancelled.
     pub fn show(options: AlertOptions, parent: &Window, on_close: impl FnOnce(Option<usize>, &mut App) + 'static, cx: &mut App) {
+        Self::show_checked(options, parent, move |choice, _, cx| on_close(choice, cx), cx);
+    }
+
+    /// Shows a message dialog with a "do not ask" check box; `on_close` gets whether it was checked.
+    pub fn show_checked(
+        options: AlertOptions,
+        parent: &Window,
+        on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
+        cx: &mut App,
+    ) {
         let buttons_width: f32 = options.options.iter().map(|option| button_width(option, parent, cx)).sum::<f32>()
             + BUTTON_GAP * options.options.len().saturating_sub(1) as f32;
         // `calculateInitialSize`: 370 wide for a short message and few buttons, else 440, or as
@@ -167,12 +189,22 @@ impl AlertDialog {
         let lines = wrap(&options.message, message_width, parent, cx);
         let title = title_metrics(cx);
         let message = message_metrics(cx);
+        // The check box's text wraps in the column past its box (its `<html>` text).
+        let check_box_text_x = crate::checkbox::ICON_SIZE + crate::checkbox::TEXT_GAP;
+        let do_not_ask = options
+            .do_not_ask
+            .as_ref()
+            .map(|text| wrap(text, message_width + crate::checkbox::INSETS.1 - check_box_text_x, parent, cx));
+        let below_text = match &do_not_ask {
+            Some(lines) => CHECK_BOX_TOP + check_box_height(lines.len(), &message) + CHECK_BOX_BUTTONS_GAP,
+            None => BUTTONS_TOP,
+        };
         let height = TOP
             + title.height as f32
             + TEXT_GAP
             + lines.len() as f32 * message.height as f32
             + TEXT_GAP
-            + BUTTONS_TOP
+            + below_text
             + button::HEIGHT
             + BOTTOM;
         let window_size = size(px(width), px(height));
@@ -194,10 +226,21 @@ impl AlertDialog {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
-        let AlertOptions { title, options, default, icon, .. } = options;
+        let AlertOptions { title, options, default, icon, help, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
         cx.open_window(window_options, move |window, cx| {
-            let dialog = cx.new(|cx| Self { title, lines, options, default, icon, on_close: Some(on_close), focus_handle: cx.focus_handle() });
+            let dialog = cx.new(|cx| Self {
+                title,
+                lines,
+                options,
+                default,
+                icon,
+                do_not_ask,
+                checked: false,
+                help,
+                on_close: Some(on_close),
+                focus_handle: cx.focus_handle(),
+            });
             window.focus(&dialog.focus_handle(cx), cx);
             dialog
         })
@@ -206,7 +249,7 @@ impl AlertDialog {
 
     fn close(&mut self, choice: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(on_close) = self.on_close.take() {
-            on_close(choice, cx);
+            on_close(choice, self.checked, cx);
         }
         window.remove_window();
     }
@@ -232,7 +275,52 @@ impl Render for AlertDialog {
         let message = message_metrics(cx);
         let text_x = LEFT + ICON_SIZE + ICON_GAP;
         let message_top = TOP + title.height as f32 + TEXT_GAP;
-        let buttons_top = message_top + self.lines.len() as f32 * message.height as f32 + TEXT_GAP + BUTTONS_TOP;
+        let text_bottom = message_top + self.lines.len() as f32 * message.height as f32 + TEXT_GAP;
+        let check_box_top = text_bottom + CHECK_BOX_TOP;
+        let buttons_top = match &self.do_not_ask {
+            Some(lines) => check_box_top + check_box_height(lines.len(), &message) + CHECK_BOX_BUTTONS_GAP,
+            None => text_bottom + BUTTONS_TOP,
+        };
+        // The check box: its box at the left inset's room before the text, its lines past it.
+        let text_size = theme.ui_font_size;
+        let check_box = self.do_not_ask.clone().map(|lines| {
+            let left = text_x - crate::checkbox::INSETS.1;
+            let this = cx.weak_entity();
+            let first = lines.first().cloned().unwrap_or_default();
+            let rest: Vec<SharedString> = lines.iter().skip(1).cloned().collect();
+            let text_left = left + crate::checkbox::ICON_SIZE + crate::checkbox::TEXT_GAP;
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(check_box_top))
+                .child(crate::checkbox::CheckBox::new("alert-do-not-ask", first, self.checked).on_toggle(move |checked, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.checked = checked;
+                        cx.notify();
+                    })
+                    .ok();
+                }))
+                .children(rest.into_iter().enumerate().map(move |(index, text)| {
+                    let top = crate::checkbox::INSETS.0 + (index + 1) as f32 * message.height as f32;
+                    div()
+                        .absolute()
+                        .left(px(text_left - left))
+                        .top(message.top_for_baseline(message.label_baseline(top as i32, message.height)))
+                        .line_height(message.line_height())
+                        .text_size(text_size)
+                        .whitespace_nowrap()
+                        .child(text)
+                }))
+        });
+        // `AlertDialog`'s layout: the help button under the icon, centered on the buttons' row.
+        let help = self.help.then(|| {
+            let help_size = crate::button::HELP_SIZE;
+            div()
+                .absolute()
+                .left(px(LEFT + (ICON_SIZE - help_size) / 2.))
+                .top(px(buttons_top + ((button::HEIGHT - help_size) / 2.).trunc()))
+                .child(crate::button::HelpButton::new("alert-help"))
+        });
         // `sortActionsOnMac` reverses the options; the buttons sit at the right.
         let mut order: Vec<usize> = (0..self.options.len()).collect();
         if cfg!(target_os = "macos") {
@@ -288,11 +376,18 @@ impl Render for AlertDialog {
                     .enumerate()
                     .map(|(index, text)| line(text.clone(), message_top + index as f32 * message.height as f32, message, FontWeight::NORMAL)),
             )
+            .children(check_box)
             .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
+            .children(help)
             // The window's border, over the content's outer pixels as the system draws it.
             .children(border.map(|border| div().absolute().inset_0().rounded(px(radius)).border_1().border_color(border)))
             .children(inner.map(|inner| {
                 div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)
             }))
     }
+}
+
+/// The check box's height: its text's lines inside its top and bottom insets.
+fn check_box_height(lines: usize, metrics: &FontMetrics) -> f32 {
+    crate::checkbox::INSETS.0 + lines as f32 * metrics.height as f32 + crate::checkbox::INSETS.2
 }

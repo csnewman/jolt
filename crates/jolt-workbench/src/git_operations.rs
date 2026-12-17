@@ -239,8 +239,10 @@ fn commits_text(count: usize) -> String {
     format!("{count} {}", if count == 1 { "commit" } else { "commits" })
 }
 
-/// `GitPushResultNotification.formRepoDescription`, without tags.
-fn push_description(result: &PushRepoResult) -> String {
+/// `GitPushResultNotification.formRepoDescription`, without tags: a rejection after an update
+/// says how the update went.
+fn push_description(result: &PushRepoResult, update: Option<crate::update_process::UpdateResult>) -> String {
+    use crate::update_process::UpdateResult;
     use jolt_ui::notification_balloon::escape_html;
     let (source, target) = (&escape_html(&result.source), &escape_html(&result.target));
     match result.kind {
@@ -249,6 +251,17 @@ fn push_description(result: &PushRepoResult) -> String {
         PushResultType::UpToDate => "Everything is up to date".to_owned(),
         PushResultType::Forced => format!("Force pushed {source} to {target}"),
         // `GitPushDivergenceDetector` on: a rejection for unfetched commits says so.
+        PushResultType::RejectedNoFf if update.is_some() => match update.unwrap_or(UpdateResult::Error) {
+            UpdateResult::Success | UpdateResult::NothingToUpdate => format!("Push to {target} was rejected"),
+            UpdateResult::SuccessWithResolvedConflicts => {
+                "Push was canceled, because there were conflicts during the update.<br/>Check that conflicts were resolved correctly, and invoke push again.".to_owned()
+            }
+            UpdateResult::Incomplete => {
+                "Push was canceled, because not all conflicts were resolved during the update.<br/>Resolve the conflicts and try pushing again".to_owned()
+            }
+            UpdateResult::Cancel => "Push was rejected, and update was canceled".to_owned(),
+            UpdateResult::Error | UpdateResult::NotReady => "Push was rejected, and update failed with an error".to_owned(),
+        },
         PushResultType::RejectedNoFf if result.fetch_first => {
             format!("Push to {target} was rejected. The remote has commits that are not fetched. Fetch them to see what the push replaces.")
         }
@@ -263,14 +276,21 @@ fn push_description(result: &PushRepoResult) -> String {
 /// standard group, says what it pushed; a rejection is a warning and an error an error, in the
 /// important group, sticky. The notification has no title of its own: its content starts with the
 /// title in bold on a line of its own (`emulateTitle`).
-pub(crate) fn push_notification(result: &PushRepoResult) -> Notification {
+/// A success after updates the branch took commits in says how many (`single.repo.success.description`).
+pub(crate) fn push_notification(result: &PushRepoResult, update: Option<crate::update_process::UpdateResult>, received: Option<usize>) -> Notification {
     use PushResultType::*;
     let (title, description, kind, group) = match result.kind {
-        Error => ("Push failed".to_owned(), push_description(result), NotificationType::Error, "Vcs Important Notifications"),
+        Error => ("Push failed".to_owned(), push_description(result, update), NotificationType::Error, "Vcs Important Notifications"),
         RejectedNoFf | RejectedStaleInfo | RejectedOther => {
-            ("Push rejected".to_owned(), push_description(result), NotificationType::Warning, "Vcs Important Notifications")
+            ("Push rejected".to_owned(), push_description(result, update), NotificationType::Warning, "Vcs Important Notifications")
         }
-        _ => (push_description(result), String::new(), NotificationType::Information, VCS_NOTIFICATIONS),
+        _ => {
+            let description = received
+                .filter(|count| *count > 0)
+                .map(|count| format!("{} received during the push operation", commits_text(count)))
+                .unwrap_or_default();
+            (push_description(result, update), description, NotificationType::Information, VCS_NOTIFICATIONS)
+        }
     };
     let content = format!("<b>{}</b><br/>{description}", jolt_ui::notification_balloon::escape_html(&title));
     let mut notification = Notification::new(group, "", content, kind);

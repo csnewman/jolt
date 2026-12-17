@@ -16,12 +16,14 @@ mod new_branch_dialog;
 mod main_toolbar;
 mod project_view;
 mod push_dialog;
+mod push_operation;
 mod rename_dialog;
 mod rollback_dialog;
 mod stage_tree;
 mod stash_dialog;
 mod status_bar;
 mod tool_window;
+mod update_process;
 mod workbench;
 
 use std::path::PathBuf;
