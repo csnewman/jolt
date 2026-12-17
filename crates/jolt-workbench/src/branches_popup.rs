@@ -1657,6 +1657,7 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                 enabled: item.enabled,
                 column: None,
                 selected_icon: None,
+                custom: None,
             }),
         })
         .collect()

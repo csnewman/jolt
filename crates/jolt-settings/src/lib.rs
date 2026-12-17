@@ -6,6 +6,7 @@
 mod dialog;
 mod form;
 mod pages;
+pub mod recent_projects;
 pub mod registry;
 mod search;
 mod spotlight;

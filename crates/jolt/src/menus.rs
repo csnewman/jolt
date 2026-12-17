@@ -16,7 +16,7 @@ pub use jolt_ui::PerformAction;
 const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
 
 /// Actions Jolt can run so far.
-const IMPLEMENTED: &[&str] = &["Exit", "ShowSettings"];
+const IMPLEMENTED: &[&str] = &["Exit", "ShowSettings", "OpenFile"];
 
 struct Actions(ActionSystem);
 
@@ -134,6 +134,8 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::p
 fn perform(id: &str, cx: &mut App) {
     match id {
         "Exit" => cx.quit(),
+        // `OpenFileAction`: a folder chosen natively opens as a project.
+        "OpenFile" => jolt_workbench::open_project_with_chooser(cx),
         "ShowSettings" => {
             // The active window's project, or the first one open.
             let project = jolt_workbench::OpenProjects::find(cx.active_window().map(|window| window.window_id()), cx)

@@ -1,0 +1,185 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/headertoolbar/ProjectToolbarWidgetAction.kt
+// - platform/platform-api/src/com/intellij/openapi/ui/popup/util/PopupUtil.java (configListRendererFlexibleHeight)
+// - platform/util/src/com/intellij/openapi/util/io/FileUtil.java (getLocationRelativeToUserHome)
+
+//! The project widget's popup (`ProjectToolbarWidgetAction.createPopup`): the project widget's
+//! actions, then the open projects and the recent ones, each a row of its icon, name, path and
+//! branch (`ProjectWidgetRenderer`).
+
+use std::path::{Path, PathBuf};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{App, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem};
+use jolt_ui::popup_menu::{ActionGroups, MenuEntry};
+use jolt_ui::text_metrics::java_string_width;
+use jolt_ui::{ActiveTheme, FontMetrics, icon};
+
+/// `MAX_RECENT_COUNT`.
+const MAX_RECENT_COUNT: usize = 100;
+/// The project icon's size (`ide.project.icon.size`) and its gap (`rowGaps.copy(right = 8)`).
+const PROJECT_ICON_SIZE: f32 = 20.;
+const PROJECT_ICON_GAP: f32 = 8.;
+/// `rowGaps`: 2 above and below each label.
+const ROW_GAP: f32 = 2.;
+/// The row's border (`JBUI.Borders.empty(6, 0)`).
+const ROW_BORDER_Y: f32 = 6.;
+/// The branch label's icon (`AllIcons.Vcs.Branch`) and `JLabel`'s icon-text gap.
+const BRANCH_ICON_SIZE: f32 = 16.;
+const ICON_TEXT_GAP: f32 = 4.;
+
+/// A project row's id prefix; the rest is its path.
+pub(crate) const PROJECT_ROW: &str = "project:";
+
+/// A project the popup lists.
+struct Project {
+    path: PathBuf,
+    name: String,
+    branch: Option<String>,
+    opened: bool,
+}
+
+/// The popup's entries: `ProjectWidget.Actions` (Open), then the open projects and the recent
+/// ones under their captions (`addProjectSwitchingActions`). `open` are the open projects' roots.
+pub(crate) fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
+    let mut actions = ActionGroups::entries("ProjectWidget.Actions", cx);
+    for entry in &mut actions {
+        if let MenuEntry::Item(item) = entry {
+            // `OpenFileAction`; the other actions are not ported yet.
+            item.enabled = item.id.as_ref() == "OpenFile";
+        }
+    }
+    let mut entries = jolt_ui::list_popup::from_menu(actions);
+    // `RecentProjectListActionProvider.getActions`: the recent paths, the open projects among them.
+    let mut paths: Vec<PathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
+    for root in open {
+        if !paths.contains(root) {
+            paths.insert(0, root.clone());
+        }
+    }
+    let projects: Vec<Project> = paths
+        .into_iter()
+        .take(MAX_RECENT_COUNT)
+        .map(|path| Project {
+            name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            branch: jolt_git::Repository::discover(&path).and_then(|repository| repository.current_branch()),
+            opened: open.contains(&path),
+            path,
+        })
+        .collect();
+    for (opened, caption) in [(true, "Open Projects"), (false, "Recent Projects")] {
+        let group: Vec<&Project> = projects.iter().filter(|project| project.opened == opened).collect();
+        if group.is_empty() {
+            continue;
+        }
+        entries.push(ListEntry::Header(caption.into()));
+        entries.extend(group.into_iter().map(|project| project_row(project, window, cx)));
+    }
+    entries
+}
+
+/// `FileUtil.getLocationRelativeToUserHome`: the path with the home folder as `~`.
+fn path_to_display(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// `ProjectWidgetRenderer.createRecentProjectPane`: the project's icon at the top, then its name,
+/// its path and its branch in the medium font and the info color, each label 2 from the next, in
+/// the selectable panel's insets (`configListRendererFlexibleHeight`).
+fn project_row(project: &Project, window: &Window, cx: &App) -> ListEntry {
+    let theme = cx.theme();
+    let label = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    // `JBFont.smallOrNewUiMedium`: the label font a point smaller.
+    let medium_size = theme.ui_font_size - px(1.);
+    let medium = FontMetrics::new(&theme.ui_font_family, medium_size, FontWeight::NORMAL, cx);
+    let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
+    let left_right = theme.px("Popup.Selection.leftRightInset", 8);
+    let (left, right) = (f32::from(left_right) + f32::from(inner.left), f32::from(left_right) + f32::from(inner.right));
+    let name_height = label.height as f32 + 2. * ROW_GAP;
+    let path_height = medium.height as f32 + 2. * ROW_GAP;
+    let branch_height = project.branch.as_ref().map_or(0., |_| (medium.height as f32).max(BRANCH_ICON_SIZE) + 2. * ROW_GAP);
+    let height = f32::from(inner.top) + ROW_BORDER_Y + name_height + path_height + branch_height + ROW_BORDER_Y + f32::from(inner.bottom);
+    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+    let path = path_to_display(&project.path);
+    let text_widths = [
+        f32::from(java_string_width(&project.name, &font, theme.ui_font_size, window)),
+        f32::from(java_string_width(&path, &font, medium_size, window)),
+        project
+            .branch
+            .as_ref()
+            .map_or(0., |branch| BRANCH_ICON_SIZE + ICON_TEXT_GAP + f32::from(java_string_width(branch, &font, medium_size, window))),
+    ];
+    let width = left + PROJECT_ICON_SIZE + PROJECT_ICON_GAP + text_widths.into_iter().fold(0., f32::max) + right;
+    let color = crate::main_toolbar::MainToolbarModel {
+        project_name: project.name.clone().into(),
+        branch: None,
+        stored_color: crate::main_toolbar::stored_color_index(&project.path),
+    }
+    .color_index();
+    let (name, branch) = (SharedString::from(project.name.clone()), project.branch.clone().map(SharedString::from));
+    let path: SharedString = path.into();
+    let render = move |selected: bool, window: &mut Window, cx: &mut App| {
+        let theme = cx.theme();
+        let label = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        let medium = FontMetrics::new(&theme.ui_font_family, medium_size, FontWeight::NORMAL, cx);
+        let name_color =
+            if selected { theme.color_or("List.selectionForeground", 0xD1D3D9) } else { theme.color_or("List.foreground", 0xD1D3D9) };
+        let info = theme.color_or("Label.infoForeground", 0x868A91);
+        let top = f32::from(inner.top) + ROW_BORDER_Y;
+        let text_x = left + PROJECT_ICON_SIZE + PROJECT_ICON_GAP;
+        let line = |text: SharedString, y: f32, metrics: &FontMetrics, size: gpui::Pixels, color: gpui::Hsla| {
+            div()
+                .absolute()
+                .top(px(y) + metrics.top_for_baseline(metrics.ascent))
+                .line_height(metrics.line_height())
+                .text_size(size)
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(text)
+        };
+        // Each label's row: its top gap, the label, its bottom gap.
+        let path_row = top + name_height;
+        let branch_row = path_row + path_height;
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div().absolute().left(px(left)).top(px(top + ROW_GAP)).child(crate::main_toolbar::project_avatar(&name, color, window, cx)),
+            )
+            .child(line(name.clone(), top + ROW_GAP, &label, theme.ui_font_size, name_color).left(px(text_x)))
+            .child(line(path.clone(), path_row + ROW_GAP, &medium, medium_size, info).left(px(text_x)))
+            .when_some(branch.clone(), |row, branch| {
+                // `IconUtil.colorize(AllIcons.Vcs.Branch, infoForeground)` (an outline icon, so its
+                // strokes take the color), the text after it. `SwingUtilities.layoutCompoundLabel`
+                // centers each on the other by halves, in whole pixels: the text sits
+                // `icon / 2 - text / 2` below the icon's top, the pair centered in the label.
+                let (icon_height, text_height) = (BRANCH_ICON_SIZE as i32, medium.height);
+                let text_offset = icon_height / 2 - text_height / 2;
+                let top = text_offset.min(0);
+                let bottom = icon_height.max(text_offset + text_height);
+                let shift = ((icon_height.max(text_height)) - (bottom - top)) / 2 - top;
+                let icon_y = branch_row + ROW_GAP + shift as f32;
+                let text_y = branch_row + ROW_GAP + (shift + text_offset) as f32;
+                row.child(div().absolute().left(px(text_x)).top(px(icon_y)).child(icon("expui/general/vcs.svg").stroke(info)))
+                    .child(line(branch, text_y, &medium, medium_size, info).left(px(text_x + BRANCH_ICON_SIZE + ICON_TEXT_GAP)))
+            })
+            .into_any_element()
+    };
+    ListEntry::Item(ListItem {
+        custom: Some(CustomRow {
+            height,
+            width,
+            // `ListPluginComponent.SELECTION_COLOR`.
+            selection: Some(theme.color_or("Plugins.lightSelectionBackground", 0x464A4D)),
+            render: std::rc::Rc::new(render),
+        }),
+        ..ListItem::new(format!("{PROJECT_ROW}{}", project.path.display()), project.name.clone())
+    })
+}

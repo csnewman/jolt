@@ -552,7 +552,7 @@ fn main_toolbar_button(id: &'static str, path: &'static str, theme: &Theme) -> D
 /// The project icon (`AvatarUtils.generateColoredAvatar`): a square with corners of 0.4 of its
 /// size, a diagonal gradient from the bottom left (the palette's end color) to the top right (its
 /// start color), and the initials in white monospace at 13/20 of the size.
-fn project_avatar(name: &str, color: usize, window: &Window, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn project_avatar(name: &str, color: usize, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let start = theme.color_or(&format!("RecentProject.Color{color}.Avatar.Start"), 0xCE443C);
     let end = theme.color_or(&format!("RecentProject.Color{color}.Avatar.End"), 0xE77E41);

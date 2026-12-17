@@ -245,6 +245,22 @@ impl State {
                 }
                 // textwidth TEXT: TEXT's width in the UI font as Java's integer metrics give it,
                 // with each character's rounded advance.
+                // textwidthat SIZE TEXT: each character's width at a font size, as `textwidth`.
+                "textwidthat" => {
+                    let rest = line.split_once(' ').map_or("", |(_, rest)| rest);
+                    let (size, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let size = gpui::px(size.parse::<f32>().unwrap_or(13.));
+                    let theme = jolt_ui::ActiveTheme::theme(cx);
+                    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+                    let width = jolt_ui::text_metrics::java_string_width(text, &font, size, window);
+                    let chars: Vec<String> = text
+                        .chars()
+                        .map(|ch| {
+                            format!("{ch}={}", f32::from(jolt_ui::text_metrics::java_string_width(&ch.to_string(), &font, size, window)))
+                        })
+                        .collect();
+                    return Ok(format!("width={} {}", f32::from(width), chars.join(" ")));
+                }
                 "textwidth" => {
                     let text = line.split_once(' ').map_or("", |(_, text)| text).to_owned();
                     let theme = jolt_ui::ActiveTheme::theme(cx);

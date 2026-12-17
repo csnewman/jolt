@@ -47,6 +47,26 @@ const MNEMONIC_RIGHT: f32 = 8.;
 pub enum ListEntry {
     Item(ListItem),
     Separator,
+    /// A separator with a caption (`ListSeparator` with a text, drawn by `GroupHeaderSeparator`);
+    /// its line is left out above the first row (`setHideLine`).
+    Header(SharedString),
+}
+
+/// A row its owner draws (a renderer of its own): its height, its width with the row's insets,
+/// the selection's color where it isn't the list's, and how it draws, given whether it is
+/// selected.
+#[derive(Clone)]
+pub struct CustomRow {
+    pub height: f32,
+    pub width: f32,
+    pub selection: Option<gpui::Hsla>,
+    pub render: std::rc::Rc<dyn Fn(bool, &mut Window, &mut App) -> gpui::AnyElement>,
+}
+
+impl std::fmt::Debug for CustomRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomRow").field("height", &self.height).field("width", &self.width).finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +80,8 @@ pub struct ListItem {
     pub column: Option<SharedString>,
     /// The icon while the row is selected (`ListPopupStep.getSelectedIconFor`), where it differs.
     pub selected_icon: Option<SharedString>,
+    /// Drawn by its owner rather than as an icon, a text and a shortcut.
+    pub custom: Option<CustomRow>,
     /// It opens a next step (`hasSubstep`): the arrow at its end, Right chooses it.
     pub submenu: bool,
 }
@@ -84,6 +106,7 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                 enabled: item.enabled,
                 column: None,
                 selected_icon: None,
+                custom: None,
             }),
         })
         .collect()
@@ -114,6 +137,7 @@ impl ListItem {
             enabled: true,
             column: None,
             selected_icon: None,
+            custom: None,
             submenu: false,
         }
     }
@@ -307,10 +331,7 @@ impl ListPopup {
     pub fn selected_row_top(&self, cx: &App) -> Option<f32> {
         let selected = self.selected?;
         let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
-        let before: f32 = self.entries[..selected]
-            .iter()
-            .map(|entry| if matches!(entry, ListEntry::Separator) { self.separator_height() } else { ROW_HEIGHT })
-            .sum();
+        let before: f32 = (0..selected).map(|index| self.entry_height(index, cx)).sum();
         Some(header + before)
     }
 
@@ -417,6 +438,15 @@ impl ListPopup {
         SEPARATOR_HEIGHT + 2. * self.style.separator_border.0
     }
 
+    /// The height of the entry at `index`.
+    fn entry_height(&self, index: usize, cx: &App) -> f32 {
+        match &self.entries[index] {
+            ListEntry::Separator => self.separator_height(),
+            ListEntry::Header(_) => header_height(index == 0, cx),
+            ListEntry::Item(item) => item.custom.as_ref().map_or(ROW_HEIGHT, |custom| custom.height),
+        }
+    }
+
     /// The popup's size: the widest of the title and the rows, the header, the rows and the
     /// bottom inset (`pack`).
     fn size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
@@ -431,6 +461,8 @@ impl ListPopup {
             .entries
             .iter()
             .filter_map(|entry| match entry {
+                ListEntry::Item(ListItem { custom: Some(custom), .. }) => Some(custom.width),
+                ListEntry::Header(text) => Some(header_width(text, window, cx)),
                 ListEntry::Item(item) => {
                     let text = match (&item.column, column_x) {
                         (Some(column), Some(column_x)) => column_x + width_of(column, &font),
@@ -454,8 +486,7 @@ impl ListPopup {
             .fold(0., f32::max);
         let title = self.title.as_ref().map_or(0., |title| TitlePanel::new(title.clone(), false).preferred_width(window, cx));
         let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
-        let list: f32 =
-            self.entries.iter().map(|entry| if matches!(entry, ListEntry::Separator) { self.separator_height() } else { ROW_HEIGHT }).sum();
+        let list: f32 = (0..self.entries.len()).map(|index| self.entry_height(index, cx)).sum();
         gpui::size(rows.max(title).max(self.style.min_width).ceil(), header + list + BOTTOM_INSET)
     }
 }
@@ -522,6 +553,35 @@ impl Render for ListPopup {
                         div().absolute().left(px(separator_x)).top(px(separator_y)).w(px(width - 2. * separator_x)).h(px(1.)).bg(separator),
                     )
                     .into_any_element(),
+                ListEntry::Header(text) => render_header(text.clone(), index == 0, width, separator, cx),
+                // `SelectablePanel` with `configListRendererFlexibleHeight`: the row's own content
+                // over the selection, inset and rounded as the list's rows are.
+                ListEntry::Item(item) if item.custom.is_some() => {
+                    let custom = item.custom.clone().expect("a custom row");
+                    let selected = self.selected == Some(index) && item.enabled;
+                    let content = (custom.render)(selected, window, cx);
+                    div()
+                        .id(("list-popup-item", index))
+                        .relative()
+                        .h(px(custom.height))
+                        .w(px(width))
+                        .when(selected, |row| {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(px(SELECTION_INSET))
+                                    .right(px(SELECTION_INSET))
+                                    .rounded(px(SELECTION_ARC / 2.))
+                                    .bg(custom.selection.unwrap_or(selection)),
+                            )
+                        })
+                        .child(div().absolute().top_0().left_0().size_full().child(content))
+                        .on_mouse_move(cx.listener(move |this, _, _, cx| this.set_selected(index, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
+                        .into_any_element()
+                }
                 ListEntry::Item(item) => {
                     let selected = self.selected == Some(index) && item.enabled;
                     let color = if !item.enabled {
@@ -664,6 +724,73 @@ fn next_step_width(item: &ListItem) -> f32 {
         (true, true) => 6.,
     };
     gap + ICON_SIZE - BUTTON_SEPARATOR_WIDTH
+}
+
+/// `GroupHeaderSeparator`'s caption font: the medium font in bold (`JBFont.smallOrNewUiMedium`).
+fn header_metrics(cx: &App) -> FontMetrics {
+    let theme = cx.theme();
+    FontMetrics::new(&theme.ui_font_family, header_font_size(cx), FontWeight::BOLD, cx)
+}
+
+/// `JBFont.medium`: the label font a point smaller.
+fn header_font_size(cx: &App) -> gpui::Pixels {
+    cx.theme().ui_font_size - px(1.)
+}
+
+/// `JBUI.CurrentTheme.Popup.separatorInsets` (4 above and below the line, 8 at its ends) and
+/// `separatorLabelInsets` (3 above and below the caption, 16 at its sides).
+const HEADER_LINE_INSET_Y: f32 = 4.;
+const HEADER_LINE_INSET_X: f32 = 8.;
+const HEADER_LABEL_INSET_Y: f32 = 3.;
+const HEADER_LABEL_INSET_X: f32 = 16.;
+
+/// `GroupHeaderSeparator.getPreferredElementSize`: the caption with its insets, and the line with
+/// its insets unless hidden.
+fn header_height(hide_line: bool, cx: &App) -> f32 {
+    let line = if hide_line { 0. } else { 2. * HEADER_LINE_INSET_Y + 1. };
+    line + header_metrics(cx).height as f32 + 2. * HEADER_LABEL_INSET_Y
+}
+
+fn header_width(text: &str, window: &Window, cx: &App) -> f32 {
+    let theme = cx.theme();
+    let font = gpui::Font { weight: FontWeight::BOLD, ..crate::fonts::ui_font(&theme.ui_font_family) };
+    f32::from(java_string_width(text, &font, header_font_size(cx), window)) + 2. * HEADER_LABEL_INSET_X
+}
+
+/// `GroupHeaderSeparator.paintComponent`: the line (`Popup.separatorColor`), then the caption in
+/// `Popup.separatorForeground` below it, centered in its insets.
+fn render_header(text: SharedString, hide_line: bool, width: f32, line_color: gpui::Hsla, cx: &App) -> gpui::AnyElement {
+    let metrics = header_metrics(cx);
+    let line = if hide_line { 0. } else { 2. * HEADER_LINE_INSET_Y + 1. };
+    let top = line + HEADER_LABEL_INSET_Y;
+    div()
+        .relative()
+        .h(px(header_height(hide_line, cx)))
+        .w(px(width))
+        .when(!hide_line, |header| {
+            header.child(
+                div()
+                    .absolute()
+                    .left(px(HEADER_LINE_INSET_X))
+                    .top(px(HEADER_LINE_INSET_Y))
+                    .w(px(width - 2. * HEADER_LINE_INSET_X))
+                    .h(px(1.))
+                    .bg(line_color),
+            )
+        })
+        .child(
+            div()
+                .absolute()
+                .left(px(HEADER_LABEL_INSET_X))
+                .top(px(top) + metrics.top_for_baseline(metrics.ascent))
+                .line_height(metrics.line_height())
+                .text_size(header_font_size(cx))
+                .font_weight(FontWeight::BOLD)
+                .whitespace_nowrap()
+                .text_color(cx.theme().color_or("Popup.separatorForeground", 0x868A91))
+                .child(text),
+        )
+        .into_any_element()
 }
 
 /// A list popup in a window of its own (`HeavyWeightWindow`), as IntelliJ shows popups that may

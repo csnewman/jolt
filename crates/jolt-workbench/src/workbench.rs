@@ -94,6 +94,8 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         let name: SharedString = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
         cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone() });
+        // `RecentProjectsManagerBase.projectOpened`.
+        jolt_settings::recent_projects::project_opened(&root);
         cx.on_release(move |_, cx| cx.default_global::<crate::OpenProjects>().0.retain(|project| project.window != window_id)).detach();
         // The main menu presents its actions for the active project.
         crate::main_menu::refresh(root.clone(), cx);
@@ -407,8 +409,36 @@ impl Workbench {
             ToolbarWidget::Settings => self.show_settings_entry_point(bounds, window, cx),
             ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
-            ToolbarWidget::Project | ToolbarWidget::SearchEverywhere => {}
+            ToolbarWidget::Project => self.show_project_widget(bounds, window, cx),
+            ToolbarWidget::SearchEverywhere => {}
         }
+    }
+
+    /// `ProjectToolbarWidgetAction`'s popup under the widget, its content lined up with the
+    /// widget's (`showUnderneathOf` with the combo's alignment).
+    fn show_project_widget(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let open: Vec<PathBuf> = cx
+            .try_global::<crate::OpenProjects>()
+            .map(|projects| projects.0.iter().map(|project| project.root.clone()).collect())
+            .unwrap_or_default();
+        let entries = crate::project_widget::entries(&open, window, cx);
+        let origin = window.bounds().origin + gpui::point(bounds.left() + main_toolbar::popup_x_offset(cx.theme()), bounds.bottom());
+        let popup = jolt_ui::list_popup::PopupWindow::open(
+            None,
+            entries,
+            Default::default(),
+            origin,
+            window,
+            move |id, cx| {
+                if id.as_ref() == "OpenFile" {
+                    crate::open_project_with_chooser(cx);
+                } else if let Some(path) = id.strip_prefix(crate::project_widget::PROJECT_ROW) {
+                    crate::open_or_activate(PathBuf::from(path), cx);
+                }
+            },
+            cx,
+        );
+        self.toolbar_popup = Some(popup);
     }
 
     /// Where a popup under a toolbar button shows, on the screen
@@ -1959,7 +1989,7 @@ impl Workbench {
                 jolt_ui::list_popup::ListEntry::Item(item) => {
                     context_menus::copy_reference(&item.id, context, &self.root).map(|text| (item.id.clone(), text))
                 }
-                jolt_ui::list_popup::ListEntry::Separator => None,
+                jolt_ui::list_popup::ListEntry::Separator | jolt_ui::list_popup::ListEntry::Header(_) => None,
             })
             .collect();
         jolt_ui::popup_menu::ContextMenu::show_list(

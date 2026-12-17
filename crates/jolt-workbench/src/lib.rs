@@ -20,6 +20,7 @@ mod main_toolbar;
 mod merge_dialog;
 mod new_branch_dialog;
 mod project_view;
+mod project_widget;
 mod pull_dialog;
 mod push_dialog;
 mod push_operation;
@@ -74,6 +75,35 @@ impl OpenProjects {
 pub fn init(cx: &mut App) {
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::table::bind_keys(cx);
+}
+
+/// `OpenFileAction` on macOS: the native chooser of a folder, whose project then opens (or
+/// comes to the front where it is open already).
+pub fn open_project_with_chooser(cx: &mut App) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = paths.await
+            && let Some(path) = paths.into_iter().next()
+        {
+            cx.update(|cx| open_or_activate(path, cx));
+        }
+    })
+    .detach();
+}
+
+/// The window of the project at `root` brought to the front where it is open, else a new window
+/// for it (`ProjectUtil.openOrImport`, `focusProjectWindow`).
+pub fn open_or_activate(root: PathBuf, cx: &mut App) {
+    let open = cx
+        .try_global::<OpenProjects>()
+        .and_then(|projects| projects.0.iter().find(|project| project.root == root).map(|project| project.window));
+    if let Some(id) = open
+        && let Some(window) = cx.windows().into_iter().find(|window| window.window_id() == id)
+    {
+        window.update(cx, |_, window, _| window.activate_window()).ok();
+        return;
+    }
+    open_project(root, cx).detach();
 }
 
 /// Opens a window for the project at `root`.
