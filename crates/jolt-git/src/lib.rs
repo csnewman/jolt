@@ -878,6 +878,27 @@ impl Repository {
         updated.iter().any(|path| changed.contains(path))
     }
 
+    /// `MergeChangeCollector.collect`: the files an update changed since `start`, from
+    /// `git diff --name-status` to `HEAD`, and those with conflicts.
+    pub fn updated_files(&self, start: &str) -> usize {
+        let mut files: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if let Ok(output) =
+            self.run(self.git().args(["diff", "--name-status", "--diff-filter=ADMRUX", "--no-renames", &format!("{start}..HEAD"), "--"]))
+        {
+            files.extend(String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\t')).map(|(_, path)| path.to_owned()));
+        }
+        if let Ok(output) = self.run(self.git().args(["ls-files", "--unmerged"])) {
+            files.extend(String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\t')).map(|(_, path)| path.to_owned()));
+        }
+        files.len()
+    }
+
+    /// `GitBrancher.checkoutNewBranchStartingFrom` overwriting the branch: `git checkout -B`.
+    pub fn reset_branch_to(&self, branch: &str, start_point: &str) -> Result<()> {
+        self.run(self.git().args(["checkout", "-B", branch, start_point]))?;
+        Ok(())
+    }
+
     /// `git merge-base`, the commit two revisions share.
     pub fn merge_base(&self, a: &str, b: &str) -> Option<String> {
         let output = self.run(self.git().args(["merge-base", a, b])).ok()?;

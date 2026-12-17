@@ -374,6 +374,8 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             content_border: true,
             south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
             title: "Create New Branch".into(),
             content: content.into(),
             content_size,
@@ -569,6 +571,8 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             content_border: true,
             south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
             title: "Stash".into(),
             content: content.into(),
             content_size,
@@ -654,6 +658,8 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             content_border: false,
             south_additional: Some(south_additional),
+            do_not_ask: None,
+            left_buttons: Vec::new(),
             title: format!("Push Commits to {name}").into(),
             content: content.clone().into(),
             content_size,
@@ -683,6 +689,58 @@ impl Workbench {
                     workbench,
                 }
                 .start(cx);
+            },
+            cx,
+        );
+    }
+
+    /// `CommonUpdateProjectAction`: the Update Project dialog, unless it was told not to show, then
+    /// the update with the method it picked.
+    fn update_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        let method = crate::update_process::UpdateMethod::saved(cx);
+        if !crate::update_project::show_options(&self.root) {
+            run_update(repository, method, handle, workbench, cx);
+            return;
+        }
+        let content = cx.new(|_| crate::update_project::UpdateProjectDialog::new(method));
+        let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
+        let checked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
+            // `UpdateOptionsDialog.getDoNotShowMessage`.
+            do_not_ask: Some(jolt_ui::dialog::DoNotAsk { text: "Don't show again".into(), checked: checked.clone() }),
+            // `GitUpdateOptionsDialog.createLeftSideActions`, for a single repository.
+            left_buttons: vec![jolt_ui::dialog::DialogButton::new("Reset to the Remote Branch")],
+            title: "Update Project".into(),
+            content: content.clone().into(),
+            content_size,
+            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
+            help: true,
+            focus: None,
+            error: None,
+            before_close: None,
+        };
+        let root = self.root.clone();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| match closed {
+                // `UpdateOrStatusOptionsDialog.doOKAction`: the panel's method saved, and whether to
+                // ask next time (`setToBeShown` on OK).
+                jolt_ui::dialog::DialogResult::Button(1) => {
+                    let method = content.read(cx).method();
+                    method.save(cx);
+                    if checked.get() {
+                        crate::update_project::set_show_options(&root, false);
+                    }
+                    run_update(repository, method, handle, workbench, cx);
+                }
+                jolt_ui::dialog::DialogResult::Left(0) => reset_to_remote(repository, handle, workbench, cx),
+                _ => {}
             },
             cx,
         );
@@ -896,6 +954,7 @@ impl Workbench {
             "Git.CreateNewBranch" => self.create_new_branch(window, cx),
             "Git.Stash" => self.stash(window, cx),
             "Vcs.Push" => self.push(window, cx),
+            "Vcs.UpdateProject" => self.update_project(window, cx),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {
@@ -992,6 +1051,8 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             content_border: true,
             south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
             title: "Delete".into(),
             content: content.into(),
             content_size,
@@ -1033,6 +1094,8 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             content_border: true,
             south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
             title: "Rename".into(),
             content: content.into(),
             content_size,
@@ -1136,6 +1199,8 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             content_border: true,
             south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
             title: "Rollback Changes".into(),
             content: content.into(),
             content_size: crate::rollback_dialog::RollbackDialog::preferred_size(),
@@ -1764,6 +1829,7 @@ impl Render for Workbench {
                     "Git.CreateNewBranch" => this.create_new_branch(window, cx),
                     "Git.Stash" => this.stash(window, cx),
                     "Vcs.Push" => this.push(window, cx),
+                    "Vcs.UpdateProject" => this.update_project(window, cx),
                     _ => cx.propagate(),
                 }
             }))
@@ -1855,6 +1921,98 @@ impl gpui::Global for WindowBalloons {}
 
 /// `Notification.notify(project)`: shows the notification in the window's balloons, unless the
 /// user chose not to see it again (`Notification.canShowFor`).
+/// `GitUpdateExecutionProcess.launchUpdate`: the update in the background, its notifications, and
+/// the summary of what it brought (`VcsUpdateTask.handleResult`).
+fn run_update(
+    repository: jolt_git::Repository,
+    method: crate::update_process::UpdateMethod,
+    handle: gpui::AnyWindowHandle,
+    workbench: gpui::WeakEntity<Workbench>,
+    cx: &mut App,
+) {
+    let tags = jolt_git::FetchTagsMode::from_index(crate::update_process::git_options(cx).fetch_tags);
+    let task = cx.background_spawn(async move {
+        let outcome = crate::update_process::update(&repository, method, tags, true);
+        // `GitUpdateInfoAsLog`: the commits between the merge bases, and the files since the first.
+        let (files, commits) = outcome
+            .range
+            .as_ref()
+            .map(|(start, end)| (repository.updated_files(start), repository.count_commits(&format!("{start}..{end}")).unwrap_or(0)))
+            .unwrap_or((0, 0));
+        (outcome, files, commits)
+    });
+    cx.spawn(async move |cx| {
+        let (outcome, files, commits) = task.await;
+        cx.update(|cx| {
+            cx.update_window(handle, |_, window, cx| {
+                let result = outcome.result;
+                for notice in outcome.notifications {
+                    notify(window, notice.notification(), cx);
+                }
+                notify(window, crate::update_project::finished_notification(result, files, commits), cx);
+            })
+            .ok();
+            workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
+        });
+    })
+    .detach();
+}
+
+/// `GitUpdateOptionsDialog.ResetToRemoteBranchAction`: with the current branch's upstream, asks
+/// before resetting the branch to it, then updates by resetting.
+fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHandle, workbench: gpui::WeakEntity<Workbench>, cx: &mut App) {
+    let Some(branch) = repository.current_branch() else {
+        cx.update_window(handle, |_, window, cx| {
+            notify_error(
+                window,
+                "git.update.detached.head.error",
+                "Cannot Update: No Current Branch",
+                "You are in the 'detached HEAD' state, which means that you're not on any branch",
+                cx,
+            )
+        })
+        .ok();
+        return;
+    };
+    let upstream = repository
+        .refs()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r.kind == jolt_git::RefKind::LocalBranch && r.name == branch)
+        .and_then(|r| r.upstream)
+        .map(|(_, upstream)| upstream);
+    let Some(upstream) = upstream else {
+        cx.update_window(handle, |_, window, cx| {
+            notify_error(window, "git.update.no.tracked.branch.error", "Cannot update", &format!("{branch} has no tracked branch"), cx)
+        })
+        .ok();
+        return;
+    };
+    // `MessageDialogBuilder.okCancel(…).asWarning()`.
+    let alert = jolt_ui::alert_dialog::AlertOptions {
+        title: "Reset to the Remote Branch".into(),
+        message: crate::update_project::reset_confirmation(&branch, &upstream).into(),
+        options: vec!["OK".into(), "Cancel".into()],
+        default: 0,
+        icon: jolt_ui::alert_dialog::AlertIcon::Warning,
+        do_not_ask: None,
+        help: false,
+    };
+    cx.update_window(handle, |_, window, cx| {
+        jolt_ui::alert_dialog::AlertDialog::show(
+            alert,
+            window,
+            move |choice, cx| {
+                if choice == Some(0) {
+                    run_update(repository, crate::update_process::UpdateMethod::Reset, handle, workbench, cx);
+                }
+            },
+            cx,
+        );
+    })
+    .ok();
+}
+
 pub(crate) fn notify(window: &Window, notification: Notification, cx: &mut App) {
     let Some(target) = window_notifications(window, cx) else { return };
     if !can_show(&notification, &target.root, cx) {

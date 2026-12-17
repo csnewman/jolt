@@ -32,6 +32,9 @@ const IMPORTANT: &str = "Vcs Important Notifications";
 pub(crate) enum UpdateMethod {
     Merge,
     Rebase,
+    /// The local branch reset to the remote one (`GitResetUpdater`), from Update Project's
+    /// "Reset to the Remote Branch".
+    Reset,
 }
 
 impl UpdateMethod {
@@ -192,14 +195,37 @@ pub(crate) fn update(repository: &Repository, method: UpdateMethod, tags: FetchT
     }
     let upstream_ref = format!("refs/remotes/{upstream}");
     let branch_ref = format!("refs/heads/{branch}");
-    // `GitUpdater.isUpdateNeeded`: the upstream has commits the branch lacks.
-    if !repository.has_commits_beyond("HEAD", &upstream_ref) {
+    // `GitUpdater.isUpdateNeeded`: the upstream has commits the branch lacks; a reset drops the
+    // local ones too, so it runs unless the branch is at the upstream already.
+    let needed = match method {
+        // The upstream as the fetch left it (`updateImpl` reads it again).
+        UpdateMethod::Reset => {
+            let fetched = repository.refs().unwrap_or_default();
+            repository.head() != fetched.iter().find(|r| r.kind == RefKind::RemoteBranch && r.name == upstream).map(|r| r.target.clone())
+        }
+        _ => repository.has_commits_beyond("HEAD", &upstream_ref),
+    };
+    if !needed {
         return UpdateOutcome::new(UpdateResult::NothingToUpdate);
     }
     let start = repository.merge_base(&branch_ref, &upstream_ref);
     // The updaters name the upstream as git shows it (`GitRemoteBranch.getName`), which the merge
     // commit's message takes.
-    let mut outcome = update_branch(repository, method, &upstream);
+    let mut outcome = if method == UpdateMethod::Reset {
+        // `GitResetUpdater`: the branch checked out again at the upstream, nothing saved.
+        match repository.reset_branch_to(&branch, &upstream) {
+            Ok(()) => UpdateOutcome::new(UpdateResult::Success),
+            Err(error) => UpdateOutcome::new(UpdateResult::Error).with(notification(
+                IMPORTANT,
+                "git.update.error",
+                "Update failed",
+                escape_html(&error.to_string()),
+                NotificationType::Error,
+            )),
+        }
+    } else {
+        update_branch(repository, method, &upstream)
+    };
     // `GitUpdatedRanges`: the merge base again, once updated.
     let end = repository.merge_base(&branch_ref, &upstream_ref);
     outcome.range = start.zip(end);
@@ -219,6 +245,7 @@ fn update_branch(repository: &Repository, method: UpdateMethod, upstream: &str) 
     let save = match method {
         UpdateMethod::Merge => repository.merge_needs_save(&format!("HEAD..{upstream}")),
         UpdateMethod::Rebase => changes,
+        UpdateMethod::Reset => false,
     };
     let saved = if save {
         // `GitPreservingProcess.getStashMessage`.
@@ -239,8 +266,8 @@ fn update_branch(repository: &Repository, method: UpdateMethod, upstream: &str) 
         false
     };
     let mut outcome = match method {
-        UpdateMethod::Merge => merged(repository.merge_update(upstream)),
         UpdateMethod::Rebase => rebased(repository.rebase_update(upstream)),
+        _ => merged(repository.merge_update(upstream)),
     };
     if !saved {
         return outcome;

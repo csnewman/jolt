@@ -101,10 +101,24 @@ impl DialogButton {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogResult {
     Button(usize),
+    /// A left-side button (`createLeftSideActions`), by its index.
+    Left(usize),
     /// An option of a button: the button's index and the option's.
     Option(usize, usize),
     Cancel,
 }
+
+/// The "do not ask" check box at the south panel's left (`setDoNotAskOption`): its text, and its
+/// state, which the dialog's owner reads once it closes.
+#[derive(Clone)]
+pub struct DoNotAsk {
+    pub text: SharedString,
+    pub checked: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+/// The room after the "do not ask" check box and after the left-side buttons
+/// (`createSouthPanel`: `emptyRight(20)`).
+const SOUTH_GROUP_GAP: f32 = 20.;
 
 /// A panel at the south panel's left, after the help button (`createSouthAdditionalPanel`): its
 /// width, and how it renders.
@@ -123,6 +137,8 @@ pub struct DialogWrapper {
     help: bool,
     content_border: bool,
     south_additional: Option<SouthAdditional>,
+    do_not_ask: Option<DoNotAsk>,
+    left_buttons: Vec<DialogButton>,
     /// The open options popup of an option button: the button's index.
     options_popup: crate::popup_menu::ContextMenu,
     error: Option<std::rc::Rc<ErrorCheck>>,
@@ -153,6 +169,9 @@ pub struct DialogOptions {
     /// fills the dialog's sides and top as it does when that border is null.
     pub content_border: bool,
     pub south_additional: Option<SouthAdditional>,
+    pub do_not_ask: Option<DoNotAsk>,
+    /// The buttons at the south panel's left (`createLeftSideActions`).
+    pub left_buttons: Vec<DialogButton>,
     /// The component that has the focus when the dialog opens (`getPreferredFocusedComponent`).
     pub focus: Option<FocusHandle>,
     /// The error to show above the buttons, if any; the dialog grows to show it.
@@ -165,7 +184,16 @@ impl DialogWrapper {
     /// Opens a dialog over `parent` (`DialogWrapper.show`); `on_close` runs once it closes.
     pub fn open(options: DialogOptions, parent: &Window, on_close: impl FnOnce(DialogResult, &mut App) + 'static, cx: &mut App) {
         let content_size = options.content_size;
+        let left_buttons_width = if options.left_buttons.is_empty() {
+            0.
+        } else {
+            options.left_buttons.iter().map(|button| button_width(button, parent, cx)).sum::<f32>()
+                + BUTTON_GAP * (options.left_buttons.len() - 1) as f32
+                + SOUTH_GROUP_GAP
+        };
         let south_width = (if options.help { HELP_WIDTH } else { 0. })
+            + options.do_not_ask.as_ref().map_or(0., |option| crate::checkbox::CheckBox::width(&option.text, parent, cx) + SOUTH_GROUP_GAP)
+            + left_buttons_width
             + options.south_additional.as_ref().map_or(0., |panel| panel.width)
             + options.buttons.iter().map(|button| button_width(button, parent, cx)).sum::<f32>()
             + BUTTON_GAP * options.buttons.len().saturating_sub(1) as f32;
@@ -191,7 +219,8 @@ impl DialogWrapper {
             is_minimizable: false,
             ..Default::default()
         };
-        let DialogOptions { title, content, buttons, help, content_border, south_additional, focus, error, before_close, .. } = options;
+        let DialogOptions { title, content, buttons, help, content_border, south_additional, do_not_ask, left_buttons, focus, error, before_close, .. } =
+            options;
         let on_close: CloseHandler = Box::new(on_close);
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
@@ -202,6 +231,8 @@ impl DialogWrapper {
                 help,
                 content_border,
                 south_additional,
+                do_not_ask,
+                left_buttons,
                 options_popup: Default::default(),
                 error,
                 before_close,
@@ -351,6 +382,35 @@ impl Render for DialogWrapper {
             window.defer(cx, move |window, _| window.resize(size));
         }
         let south_additional = self.south_additional.clone().map(|panel| (panel.render)(window, cx));
+        // `createDoNotAskCheckbox`: its border replaced by the gap after it, centered in the row.
+        let do_not_ask = self.do_not_ask.clone().map(|option| {
+            let checked = option.checked.clone();
+            let entity = cx.weak_entity();
+            // Without its border's insets, the icon is centered in the row and the text on it.
+            div()
+                .flex_none()
+                .h(px(button::HEIGHT))
+                .pr(px(SOUTH_GROUP_GAP))
+                .pt(px(((button::HEIGHT - crate::checkbox::ICON_SIZE) / 2.).floor()))
+                .child(crate::checkbox::CheckBox::new("dialog-do-not-ask", option.text.clone(), option.checked.get()).on_toggle(move |value, _, cx| {
+                    checked.set(value);
+                    entity.update(cx, |_, cx| cx.notify()).ok();
+                }))
+        });
+        let left_buttons: Vec<_> = self
+            .left_buttons
+            .iter()
+            .enumerate()
+            .flat_map(|(index, button)| {
+                let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
+                let element = Button::new(("dialog-left-button", index), button.label.clone())
+                    .enabled(button.is_enabled(cx))
+                    .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Left(index), window, cx)))
+                    .into_any_element();
+                gap.into_iter().chain(std::iter::once(element))
+            })
+            .collect();
+        let left_buttons = (!left_buttons.is_empty()).then(|| div().flex_none().flex().pr(px(SOUTH_GROUP_GAP)).children(left_buttons));
         let theme = cx.theme();
         let background = theme.color_or("Panel.background", 0x191A1C);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -429,7 +489,9 @@ impl Render for DialogWrapper {
                     .pb(px(INSET_Y))
                     .px(px(INSET_X))
                     .children(self.help.then(|| div().pt(px((button::HEIGHT - HELP_WIDTH) / 2.)).child(HelpButton::new("dialog-help"))))
+                    .children(do_not_ask)
                     .children(south_additional)
+                    .children(left_buttons)
                     .child(div().flex_1())
                     .children(buttons),
             )

@@ -317,8 +317,8 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.CreateNewBranch" => item.enabled = vcs.repository.head().is_some(),
         // `GitStash`: any repository.
         "Git.Stash" => item.enabled = true,
-        // `VcsPushAction`: any repository.
-        "Vcs.Push" => item.enabled = true,
+        // `VcsPushAction` and `CommonUpdateProjectAction`: any repository.
+        "Vcs.Push" | "Vcs.UpdateProject" => item.enabled = true,
         "Git.Pull" | "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset"
         | "Git.Configure.Remotes" | "Git.Clone" => {}
         "Git.Fetch" => {}

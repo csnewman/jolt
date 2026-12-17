@@ -24,6 +24,7 @@ mod stash_dialog;
 mod status_bar;
 mod tool_window;
 mod update_process;
+mod update_project;
 mod workbench;
 
 use std::path::PathBuf;
