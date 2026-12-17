@@ -12,6 +12,7 @@ pub mod colored_text;
 pub mod combo_box;
 pub mod content_tab;
 pub mod form;
+pub mod form_layout;
 pub mod input_popup;
 pub mod integer_metrics;
 pub mod islands_tab;
