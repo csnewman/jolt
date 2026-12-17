@@ -196,7 +196,7 @@ impl AlertDialog {
             .as_ref()
             .map(|text| wrap(text, message_width + crate::checkbox::INSETS.1 - check_box_text_x, parent, cx));
         let below_text = match &do_not_ask {
-            Some(lines) => CHECK_BOX_TOP + check_box_height(lines.len(), &message) + CHECK_BOX_BUTTONS_GAP,
+            Some(lines) => CHECK_BOX_TOP + crate::checkbox::CheckBox::height(lines.len(), cx) + CHECK_BOX_BUTTONS_GAP,
             None => BUTTONS_TOP,
         };
         let height = TOP
@@ -278,39 +278,24 @@ impl Render for AlertDialog {
         let text_bottom = message_top + self.lines.len() as f32 * message.height as f32 + TEXT_GAP;
         let check_box_top = text_bottom + CHECK_BOX_TOP;
         let buttons_top = match &self.do_not_ask {
-            Some(lines) => check_box_top + check_box_height(lines.len(), &message) + CHECK_BOX_BUTTONS_GAP,
+            Some(lines) => check_box_top + crate::checkbox::CheckBox::height(lines.len(), cx) + CHECK_BOX_BUTTONS_GAP,
             None => text_bottom + BUTTONS_TOP,
         };
         // The check box: its box at the left inset's room before the text, its lines past it.
-        let text_size = theme.ui_font_size;
         let check_box = self.do_not_ask.clone().map(|lines| {
             let left = text_x - crate::checkbox::INSETS.1;
             let this = cx.weak_entity();
             let first = lines.first().cloned().unwrap_or_default();
             let rest: Vec<SharedString> = lines.iter().skip(1).cloned().collect();
-            let text_left = left + crate::checkbox::ICON_SIZE + crate::checkbox::TEXT_GAP;
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(check_box_top))
-                .child(crate::checkbox::CheckBox::new("alert-do-not-ask", first, self.checked).on_toggle(move |checked, _, cx| {
+            div().absolute().left(px(left)).top(px(check_box_top)).child(
+                crate::checkbox::CheckBox::new("alert-do-not-ask", first, self.checked).more_lines(rest).on_toggle(move |checked, _, cx| {
                     this.update(cx, |this, cx| {
                         this.checked = checked;
                         cx.notify();
                     })
                     .ok();
-                }))
-                .children(rest.into_iter().enumerate().map(move |(index, text)| {
-                    let top = crate::checkbox::INSETS.0 + (index + 1) as f32 * message.height as f32;
-                    div()
-                        .absolute()
-                        .left(px(text_left - left))
-                        .top(message.top_for_baseline(message.label_baseline(top as i32, message.height)))
-                        .line_height(message.line_height())
-                        .text_size(text_size)
-                        .whitespace_nowrap()
-                        .child(text)
-                }))
+                }),
+            )
         });
         // `AlertDialog`'s layout: the help button under the icon, centered on the buttons' row.
         let help = self.help.then(|| {
@@ -387,7 +372,3 @@ impl Render for AlertDialog {
     }
 }
 
-/// The check box's height: its text's lines inside its top and bottom insets.
-fn check_box_height(lines: usize, metrics: &FontMetrics) -> f32 {
-    crate::checkbox::INSETS.0 + lines as f32 * metrics.height as f32 + crate::checkbox::INSETS.2
-}

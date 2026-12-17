@@ -36,17 +36,36 @@ pub struct CheckBox {
     enabled: bool,
     focused: bool,
     radio: bool,
+    /// The text's lines after the first, when it wraps (multi-line `<html>` text).
+    more_lines: Vec<SharedString>,
     on_toggle: Option<ToggleHandler>,
 }
 
 impl CheckBox {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
-        Self { id: id.into(), label: label.into(), checked, enabled: true, focused: false, radio: false, on_toggle: None }
+        Self { id: id.into(), label: label.into(), checked, enabled: true, focused: false, radio: false, more_lines: Vec::new(), on_toggle: None }
     }
 
     /// A radio button: selecting it reports `true`; a selected one does not report.
     pub fn radio(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Self {
         Self { radio: true, ..Self::new(id, label, selected) }
+    }
+
+    /// Text wrapped to lines (`<html>` text): the lines after the first, under it.
+    pub fn more_lines(mut self, lines: Vec<SharedString>) -> Self {
+        self.more_lines = lines;
+        self
+    }
+
+    /// The height with `lines` of text: one line's is the icon's, more lines' their text inside
+    /// the insets.
+    pub fn height(lines: usize, cx: &App) -> f32 {
+        if lines <= 1 {
+            return HEIGHT;
+        }
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        INSETS.0 + lines as f32 * metrics.height as f32 + INSETS.2
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -93,13 +112,35 @@ impl RenderOnce for CheckBox {
             theme.color_or("CheckBox.disabledText", 0x4C4F56)
         };
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        // `DarculaCheckBoxUI`: multi-line text goes at the icon's top (`verticalTextPosition TOP`),
+        // and the two are centered in the box less its insets, which the text fills; one line is
+        // shorter than the icon, which then starts at the box's top.
+        let lines = 1 + self.more_lines.len();
+        let icon_top = if lines > 1 { INSETS.0 } else { 0. };
+        let line_height = metrics.height as f32;
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let more = self.more_lines.into_iter().enumerate().map(|(index, line)| {
+            div()
+                .absolute()
+                .left(px(ICON_SIZE + TEXT_GAP))
+                .top(metrics.top_for_baseline(BASELINE + ((index + 1) as f32 * line_height) as i32))
+                .h(metrics.line_height())
+                .line_height(metrics.line_height())
+                .font(font.clone())
+                .text_size(size)
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(line)
+        });
         let mut check = div()
             .id(self.id)
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(HEIGHT))
-            .child(div().absolute().left_0().top_0().child(crate::icon(icon).size(px(ICON_SIZE))))
+            .h(px(Self::height(lines, cx)))
+            .child(div().absolute().left_0().top(px(icon_top)).child(crate::icon(icon).size(px(ICON_SIZE))))
+            .children(more)
             .child(
                 div()
                     .absolute()
