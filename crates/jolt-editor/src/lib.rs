@@ -19,4 +19,4 @@ pub use editor::{ACTIONS, Editor, EditorEvent, Position};
 pub use search::SearchOptions;
 pub use search_bar::FindSettings;
 pub use settings::EditorSettings;
-pub use text_field::EditorTextField;
+pub use text_field::{EditorTextField, Outline};

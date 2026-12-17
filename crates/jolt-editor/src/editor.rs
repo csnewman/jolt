@@ -430,6 +430,28 @@ impl Editor {
         cx.notify();
     }
 
+    /// Selects the whole text (`selectAll`), the caret at its end.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let last_line = self.document.line_count() - 1;
+        self.anchor = Some(Position::default());
+        let end = Position { line: last_line, column: self.document.line_len(last_line) };
+        self.move_caret(end, cx);
+    }
+
+    /// The caret's offset in characters (`CaretModel.getOffset`).
+    pub fn caret_offset(&self) -> usize {
+        self.char_index(self.caret)
+    }
+
+    /// Replaces the whole text and puts the caret at `offset` (`Document.setText` then
+    /// `CaretModel.moveToOffset`), as one edit.
+    pub fn set_text(&mut self, text: &str, offset: usize, cx: &mut Context<Self>) {
+        self.anchor = None;
+        self.edit(0, self.document.len_chars(), text, false, cx);
+        let position = self.position_of(offset.min(self.document.len_chars()));
+        self.move_caret(position, cx);
+    }
+
     /// `setOneLineMode(true)`.
     pub fn set_one_line(&mut self, cx: &mut Context<Self>) {
         self.one_line = true;

@@ -718,7 +718,18 @@ pub fn window_frame(cx: &App) -> (f32, Option<Hsla>, Option<Hsla>) {
 /// corners, border and shadow as the platform draws them; and the border's width, which takes a
 /// pixel of the content's insets.
 pub fn popup_frame(background: Hsla, cx: &App) -> (gpui::Div, f32) {
-    let colors = Colors::new(cx.theme());
+    frame(background, Colors::new(cx.theme()), cx)
+}
+
+/// [`popup_frame`] for a popup given its own border color (`ComponentPopupBuilder.setBorderColor`).
+pub fn popup_frame_with_border(background: Hsla, border: Hsla, cx: &App) -> (gpui::Div, f32) {
+    let mut colors = Colors::new(cx.theme());
+    colors.border = border;
+    colors.menu_border = border;
+    frame(background, colors, cx)
+}
+
+fn frame(background: Hsla, colors: Colors, cx: &App) -> (gpui::Div, f32) {
     let chrome = Chrome::new(cx.theme().is_dark(), &colors);
     let border = if chrome.border.is_some() { 1. } else { 0. };
     let frame = div()

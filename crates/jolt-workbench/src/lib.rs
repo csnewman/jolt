@@ -12,6 +12,7 @@ mod git_operations;
 mod island;
 mod log_graph;
 mod log_view;
+mod new_branch_dialog;
 mod main_toolbar;
 mod project_view;
 mod rename_dialog;

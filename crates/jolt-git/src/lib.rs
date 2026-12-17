@@ -584,6 +584,45 @@ impl Repository {
         Ok(())
     }
 
+    /// `GitImpl.checkout` of a new branch: `git checkout -b <name> <start>`, or `-B` to reset a
+    /// branch of that name to the start point.
+    pub fn checkout_new_branch(&self, name: &str, start_point: &str, reset: bool) -> Result<()> {
+        self.run(self.git().args(["checkout", if reset { "-B" } else { "-b" }, name, start_point]))?;
+        Ok(())
+    }
+
+    /// `GitImpl.branchCreate`: `git branch [--force] <name> <start>`.
+    pub fn create_branch(&self, name: &str, start_point: &str, force: bool) -> Result<()> {
+        let mut command = self.git();
+        command.arg("branch");
+        if force {
+            command.arg("--force");
+        }
+        command.args([name, start_point]);
+        self.run(&mut command)?;
+        Ok(())
+    }
+
+    /// Whether the local branch has commits the start point lacks
+    /// (`checkCommitsBetweenRefAndBranchName`: `git log <start>..<branch>`).
+    pub fn has_commits_beyond(&self, start_point: &str, branch: &str) -> bool {
+        // A failed check counts as commits, to ask rather than lose them (`hasCommits`).
+        self.run(self.git().args(["rev-list", "--max-count=1", &format!("{start_point}..{branch}"), "--"]))
+            .map_or(true, |output| !output.stdout.is_empty())
+    }
+
+    /// `git checkout <reference>`: an existing branch, or a commit.
+    pub fn checkout(&self, reference: &str) -> Result<()> {
+        self.run(self.git().args(["checkout", reference]))?;
+        Ok(())
+    }
+
+    /// `git rebase <upstream> <branch>`: checks the branch out and rebases it.
+    pub fn rebase(&self, upstream: &str, branch: &str) -> Result<()> {
+        self.run(self.git().args(["rebase", upstream, branch]))?;
+        Ok(())
+    }
+
     /// Whether any file has unresolved conflicts (`GitResolveConflictsAction.isEnabled`).
     pub fn has_conflicts(&self) -> bool {
         self.status_of(Path::new(".")).is_ok_and(|records| records.iter().any(|record| record.is_conflicted()))

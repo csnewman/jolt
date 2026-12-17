@@ -313,7 +313,9 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         // `GitStageShowVersionAction` and the staging comparisons, with the staging area.
         "Git.Stage.Show.Staged" | "Git.Stage.Compare.Local.Staged" | "Git.Stage.Compare.Three.Versions" => return vcs.staging && file && vcs.tracked,
         "Git.ResolveConflicts" | "Git.RevertResolved" => return vcs.conflicted,
-        "Vcs.Push" | "Git.Pull" | "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.CreateNewBranch" | "Git.Tag" | "Git.Reset" | "Git.Stash"
+        // `GitCreateNewBranchAction`: not in a repository without commits.
+        "Git.CreateNewBranch" => item.enabled = vcs.repository.head().is_some(),
+        "Vcs.Push" | "Git.Pull" | "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset" | "Git.Stash"
         | "Git.Configure.Remotes" | "Git.Clone" => {}
         "Git.Fetch" => {}
         "Git.Unstash" => {}

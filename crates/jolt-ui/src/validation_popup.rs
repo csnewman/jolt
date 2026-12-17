@@ -1,0 +1,137 @@
+// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/platform-api/src/com/intellij/openapi/ui/ComponentValidator.java.
+
+//! The popup `ComponentValidator` shows over a component with a validation error or warning
+//! while the component has the focus: the message in a pane of the error (or warning) colors,
+//! 40 pixels in from the component's left and 6 above it, in a popup window of its own (it may
+//! rise over the dialog's title) with a border of the same kind. It takes no focus.
+
+use gpui::{
+    App, AppContext as _, Bounds, Context, IntoElement, ParentElement, Pixels, Point, Render, Styled, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px, size,
+};
+
+use crate::wrapped_text::{self, Line, Run};
+use crate::{ActiveTheme, FontMetrics};
+
+/// `ValidationTooltip.maxWidth`: a longer message wraps at this width.
+const MAX_WIDTH: f32 = 384.;
+/// `getBorder`: `ValidationTooltip.borderInsets`, else 4 and 8.
+const INSET_Y: f32 = 4.;
+const INSET_X: f32 = 8.;
+/// `showPopup`: the popup's place from the component's visible rectangle.
+const OFFSET_X: f32 = 40.;
+const GAP_ABOVE: f32 = 6.;
+/// `Caret.width`, which a text pane's preferred width makes room for.
+const CARET_WIDTH: f32 = 1.;
+
+pub struct ValidationPopup {
+    lines: Vec<Line>,
+    warning: bool,
+}
+
+/// The message's lines and the popup's size (`convertMessage`: wider text wraps at the maximum
+/// width), the HTML line breaks breaking lines.
+fn layout(message: &str, warning: bool, window: &Window, cx: &App) -> (Vec<Line>, f32, f32) {
+    let theme = cx.theme();
+    let size = theme.ui_font_size;
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let foreground = colors(warning, cx).2;
+    let text = message.replace("<br/>", "\n").replace("<br>", "\n");
+    let measure = |line: &str| f32::from(crate::text_metrics::java_string_width(line, &font, size, window));
+    let widest = text.lines().map(measure).fold(0., f32::max);
+    let wrap = if widest > MAX_WIDTH { MAX_WIDTH } else { widest.ceil() };
+    let lines = wrapped_text::layout(&[Run::new(text, font.clone(), foreground)], wrap, size, true, window, cx);
+    let width = lines.iter().map(|line| line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text))).fold(0., f32::max).ceil();
+    let height = wrapped_text::height(&lines);
+    // `BasicTextUI.getPreferredSize` adds the caret's width to the text's.
+    (lines, width + CARET_WIDTH + 2. * INSET_X, height + 2. * INSET_Y)
+}
+
+/// `JBUI.CurrentTheme.Validator`: the background, the border and the text.
+fn colors(warning: bool, cx: &App) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    let theme = cx.theme();
+    if warning {
+        (
+            theme.color_or("ValidationTooltip.warningBackground", 0x44321D),
+            theme.color_or("ValidationTooltip.warningBorderColor", 0x694820),
+            theme.color_chain(&["ValidationTooltip.warningForeground", "EditorPane.foreground"], 0xD1D3D9),
+        )
+    } else {
+        (
+            theme.color_or("ValidationTooltip.errorBackground", 0x56272B),
+            theme.color_or("ValidationTooltip.errorBorderColor", 0x80383E),
+            theme.color_chain(&["ValidationTooltip.errorForeground", "EditorPane.foreground"], 0xD1D3D9),
+        )
+    }
+}
+
+impl ValidationPopup {
+    /// Opens the popup for a component whose top left is at `origin` in `parent` and whose top
+    /// inset is `top_inset`.
+    pub fn open(
+        message: &str,
+        warning: bool,
+        origin: Point<Pixels>,
+        top_inset: f32,
+        parent: &Window,
+        cx: &mut App,
+    ) -> gpui::Task<anyhow::Result<WindowHandle<Self>>> {
+        let (lines, width, height) = layout(message, warning, parent, cx);
+        let parent_origin = parent.bounds().origin;
+        let position = point(
+            parent_origin.x + origin.x + px(OFFSET_X),
+            parent_origin.y + origin.y + px(top_inset - GAP_ABOVE - height),
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(position, size(px(width), px(height))))),
+            titlebar: None,
+            focus: false,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        cx.open_window(options, move |_, cx| cx.new(|_| Self { lines, warning }))
+    }
+}
+
+impl Render for ValidationPopup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (background, border, _) = colors(self.warning, cx);
+        let theme = cx.theme();
+        let size = theme.ui_font_size;
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        // `WindowRoundedCornersManager.configure`: the window rounded, the border in the popup's
+        // own color where the platform shows the popups' border.
+        let (radius, frame_border, inner) = crate::popup_menu::window_frame(cx);
+        let mut content = div().absolute().left(px(INSET_X)).top(px(INSET_Y));
+        for line in &self.lines {
+            for piece in &line.pieces {
+                let baseline = (line.top + line.ascent) as i32;
+                content = content.child(
+                    div()
+                        .absolute()
+                        .left(px(piece.x))
+                        .top(metrics.top_for_baseline(baseline))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .font(piece.font.clone())
+                        .text_size(size)
+                        .text_color(piece.color)
+                        .child(piece.text.clone()),
+                );
+            }
+        }
+        div()
+            .size_full()
+            .relative()
+            .rounded(px(radius))
+            .bg(background)
+            .child(content)
+            .children(frame_border.map(|_| div().absolute().inset_0().rounded(px(radius)).border_1().border_color(border)))
+            .children(inner.map(|inner| div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)))
+    }
+}

@@ -27,8 +27,16 @@ pub const VISUAL_PADDING: f32 = 3.;
 const FOCUS_WIDTH: f32 = 2.;
 const LINE_WIDTH: f32 = 1.;
 
+/// `DarculaUIUtil.Outline`: the field's validation state (`JComponent.outline`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outline {
+    Error,
+    Warning,
+}
+
 pub struct EditorTextField {
     editor: Entity<Editor>,
+    outline: Option<Outline>,
 }
 
 impl EditorTextField {
@@ -45,7 +53,16 @@ impl EditorTextField {
             editor
         });
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-        Self { editor }
+        Self { editor, outline: None }
+    }
+
+    /// Shows a validation outline in place of the border (`ComponentValidator` sets
+    /// `JComponent.outline`), or none.
+    pub fn set_outline(&mut self, outline: Option<Outline>, cx: &mut Context<Self>) {
+        if self.outline != outline {
+            self.outline = outline;
+            cx.notify();
+        }
     }
 
     pub fn editor(&self) -> &Entity<Editor> {
@@ -108,7 +125,17 @@ impl Render for EditorTextField {
         let background = theme.color_or("TextField.background", 0x191A1C);
         // `DarculaUIUtil.getOutlineColor`.
         let outline = if focused { theme.color_or("Component.focusedBorderColor", 0x3871E1) } else { theme.color_or("Component.borderColor", 0x40434A) };
-        let focus = theme.color_or("Component.focusColor", 0x3871E1);
+        // `Outline.setGraphicsColor`: a validation outline in its colors, focused or not; else
+        // the focus ring while focused.
+        let ring = match self.outline {
+            Some(Outline::Error) if focused => Some(theme.color_or("Component.errorFocusColor", 0xE55765)),
+            Some(Outline::Error) => Some(theme.color_or("Component.inactiveErrorFocusColor", 0x8C3A42)),
+            Some(Outline::Warning) if focused => Some(theme.color_or("Component.warningFocusColor", 0xE2A53A)),
+            Some(Outline::Warning) => Some(theme.color_or("Component.inactiveWarningFocusColor", 0x86661C)),
+            None => focused.then(|| theme.color_or("Component.focusColor", 0x3871E1)),
+        };
+        // An outline replaces the border line.
+        let border_line = self.outline.is_none();
         // The border paints inside a pixel of the field; the outline the focus width in from that.
         let edge = 1.;
         let inner = edge + FOCUS_WIDTH;
@@ -120,19 +147,19 @@ impl Render for EditorTextField {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
-                        if focused {
+                        if let Some(color) = ring {
                             let x = f32::from(bounds.origin.x) + edge;
                             let y = f32::from(bounds.origin.y) + edge;
                             let width = f32::from(bounds.size.width) - 2. * edge;
                             let height = f32::from(bounds.size.height) - 2. * edge;
-                            java2d::fill_even_odd(&focus_ring(x, y, width, height), focus, bounds, window, cx);
+                            java2d::fill_even_odd(&focus_ring(x, y, width, height), color, bounds, window, cx);
                         }
                     },
                 )
                 .absolute()
                 .size_full(),
             )
-            .child(
+            .children(border_line.then(|| {
                 div()
                     .absolute()
                     .top(px(inner))
@@ -140,8 +167,8 @@ impl Render for EditorTextField {
                     .bottom(px(inner))
                     .right(px(inner))
                     .border(px(LINE_WIDTH))
-                    .border_color(outline),
-            )
+                    .border_color(outline)
+            }))
             .child(div().absolute().top(px(INSET_Y)).left(px(INSET_X)).bottom(px(INSET_Y)).right(px(INSET_X)).child(self.editor.clone()))
     }
 }

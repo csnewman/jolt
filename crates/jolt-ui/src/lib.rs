@@ -40,6 +40,7 @@ pub mod tree;
 // Kept close to gpui's source, whose own lints allow these.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub mod uniform_list;
+pub mod validation_popup;
 pub mod wrapped_text;
 mod theme;
 
