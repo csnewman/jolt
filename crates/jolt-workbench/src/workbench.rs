@@ -380,7 +380,15 @@ impl Workbench {
     /// `GitBranchesAction`: the Branches popup, centered in the window.
     fn show_branches_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), window, cx);
+        crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), None, window, cx);
+    }
+
+    /// `ExpandableComboAction`: the Branches popup under the toolbar's widget (`showUnderneathOf`,
+    /// its content lined up with the widget's).
+    fn show_branches_popup_under(&mut self, widget: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let position = gpui::point(widget.left() + main_toolbar::popup_x_offset(cx.theme()), widget.bottom());
+        crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), Some(position), window, cx);
     }
 
     /// `GitCheckoutFromInputAction`: the reference asked for (`GitRefDialog`), then checked out
@@ -2099,7 +2107,12 @@ impl Render for Workbench {
         let font_size = theme.ui_font_size;
         let foreground = window_theme::foreground(theme);
 
-        let toolbar = main_toolbar::render(&self.toolbar, window, cx);
+        // `GitToolbarWidgetAction`: the Branches popup under the widget.
+        let workbench = cx.weak_entity();
+        let on_vcs_widget: main_toolbar::VcsWidgetClick = std::rc::Rc::new(move |bounds, window, cx| {
+            workbench.update(cx, |this, cx| this.show_branches_popup_under(bounds, window, cx)).ok();
+        });
+        let toolbar = main_toolbar::render(&self.toolbar, on_vcs_widget, window, cx);
         let left = self.render_docked(Anchor::Left, window, cx);
         let right = self.render_docked(Anchor::Right, window, cx);
         let bottom = self.render_docked(Anchor::Bottom, window, cx);

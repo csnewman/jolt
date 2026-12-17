@@ -260,6 +260,17 @@ impl State {
                 }
                 // Whether the window draws as active (the platform's key window).
                 "active" => return Ok(format!("active={}", window.is_window_active())),
+                // bounds: the window's origin and size on the screen.
+                "bounds" => {
+                    let bounds = window.bounds();
+                    return Ok(format!(
+                        "{},{} {}x{}",
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height)
+                    ));
+                }
                 // Makes the window draw as active when the system can't activate the application
                 // (a locked screen): it reports itself key and its delegate hears it became key.
                 #[cfg(target_os = "macos")]

@@ -69,7 +69,11 @@ pub fn stored_color_index(root: &std::path::Path) -> Option<usize> {
     digits.parse::<i64>().ok().filter(|index| (0..COLOR_COUNT as i64).contains(index)).map(|index| index as usize)
 }
 
-pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoElement + use<> {
+/// What a click on the VCS widget does, given the widget's bounds in the window
+/// (`ExpandableComboAction`'s popup, shown under it).
+pub type VcsWidgetClick = std::rc::Rc<dyn Fn(gpui::Bounds<Pixels>, &mut Window, &mut App)>;
+
+pub fn render(model: &MainToolbarModel, on_vcs_widget: VcsWidgetClick, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let active = window.is_window_active();
     let run_color = run_widget::run_icon_color(theme);
@@ -101,9 +105,17 @@ pub fn render(model: &MainToolbarModel, window: &Window, cx: &App) -> impl IntoE
             Some(project_avatar(&model.project_name, model.color_index(), window, cx).into_any_element()),
             texts.project.clone(),
         ))
-        .children(
-            texts.branch.clone().map(|branch| combo_cell("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch)),
-        )
+        .children(texts.branch.clone().map(|branch| {
+            // The widget's bounds as it paints, for the popup under it.
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+            let painted = bounds.clone();
+            let click = on_vcs_widget.clone();
+            combo_cell_with("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch, move |combo| {
+                combo.on_click(move |_, window, cx| click(bounds.get(), window, cx))
+            })
+            .relative()
+            .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        }))
         .child(div().flex_1())
         // The right toolbar (`MainToolbarRight`): the run widget (`RunToolbarMainActionGroup`) first,
         // then the right-aligned Search Everywhere and Settings buttons, flush with the window edge.
@@ -403,13 +415,33 @@ fn cell(border: Edges<Pixels>, inner: impl IntoElement) -> Div {
 /// `MainToolbar.Dropdown.margin`, then the left icon, the text `iconTextGap` (6) after it and the
 /// chevron `BEFORE_CHEVRON_GAP` (2) after the text.
 fn combo_cell(id: &'static str, theme: &Theme, left_icon: Option<AnyElement>, text: SharedString) -> Div {
+    combo_cell_with(id, theme, left_icon, text, |combo| combo)
+}
+
+/// [`combo_cell`], the combo configured by `configure` (its click).
+fn combo_cell_with(
+    id: &'static str,
+    theme: &Theme,
+    left_icon: Option<AnyElement>,
+    text: SharedString,
+    configure: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> Div {
     const ICON_TEXT_GAP: f32 = 6.;
     let margin = main_toolbar::dropdown::border_insets(theme);
     let mut combo = dropdown(id, theme, margin, main_toolbar::button_size(theme));
     if let Some(left_icon) = left_icon {
         combo = combo.child(left_icon).child(div().w(px(ICON_TEXT_GAP)).flex_none());
     }
-    cell(main_toolbar::icon_insets(theme), with_chevron(combo, text))
+    cell(main_toolbar::icon_insets(theme), configure(with_chevron(combo, text)))
+}
+
+/// `AbstractPopup.calcHorizontalAlignment` for a toolbar combo: a popup under it lines its content
+/// up with the combo's (`ToolbarComboButton.getLeftGap`: its border and margin, less the popup's
+/// selection insets).
+pub fn popup_x_offset(theme: &Theme) -> Pixels {
+    let left_gap = main_toolbar::icon_insets(theme).left + main_toolbar::dropdown::border_insets(theme).left;
+    let popup_left = theme.px("Popup.Selection.leftRightInset", 8) + theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8)).left;
+    left_gap - popup_left
 }
 
 /// The run configuration selector (`RedesignedRunConfigurationSelector`, an `ActionButtonWithText`):

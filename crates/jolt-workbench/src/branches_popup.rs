@@ -656,9 +656,16 @@ fn action_rows(top: Vec<MenuEntry>, list: Vec<MenuEntry>) -> Vec<Option<ActionRo
 }
 
 impl BranchesPopup {
-    /// Reads the refs in the background, then shows the popup centered in `window`
-    /// (`GitBranchesAction`: `showCenteredInCurrentWindow`).
-    pub fn show(repository: Repository, root: std::path::PathBuf, workbench: WeakEntity<Workbench>, window: &mut Window, cx: &mut App) {
+    /// Reads the refs in the background, then shows the popup at `position` in `window`, or
+    /// centered in it (`GitBranchesAction`: `showCenteredInCurrentWindow`).
+    pub fn show(
+        repository: Repository,
+        root: std::path::PathBuf,
+        workbench: WeakEntity<Workbench>,
+        position: Option<gpui::Point<gpui::Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let owner = window.window_handle();
         let staging = crate::VcsSettings::get(cx).staging_area;
         let read = {
@@ -672,7 +679,7 @@ impl BranchesPopup {
         cx.spawn(async move |cx| {
             let (refs, context) = read.await;
             cx.update(|cx| {
-                cx.update_window(owner, |_, window, cx| Self::open(repository, refs, &context, workbench, window, cx)).ok();
+                cx.update_window(owner, |_, window, cx| Self::open(repository, refs, &context, workbench, position, window, cx)).ok();
             });
         })
         .detach();
@@ -683,6 +690,7 @@ impl BranchesPopup {
         refs: RefsState,
         context: &crate::context_menus::FileContext,
         workbench: WeakEntity<Workbench>,
+        position: Option<gpui::Point<gpui::Pixels>>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -701,8 +709,9 @@ impl BranchesPopup {
         let header = DRAG_AREA_HEIGHT + 2. * DRAG_AREA_BORDER + search_field::HEIGHT;
         let height = MIN_HEIGHT.max(header + TREE_TOP + rows as f32 * row_height + extra);
         let bounds = window.bounds();
-        // `showCenteredInCurrentWindow`, at whole pixels.
-        let origin = bounds.origin + point(((bounds.size.width - px(width)) / 2.).floor(), ((bounds.size.height - px(height)) / 2.).floor());
+        // `showCenteredInCurrentWindow`, at whole pixels, unless placed.
+        let origin = bounds.origin
+            + position.unwrap_or_else(|| point(((bounds.size.width - px(width)) / 2.).floor(), ((bounds.size.height - px(height)) / 2.).floor()));
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(height))))),
             titlebar: None,
