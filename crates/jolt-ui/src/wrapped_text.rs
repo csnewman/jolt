@@ -1,7 +1,8 @@
 //! Styled text wrapped to a width, laid out as Swing's HTML views lay out the simple HTML of
 //! IntelliJ's panels (`HtmlPanel`: a body of runs in a font, bold and colored spans, links and line
-//! breaks): words go on a line while they fit, the line breaking after the whitespace before the
-//! first that does not (`BreakIterator`'s line breaks); a word longer than a whole line breaks
+//! breaks): words go on a line while they fit, the line breaking at the last opportunity before
+//! the first that does not (`BreakIterator`'s line breaks, see [`breaks_between`]); a word longer
+//! than a whole line breaks
 //! between characters when the panel allows it (`ExtendableHTMLViewFactory.Extensions.WORD_WRAP`).
 //! Text is measured with the integer metrics Swing's text views use, and each line is as tall as
 //! its tallest font, with no spacing between lines.
@@ -61,11 +62,10 @@ struct Unit {
 /// Lays `runs` out in `width`, at `size`, breaking words longer than a line when `break_words`.
 pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window: &Window, cx: &App) -> Vec<Line> {
     let measure = |text: &str, font: &Font| f32::from(java_string_width(text, font, size, window));
-    // Break opportunities come after whitespace, before the next word (`BreakIterator`'s line
-    // instance); a newline breaks the line.
+    // Break opportunities as the JDK's line `BreakIterator` finds them; a newline breaks the line.
     let mut units: Vec<Unit> = Vec::new();
     let mut unit = Unit { parts: Vec::new(), width: 0., breaks: false };
-    let mut after_space = false;
+    let (mut before, mut previous): (Option<char>, Option<char>) = (None, None);
     for (index, run) in runs.iter().enumerate() {
         let mut part = String::new();
         let flush_part = |part: &mut String, unit: &mut Unit| {
@@ -80,16 +80,17 @@ pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window:
                 flush_part(&mut part, &mut unit);
                 unit.breaks = true;
                 units.push(std::mem::replace(&mut unit, Unit { parts: Vec::new(), width: 0., breaks: false }));
-                after_space = false;
+                (before, previous) = (None, None);
                 continue;
             }
-            let space = ch.is_whitespace();
-            if after_space && !space {
+            if let Some(previous) = previous
+                && breaks_between(before, previous, ch)
+            {
                 flush_part(&mut part, &mut unit);
                 units.push(std::mem::replace(&mut unit, Unit { parts: Vec::new(), width: 0., breaks: false }));
             }
             part.push(ch);
-            after_space = space;
+            (before, previous) = (previous, Some(ch));
         }
         flush_part(&mut part, &mut unit);
     }
@@ -154,6 +155,80 @@ pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window:
     lines
 }
 
+/// Characters that hold the text on either side together: no-break spaces and the like.
+fn is_glue(c: char) -> bool {
+    matches!(c, '\u{00A0}' | '\u{0F0C}' | '\u{2007}' | '\u{2011}' | '\u{202F}' | '\u{FEFF}')
+}
+
+fn is_space(c: char) -> bool {
+    (c.is_whitespace() || c.is_control()) && !is_glue(c)
+}
+
+/// Dashes (dash punctuation and the soft hyphen), which a word may end with.
+fn is_dash(c: char) -> bool {
+    !is_glue(c) && matches!(c, '-' | '\u{00AD}' | '\u{058A}' | '\u{05BE}' | '\u{1400}' | '\u{1806}' | '\u{2010}'..='\u{2015}' | '\u{2E17}' | '\u{2E1A}' | '\u{2E3A}' | '\u{2E3B}' | '\u{2E40}' | '\u{301C}' | '\u{3030}' | '\u{30A0}' | '\u{FE31}' | '\u{FE32}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}')
+}
+
+/// Punctuation that sticks to the end of a word: closing brackets and quotes, and the marks that
+/// end a sentence or a clause.
+fn is_post_word(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '!' | '%' | '.' | ',' | ':' | ';' | '?' | ')' | ']' | '}' | '\u{00A2}' | '\u{00B0}' | '\u{00BB}' | '\u{2019}' | '\u{201D}' | '\u{203A}'
+            | '\u{066A}' | '\u{2030}'..='\u{2034}' | '\u{2103}' | '\u{2105}' | '\u{2109}' | '\u{3001}' | '\u{3002}' | '\u{3009}' | '\u{300B}'
+            | '\u{300D}' | '\u{300F}' | '\u{3011}' | '\u{FF01}' | '\u{FF05}' | '\u{FF09}' | '\u{FF0C}' | '\u{FF0E}' | '\u{FF1A}' | '\u{FF1B}' | '\u{FF1F}'
+    )
+}
+
+/// Characters that stick to the start of a word: opening brackets and quotes, and currency signs
+/// other than the cent sign.
+fn is_pre_word(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '[' | '{' | '"' | '\'' | '$' | '\u{00A3}' | '\u{00A4}' | '\u{00A5}' | '\u{00AB}' | '\u{2018}' | '\u{201C}' | '\u{2039}' | '\u{20A0}'..='\u{20C0}'
+            | '\u{3008}' | '\u{300A}' | '\u{300C}' | '\u{300E}' | '\u{3010}' | '\u{FF08}'
+    )
+}
+
+/// Ideographs, kana and Hangul syllables: each a word of its own.
+fn is_kanji(c: char) -> bool {
+    matches!(c, '\u{4E00}'..='\u{9FA5}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FA2D}' | '\u{FA30}'..='\u{FA6A}' | '\u{3041}'..='\u{3094}' | '\u{30A1}'..='\u{30FA}')
+        && !is_post_word(c)
+}
+
+/// Whether a line may break between `previous` and `next` (`before` the character before
+/// `previous`), as the JDK's line `BreakIterator` decides: words are kept together with the
+/// whitespace after them, and a word is opening punctuation, a core (a run of letters, digits
+/// and other characters, a number whose digits a period or comma joins, or one ideograph) and
+/// closing punctuation or dashes. So a line may break after whitespace, after the punctuation or
+/// dashes ending a word when another word follows ("8:" | "36"), before opening punctuation that
+/// follows a word, and between ideographs; never next to a no-break space, nor at an apostrophe or
+/// dollar sign, which join the words around them.
+fn breaks_between(before: Option<char>, previous: char, next: char) -> bool {
+    if is_glue(previous) || is_glue(next) {
+        return false;
+    }
+    if is_space(previous) {
+        return !is_space(next);
+    }
+    if is_space(next) || matches!(previous, '\'' | '$') || matches!(next, '\'' | '$') {
+        return false;
+    }
+    let starts_word = |c: char| !is_post_word(c) && !is_dash(c);
+    if is_post_word(previous) || is_dash(previous) {
+        // A number's period or comma between digits.
+        let in_number = matches!(previous, '.' | ',') && before.is_some_and(|c| c.is_ascii_digit()) && next.is_ascii_digit();
+        return !in_number && starts_word(next);
+    }
+    if is_pre_word(next) {
+        return !is_pre_word(previous);
+    }
+    if is_kanji(previous) || is_kanji(next) {
+        return !is_pre_word(previous) && starts_word(next);
+    }
+    false
+}
+
 /// The lines' height together.
 pub fn height(lines: &[Line]) -> f32 {
     lines.last().map_or(0., |line| line.top + line.height)
@@ -203,5 +278,23 @@ impl RenderOnce for WrappedText {
             }
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::breaks_between;
+
+    fn breaks(text: &str) -> Vec<usize> {
+        let chars: Vec<char> = text.chars().collect();
+        (1..chars.len()).filter(|&i| breaks_between(i.checked_sub(2).map(|j| chars[j]), chars[i - 1], chars[i])).collect()
+    }
+
+    #[test]
+    fn line_breaks_follow_the_jdk() {
+        assert_eq!(breaks("at 8:36\u{202F}am"), vec![3, 5]);
+        assert_eq!(breaks("17/12/2026 1.5"), vec![11]);
+        assert_eq!(breaks("aaa(bbb) don't"), vec![3, 9]);
+        assert_eq!(breaks("well-known"), vec![5]);
     }
 }

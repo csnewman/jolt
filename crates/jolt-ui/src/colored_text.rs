@@ -30,15 +30,22 @@ pub struct Fragment {
     pub text: SharedString,
     pub weight: FontWeight,
     pub color: Hsla,
+    /// `STYLE_UNDERLINE`, as a link's text has it.
+    pub underline: bool,
 }
 
 impl Fragment {
     pub fn new(text: impl Into<SharedString>, color: Hsla) -> Self {
-        Self { text: text.into(), weight: FontWeight::NORMAL, color }
+        Self { text: text.into(), weight: FontWeight::NORMAL, color, underline: false }
     }
 
     pub fn bold(text: impl Into<SharedString>, color: Hsla) -> Self {
-        Self { text: text.into(), weight: FontWeight::SEMIBOLD, color }
+        Self { text: text.into(), weight: FontWeight::SEMIBOLD, color, underline: false }
+    }
+
+    pub fn underline(mut self, underline: bool) -> Self {
+        self.underline = underline;
+        self
     }
 
     pub fn weight(mut self, weight: FontWeight) -> Self {
@@ -58,16 +65,26 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
     for fragment in texts.into_iter().filter(|fragment| !fragment.text.is_empty()) {
         let font = gpui::Font { weight: fragment.weight, ..base.clone() };
         let width = f32::from(java_string_width(&fragment.text, &font, theme.ui_font_size, window));
-        row = row.child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(x))
-                .whitespace_nowrap()
-                .font_weight(fragment.weight)
-                .text_color(fragment.color)
-                .child(fragment.text),
-        );
+        // `SimpleColoredComponent.doPaintText`: an underline below the baseline, which the
+        // caller puts the ascent into the line (`EffectPainter2D.LINE_UNDERSCORE`).
+        let underline = fragment.underline.then(|| {
+            let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, fragment.weight, cx);
+            let (offset, thickness) = metrics.underline(&theme.ui_font_family, theme.ui_font_size, fragment.weight);
+            let baseline = metrics.exact_ascent();
+            div().absolute().left(px(x)).top(px(baseline + offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
+        });
+        row = row
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(x))
+                    .whitespace_nowrap()
+                    .font_weight(fragment.weight)
+                    .text_color(fragment.color)
+                    .child(fragment.text),
+            )
+            .children(underline);
         x += width;
     }
     row
@@ -93,11 +110,19 @@ pub struct ColoredCell {
     icon: Option<SharedString>,
     fragments: Vec<Fragment>,
     height: f32,
+    /// `myIpad`'s left and right insets.
+    ipad: (f32, f32),
 }
 
 impl ColoredCell {
     pub fn new(height: f32) -> Self {
-        Self { icon: None, fragments: Vec::new(), height }
+        Self { icon: None, fragments: Vec::new(), height, ipad: (IPAD_LEFT, IPAD_LEFT) }
+    }
+
+    /// `setIpad`: the room at the left and the right.
+    pub fn ipad(mut self, left: f32, right: f32) -> Self {
+        self.ipad = (left, right);
+        self
     }
 
     pub fn icon(mut self, path: impl Into<SharedString>) -> Self {
@@ -118,13 +143,17 @@ impl ColoredCell {
 
     /// Where the text starts in the cell.
     pub fn text_x(has_icon: bool) -> f32 {
-        IPAD_LEFT + if has_icon { ICON_SIZE + ICON_TEXT_GAP } else { 0. } + TEXT_BORDER
+        Self::text_x_after(IPAD_LEFT, has_icon)
+    }
+
+    fn text_x_after(ipad: f32, has_icon: bool) -> f32 {
+        ipad + if has_icon { ICON_SIZE + ICON_TEXT_GAP } else { 0. } + TEXT_BORDER
     }
 
     /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the
     /// icon and its gap, the text inside its border, and the ipad again.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
-        Self::text_x(self.icon.is_some()) + fragments_width(&self.fragments, window, cx) + TEXT_BORDER + IPAD_LEFT
+        Self::text_x_after(self.ipad.0, self.icon.is_some()) + fragments_width(&self.fragments, window, cx) + TEXT_BORDER + self.ipad.1
     }
 }
 
@@ -133,12 +162,12 @@ impl RenderOnce for ColoredCell {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(self.height as i32);
-        let text_x = Self::text_x(self.icon.is_some());
+        let text_x = Self::text_x_after(self.ipad.0, self.icon.is_some());
         let icon_y = ((self.height as i32 - ICON_SIZE as i32) / 2) as f32;
         div()
             .relative()
             .size_full()
-            .when_some(self.icon, |cell, path| cell.child(div().absolute().left(px(IPAD_LEFT)).top(px(icon_y)).child(icon(path))))
+            .when_some(self.icon, |cell, path| cell.child(div().absolute().left(px(self.ipad.0)).top(px(icon_y)).child(icon(path))))
             .child(
                 fragments(self.fragments, window, cx)
                     .absolute()

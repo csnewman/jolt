@@ -77,7 +77,8 @@ pub struct Notification {
     pub display_id: Option<SharedString>,
     pub kind: NotificationType,
     pub title: SharedString,
-    /// The content; a newline breaks the line (`<br>`).
+    /// The content, HTML: bold in `<b>`, a line break at `<br>` or a newline; raw text goes
+    /// through [`escape_html`].
     pub content: SharedString,
     pub actions: Vec<NotificationAction>,
     /// `isSuggestionType`: the first action shows as a button.
@@ -224,6 +225,69 @@ fn label_font(theme: &Theme) -> gpui::Font {
 }
 
 /// `calculateContentHeight`: the height of `lines` lines of content.
+/// Text made safe for a notification's HTML content (`XmlStringUtil.escapeString`).
+pub fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The content's HTML as the balloon's pane shows it: text in runs, bold inside `<b>`, a line
+/// break at `<br>` or a newline, the common entities decoded, other tags dropped.
+fn content_runs(content: &str, font: &gpui::Font, bold: &gpui::Font, color: Hsla) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut text = String::new();
+    let mut in_bold = false;
+    let flush = |text: &mut String, in_bold: bool, runs: &mut Vec<Run>| {
+        if !text.is_empty() {
+            runs.push(Run::new(std::mem::take(text), if in_bold { bold.clone() } else { font.clone() }, color));
+        }
+    };
+    let mut rest = content;
+    while let Some(ch) = rest.chars().next() {
+        if ch == '<'
+            && let Some(end) = rest.find('>')
+        {
+            let tag = rest[1..end].trim().trim_end_matches('/').trim().to_ascii_lowercase();
+            let name = tag.split_whitespace().next().unwrap_or("");
+            match name {
+                "b" | "strong" => {
+                    flush(&mut text, in_bold, &mut runs);
+                    in_bold = true;
+                }
+                "/b" | "/strong" => {
+                    flush(&mut text, in_bold, &mut runs);
+                    in_bold = false;
+                }
+                "br" => text.push('\n'),
+                _ => {}
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if ch == '&'
+            && let Some(end) = rest.find(';').filter(|end| *end <= 8)
+        {
+            let decoded = match &rest[1..end] {
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "amp" => Some('&'),
+                "quot" => Some('"'),
+                "#39" | "apos" => Some('\''),
+                "nbsp" => Some('\u{00A0}'),
+                _ => None,
+            };
+            if let Some(decoded) = decoded {
+                text.push(decoded);
+                rest = &rest[end + 1..];
+                continue;
+            }
+        }
+        text.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    flush(&mut text, in_bold, &mut runs);
+    runs
+}
+
 fn content_height(lines: usize, theme: &Theme, cx: &App) -> f32 {
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
     (lines * metrics.height as usize) as f32
@@ -249,15 +313,15 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
     let mut content = None;
     let mut full_height = 0.;
     if has_content {
-        let natural = notification
-            .content
-            .lines()
-            .map(|line| measure(line, &font))
+        let color = foreground(theme);
+        let runs = content_runs(&notification.content, &font, &bold, color);
+        let natural = wrapped_text::layout(&runs, f32::MAX, size, false, window, cx)
+            .iter()
+            .map(|line| line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text, &piece.font)))
             .chain(has_title.then(|| measure(&notification.title, title_font)))
             .fold(0., f32::max);
         let wrap = if natural > MAX_WIDTH { MAX_WIDTH_STYLE } else { center_width };
-        let color = foreground(theme);
-        let lines = wrapped_text::layout(&[Run::new(notification.content.clone(), font.clone(), color)], wrap, size, true, window, cx);
+        let lines = wrapped_text::layout(&runs, wrap, size, true, window, cx);
         full_height = wrapped_text::height(&lines);
         content = Some(lines);
     }

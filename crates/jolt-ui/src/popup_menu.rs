@@ -572,8 +572,38 @@ impl ContextMenu {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
+        Self::show_list_with(view, menu, title, entries, position, Default::default(), on_choose, window, cx);
+    }
+
+    /// Shows a list popup without a title, in a style of its own.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_list_styled<V: 'static>(
+        view: &mut V,
+        menu: fn(&mut V) -> &mut ContextMenu,
+        entries: Vec<crate::list_popup::ListEntry>,
+        position: Point<Pixels>,
+        style: crate::list_popup::ListStyle,
+        on_choose: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        Self::show_list_with(view, menu, None, entries, position, style, on_choose, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_list_with<V: 'static>(
+        view: &mut V,
+        menu: fn(&mut V) -> &mut ContextMenu,
+        title: Option<SharedString>,
+        entries: Vec<crate::list_popup::ListEntry>,
+        position: Point<Pixels>,
+        style: crate::list_popup::ListStyle,
+        on_choose: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
         use crate::list_popup::{ListPopup, ListPopupEvent};
-        let popup = cx.new(|cx| ListPopup::new(title, entries, position, cx));
+        let popup = cx.new(|cx| ListPopup::new(title, entries, position, cx).with_style(style));
         let subscription = cx.subscribe_in(&popup, window, move |view, _, event, window, cx| {
             let chosen = match event {
                 ListPopupEvent::Chosen(id) => Some(id.clone()),

@@ -5,6 +5,9 @@
 // - plugins/git4idea/backend/src/fetch/GitAutoFetchNotificationsService.kt
 // - platform/dvcs-impl/src/com/intellij/dvcs/MultiMessage.kt
 // - platform/vcs-api/src/com/intellij/vcsUtil/VcsUtil.java (joinWithAnd)
+// - plugins/git4idea/backend/src/push/GitPushOperation.java
+// - plugins/git4idea/backend/src/push/GitPushRepoResult.java
+// - plugins/git4idea/backend/src/push/GitPushResultNotification.java
 
 //! The Git operations behind the Git menu and the Git tool window's toolbars, with the
 //! notifications they report through (`VcsNotifier`).
@@ -82,10 +85,14 @@ fn multi_message(remotes: &[String], messages: &[(String, String)], remote_in_pr
 /// errors by remote, then the branches it pruned. HTML's `<br/>` are line breaks here, and the
 /// newlines between one remote's pruned branches are spaces, as the HTML shows them.
 fn fetch_message(remotes: &[String], results: &[FetchResult]) -> String {
+    use jolt_ui::notification_balloon::escape_html;
     let errors: Vec<(String, String)> =
-        results.iter().filter_map(|result| result.error.clone().map(|error| (result.remote.clone(), error))).collect();
-    let pruned: Vec<(String, String)> =
-        results.iter().filter(|result| !result.pruned.is_empty()).map(|result| (result.remote.clone(), result.pruned.join(" "))).collect();
+        results.iter().filter_map(|result| result.error.as_deref().map(|error| (result.remote.clone(), escape_html(error)))).collect();
+    let pruned: Vec<(String, String)> = results
+        .iter()
+        .filter(|result| !result.pruned.is_empty())
+        .map(|result| (result.remote.clone(), escape_html(&result.pruned.join(" "))))
+        .collect();
     [multi_message(remotes, &errors, true), multi_message(remotes, &pruned, false)]
         .into_iter()
         .filter(|text| !text.is_empty())
@@ -167,4 +174,107 @@ mod tests {
         let differ = [result("origin", Some("denied"), &[]), result("fork", None, &["fork/old", "fork/gone"])];
         assert_eq!(fetch_message(&remotes, &differ), "origin: denied\nfork/old fork/gone in fork");
     }
+}
+
+/// `GitPushRepoResult.Type`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PushResultType {
+    Success,
+    NewBranch,
+    UpToDate,
+    Forced,
+    RejectedNoFf,
+    RejectedStaleInfo,
+    RejectedOther,
+    Error,
+}
+
+/// A repository's push (`GitPushRepoResult`): what happened, how many commits went, the source
+/// and target branches without their refs prefixes, and the error or the reason given.
+#[derive(Clone, Debug)]
+pub(crate) struct PushRepoResult {
+    pub kind: PushResultType,
+    pub commits: Option<usize>,
+    pub source: String,
+    pub target: String,
+    pub fetch_first: bool,
+    pub error: Option<String>,
+}
+
+/// `GitBranchUtil.stripRefsPrefix`.
+fn strip_refs_prefix(name: &str) -> &str {
+    ["refs/heads/", "refs/remotes/", "refs/tags/", "refs/"].iter().find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(name)
+}
+
+/// `GitPushOperation.push` for one repository: the source's result among the refs git reports
+/// (`convertFromNative`), its commits counted when it pushed some, or the error.
+pub(crate) fn push_repo_result(repository: &jolt_git::Repository, output: &jolt_git::PushOutput, source: &str, target: &str) -> PushRepoResult {
+    let (source_name, target_name) = (strip_refs_prefix(source).to_owned(), strip_refs_prefix(target).to_owned());
+    let Some(result) = output.results.iter().find(|result| result.from == source).or_else(|| output.results.first()) else {
+        return PushRepoResult {
+            kind: PushResultType::Error,
+            commits: None,
+            source: source_name,
+            target: target_name,
+            fetch_first: false,
+            error: output.error.clone(),
+        };
+    };
+    use jolt_git::PushRefType;
+    let kind = match result.kind {
+        PushRefType::Success => PushResultType::Success,
+        PushRefType::ForcedUpdate => PushResultType::Forced,
+        PushRefType::NewRef => PushResultType::NewBranch,
+        PushRefType::UpToDate => PushResultType::UpToDate,
+        PushRefType::Rejected if result.is_non_ff() => PushResultType::RejectedNoFf,
+        PushRefType::Rejected if result.is_stale_info() => PushResultType::RejectedStaleInfo,
+        PushRefType::Rejected | PushRefType::Deleted => PushResultType::RejectedOther,
+    };
+    // `collectNumberOfPushedCommits`: only for a plain success, from its range.
+    let commits = (kind == PushResultType::Success).then(|| result.range.as_deref().and_then(|range| repository.count_commits(range))).flatten();
+    PushRepoResult { kind, commits, source: source_name, target: target_name, fetch_first: result.is_fetch_first(), error: None }
+}
+
+fn commits_text(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "commit" } else { "commits" })
+}
+
+/// `GitPushResultNotification.formRepoDescription`, without tags.
+fn push_description(result: &PushRepoResult) -> String {
+    use jolt_ui::notification_balloon::escape_html;
+    let (source, target) = (&escape_html(&result.source), &escape_html(&result.target));
+    match result.kind {
+        PushResultType::Success => format!("Pushed {} to {target}", commits_text(result.commits.unwrap_or(0))),
+        PushResultType::NewBranch => format!("Pushed {source} to new branch {target}"),
+        PushResultType::UpToDate => "Everything is up to date".to_owned(),
+        PushResultType::Forced => format!("Force pushed {source} to {target}"),
+        // `GitPushDivergenceDetector` on: a rejection for unfetched commits says so.
+        PushResultType::RejectedNoFf if result.fetch_first => {
+            format!("Push to {target} was rejected. The remote has commits that are not fetched. Fetch them to see what the push replaces.")
+        }
+        PushResultType::RejectedNoFf => format!("Push to {target} was rejected"),
+        PushResultType::RejectedStaleInfo => format!("Force-with-lease push {source} to {target} was rejected"),
+        PushResultType::RejectedOther => format!("Push {source} to {target} was rejected by the remote"),
+        PushResultType::Error => jolt_ui::notification_balloon::escape_html(result.error.as_deref().unwrap_or_default()),
+    }
+}
+
+/// `GitPushResultNotification.create` for a project's only repository: a success, in the
+/// standard group, says what it pushed; a rejection is a warning and an error an error, in the
+/// important group, sticky. The notification has no title of its own: its content starts with the
+/// title in bold on a line of its own (`emulateTitle`).
+pub(crate) fn push_notification(result: &PushRepoResult) -> Notification {
+    use PushResultType::*;
+    let (title, description, kind, group) = match result.kind {
+        Error => ("Push failed".to_owned(), push_description(result), NotificationType::Error, "Vcs Important Notifications"),
+        RejectedNoFf | RejectedStaleInfo | RejectedOther => {
+            ("Push rejected".to_owned(), push_description(result), NotificationType::Warning, "Vcs Important Notifications")
+        }
+        _ => (push_description(result), String::new(), NotificationType::Information, VCS_NOTIFICATIONS),
+    };
+    let content = format!("<b>{}</b><br/>{description}", jolt_ui::notification_balloon::escape_html(&title));
+    let mut notification = Notification::new(group, "", content, kind);
+    notification.display_id = Some("git.push.result".into());
+    notification.sticky = group != VCS_NOTIFICATIONS;
+    notification
 }

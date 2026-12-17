@@ -60,7 +60,7 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
     }
 
     let svg = match style.stroke {
-        Some(rgba) => jolt_icons::stroke_icon(path, dark, color_from_u32(rgba)),
+        Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
         // Check boxes take the theme's palette by element id; other icons by color.
         None => jolt_icons::load(path, dark).map(|svg| match &checkbox_palette {
             Some(checkbox) => jolt_icons::checkbox::patch_ids(&svg, checkbox).into_owned().into(),

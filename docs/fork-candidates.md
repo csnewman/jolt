@@ -201,3 +201,32 @@ be rediscovered.
   newlines, which the notification's HTML shows as spaces, so they run together on one line.
 - **Jolt:** `fetch_message` in `jolt-workbench/src/git_operations.rs` joins them with spaces.
 - **Fork:** one branch a line.
+
+### Underlines ignore the font on macOS
+
+- **IntelliJ:** `EffectPainter2D.paintUnderline` takes the underline's offset and thickness from
+  the font's `LineMetrics`. On macOS the JDK's fonts (`CFont`) don't read them from the font
+  file but use its generic metrics: a twelfth of the size thick, two thirds of that below the
+  baseline. Inter's own underline sits 2 pixels below the baseline at 13, IntelliJ draws it 1 below.
+- **Jolt:** `fonts::underline_metrics` in `jolt-ui` returns the generic metrics on macOS and the
+  `post` table's elsewhere, as the JDK does; `FontMetrics::underline` applies IntelliJ's rounding.
+- **Fork:** use the font's underline on every platform.
+
+### Lines break inside times and addresses
+
+- **IntelliJ:** Swing's HTML views break lines with the JDK's line `BreakIterator`, which allows a
+  break after a word's closing punctuation: "8:36 am" can break after "8:", and
+  "demo@example.com" after "example.".
+- **Jolt:** `breaks_between` in `jolt-ui/src/wrapped_text.rs` follows the same rules.
+- **Fork:** break with Unicode's line breaking algorithm (UAX #14), which keeps those together.
+
+### Empty reference rows in the push dialog's commit details
+
+- **IntelliJ:** `PushLog` shows a commit in a `CommitDetailsPanel` but only calls `setCommit`, never
+  `setRefs`, so its two reference panels stay visible and empty, and each takes the column's
+  minimum row height (`INFO_PANEL_MIN_HEIGHT`, 17). The panel sits straight in a scroll pane, which
+  stretches it to the viewport, and the rows share the extra height, so the hash and author line
+  drifts down as the pane grows.
+- **Jolt:** `commit_details::render_in` with `refs_set` false and the viewport's height, from
+  `PushDialog::render_details`.
+- **Fork:** hide the empty panels and keep the details at the top.

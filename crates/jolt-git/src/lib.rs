@@ -8,6 +8,10 @@
 // - plugins/git4idea/backend/src/index/GitFileStatus.kt
 // - plugins/git4idea/backend/src/util/GitFileUtils.kt
 // - plugins/git4idea/backend/src/annotate/GitAnnotationProvider.java
+// - plugins/git4idea/backend/src/commands/GitImpl.java (push)
+// - plugins/git4idea/backend/src/push/GitPushNativeResult.java
+// - plugins/git4idea/backend/src/push/GitPushNativeResultParser.java
+// - plugins/git4idea/backend/src/push/GitOutgoingCommitsProvider.java
 
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
 //! the rest from the `git` executable (`git status --porcelain -z`, `git commit -F`).
@@ -144,6 +148,110 @@ impl FetchTagsMode {
             Self::NoTags => Some("--no-tags"),
         }
     }
+}
+
+/// How a push may overwrite the remote branch (`GitPushOperation.ForceMode`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Force {
+    None,
+    Force,
+    /// `--force-with-lease`, expecting the remote branch at this commit.
+    WithLease { branch: String, hash: String },
+}
+
+/// A push (`GitPushParams`): the remote, the refspec, and its options.
+#[derive(Clone, Debug)]
+pub struct PushOptions {
+    pub remote: String,
+    pub spec: String,
+    pub set_upstream: bool,
+    pub force: Force,
+    /// `GitPushTagMode.getArgument`: `--tags` or `--follow-tags`.
+    pub tag_mode: Option<String>,
+    pub skip_hooks: bool,
+}
+
+/// `GitPushNativeResult.Type`: a ref's result, by its porcelain flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushRefType {
+    Success,
+    ForcedUpdate,
+    Deleted,
+    NewRef,
+    Rejected,
+    UpToDate,
+}
+
+/// One ref's line of `git push --porcelain` (`GitPushNativeResult`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushRefResult {
+    pub kind: PushRefType,
+    /// The source ref.
+    pub from: String,
+    pub reason: Option<String>,
+    /// `old..new` when the summary is one.
+    pub range: Option<String>,
+}
+
+impl PushRefResult {
+    /// `isNonFFUpdate`: rejected as not a fast-forward, for unfetched commits or a failed lock.
+    pub fn is_non_ff(&self) -> bool {
+        let reason = self.reason.as_deref().unwrap_or("").to_lowercase();
+        self.kind == PushRefType::Rejected && ["non-fast-forward", "fetch first", "failed to lock"].iter().any(|r| reason.contains(r))
+    }
+
+    /// `isStaleInfo`: a force-with-lease push the remote's moved on from.
+    pub fn is_stale_info(&self) -> bool {
+        self.kind == PushRefType::Rejected && self.reason.as_deref().unwrap_or("").to_lowercase().contains("stale info")
+    }
+
+    pub fn is_fetch_first(&self) -> bool {
+        self.reason.as_deref().unwrap_or("").to_lowercase().contains("fetch first")
+    }
+}
+
+/// What a push reported: its refs' results, or the error when it reported none.
+#[derive(Clone, Debug, Default)]
+pub struct PushOutput {
+    pub results: Vec<PushRefResult>,
+    pub error: Option<String>,
+}
+
+/// `GitPushNativeResultParser.parse`: the lines `<flag>\t<from>:<to>\t<summary> (<reason>)`.
+pub fn parse_push_output<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<PushRefResult> {
+    lines
+        .filter_map(|line| {
+            // The flag is the character before the first tab.
+            let tab = line.find('\t')?;
+            let flag = line[..tab].chars().last()?;
+            let kind = match flag {
+                ' ' => PushRefType::Success,
+                '+' => PushRefType::ForcedUpdate,
+                '-' => PushRefType::Deleted,
+                '*' => PushRefType::NewRef,
+                '!' => PushRefType::Rejected,
+                '=' => PushRefType::UpToDate,
+                _ => return None,
+            };
+            let mut fields = line[tab + 1..].splitn(2, '\t');
+            let refs = fields.next()?;
+            let rest = fields.next()?;
+            let (from, to) = refs.split_once(':')?;
+            if from.is_empty() || to.is_empty() || from.contains(char::is_whitespace) {
+                return None;
+            }
+            let (summary, reason) = match rest.find('(') {
+                Some(open) => (&rest[..open], rest[open + 1..].rfind(')').map(|close| rest[open + 1..open + 1 + close].to_owned())),
+                None => (rest, None),
+            };
+            let summary = summary.trim();
+            let is_range = summary.split_once("..").is_some_and(|(old, new)| {
+                let new = new.trim_start_matches('.');
+                !old.is_empty() && !new.is_empty() && old.chars().chain(new.chars()).all(|c| c.is_ascii_hexdigit())
+            });
+            Some(PushRefResult { kind, from: from.to_owned(), reason, range: is_range.then(|| summary.to_owned()) })
+        })
+        .collect()
 }
 
 /// What fetching one remote did (`GitFetchSupportImpl.SingleRemoteResult`).
@@ -485,9 +593,24 @@ impl Repository {
     /// The commits reachable from the branches, tags and `HEAD`, newest first, a commit always
     /// before its parents (`GitLogUtil.readFullDetails` order, `--date-order`).
     pub fn log(&self, limit: usize) -> Result<Vec<Commit>> {
+        self.log_with(&["--branches", "--remotes", "--tags", "HEAD", "--date-order", &format!("--max-count={limit}")])
+    }
+
+    /// `GitOutgoingCommitsProvider.getOutgoingCommits`: the commits pushing `source` sends,
+    /// those not in `target` yet, or for a new branch those on none of the remote's branches.
+    pub fn outgoing_commits(&self, source: &str, target: &str, remote: &str, new_branch: bool) -> Result<Vec<Commit>> {
+        if new_branch {
+            self.log_with(&[source, "--not", &format!("--remotes={remote}"), "--max-count=1000"])
+        } else {
+            self.log_with(&[&format!("{target}..{source}")])
+        }
+    }
+
+    /// `git log` with these arguments, read into commits.
+    fn log_with(&self, arguments: &[&str]) -> Result<Vec<Commit>> {
         let mut command = self.git();
-        command.args(["log", "--branches", "--remotes", "--tags", "HEAD", "--date-order", "-z"]);
-        command.arg(format!("--max-count={limit}"));
+        command.args(["log", "-z"]);
+        command.args(arguments);
         command.arg("--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%s");
         let output = match self.run(&mut command) {
             Ok(output) => output,
@@ -640,6 +763,49 @@ impl Repository {
         }
         self.run(&mut command)?;
         Ok(())
+    }
+
+    /// `GitImpl.push` with `--porcelain` (`GitPushOperation.doPush`): the refs' results git reports,
+    /// or, when it reports none, its error output.
+    pub fn push(&self, options: &PushOptions) -> PushOutput {
+        let mut command = self.git();
+        command.args(["push", "--progress", "--porcelain", &options.remote, &options.spec]);
+        if options.set_upstream {
+            command.arg("--set-upstream");
+        }
+        match &options.force {
+            Force::None => {}
+            Force::Force => {
+                command.arg("--force");
+            }
+            Force::WithLease { branch, hash } => {
+                command.arg(format!("--force-with-lease={branch}:{hash}"));
+            }
+        }
+        if let Some(tag_mode) = &options.tag_mode {
+            command.arg(tag_mode);
+        }
+        if options.skip_hooks {
+            command.arg("--no-verify");
+        }
+        match command.output() {
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let results = parse_push_output(stdout.lines());
+                let error = results.is_empty().then(|| {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    stderr.lines().map(str::trim_end).filter(|line| !is_progress_line(line)).collect::<Vec<_>>().join("\n")
+                });
+                PushOutput { results, error }
+            }
+            Err(error) => PushOutput { results: Vec::new(), error: Some(format!("cannot run git: {error}")) },
+        }
+    }
+
+    /// The number of commits in a range (`GitHistoryUtils.history(range).size`).
+    pub fn count_commits(&self, range: &str) -> Option<usize> {
+        let output = self.run(self.git().args(["rev-list", "--count", range, "--"])).ok()?;
+        String::from_utf8_lossy(&output.stdout).trim().parse().ok()
     }
 
     /// Whether any file has unresolved conflicts (`GitResolveConflictsAction.isEnabled`).
@@ -1143,5 +1309,23 @@ mod fetch_tests {
     fn tags_modes_add_their_option() {
         assert_eq!(FetchTagsMode::from_index(0).param(), None);
         assert_eq!(FetchTagsMode::from_index(3).param(), Some("--no-tags"));
+    }
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+
+    #[test]
+    fn porcelain_lines_parse() {
+        let out = "To github.com:a/b.git\n \trefs/heads/master:refs/heads/master\tabc123..def456\n!\trefs/heads/x:refs/heads/x\t[rejected] (fetch first)\n=\trefs/heads/y:refs/heads/y\t[up to date]\nDone";
+        let results = parse_push_output(out.lines());
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].kind, PushRefType::Success);
+        assert_eq!(results[0].range.as_deref(), Some("abc123..def456"));
+        assert_eq!(results[1].kind, PushRefType::Rejected);
+        assert!(results[1].is_non_ff());
+        assert_eq!(results[1].reason.as_deref(), Some("fetch first"));
+        assert_eq!(results[2].kind, PushRefType::UpToDate);
     }
 }

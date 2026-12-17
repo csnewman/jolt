@@ -35,6 +35,7 @@ pub mod text_field;
 pub mod text_metrics;
 pub mod title_panel;
 pub mod titled_separator;
+pub mod text_icon;
 pub mod tool_window_balloon;
 pub mod tree;
 // Kept close to gpui's source, whose own lints allow these.

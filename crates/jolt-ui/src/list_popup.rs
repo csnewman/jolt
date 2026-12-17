@@ -58,6 +58,11 @@ impl ListItem {
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
         Self { id: id.into(), text: text.into(), shortcut: None, icon: None, enabled: true }
     }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
 }
 
 /// Separators only between items.
@@ -79,7 +84,25 @@ pub enum ListPopupEvent {
     Dismissed,
 }
 
+/// How a list popup looks where its owner sets it: its least width and its list's background.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ListStyle {
+    pub min_width: f32,
+    pub background: Option<gpui::Hsla>,
+    /// Where its bottom goes when it doesn't fit below its position.
+    pub above: Option<f32>,
+}
+
+impl ListStyle {
+    /// `BasicOptionButtonUI.OptionButtonPopup`: at least as wide as the button less its insets (New
+    /// UI), over the main button's background.
+    pub fn option_button(min_width: f32, cx: &App) -> Self {
+        Self { min_width, background: Some(cx.theme().color_chain(&["Button.background", "Panel.background"], 0x191A1C)), above: None }
+    }
+}
+
 pub struct ListPopup {
+    style: ListStyle,
     title: Option<SharedString>,
     entries: Vec<ListEntry>,
     selected: Option<usize>,
@@ -100,7 +123,12 @@ impl ListPopup {
     pub fn new(title: Option<SharedString>, entries: Vec<ListEntry>, position: Point<Pixels>, cx: &mut Context<Self>) -> Self {
         let entries = tidy(entries);
         let selected = entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.enabled));
-        Self { title, entries, selected, position, focus_handle: cx.focus_handle() }
+        Self { style: ListStyle::default(), title, entries, selected, position, focus_handle: cx.focus_handle() }
+    }
+
+    pub fn with_style(mut self, style: ListStyle) -> Self {
+        self.style = style;
+        self
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -167,7 +195,7 @@ impl ListPopup {
         let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
         let list: f32 =
             self.entries.iter().map(|entry| if matches!(entry, ListEntry::Separator) { SEPARATOR_HEIGHT } else { ROW_HEIGHT }).sum();
-        gpui::size(rows.max(title).ceil(), header + list + BOTTOM_INSET)
+        gpui::size(rows.max(title).max(self.style.min_width).ceil(), header + list + BOTTOM_INSET)
     }
 }
 
@@ -175,13 +203,18 @@ impl Render for ListPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = self.size(window, cx);
         let viewport = window.viewport_size();
+        let below = point(f32::from(self.position.x), f32::from(self.position.y));
+        let position = match self.style.above {
+            Some(bottom) if below.y + size.height > f32::from(viewport.height) => point(below.x, bottom - size.height),
+            _ => below,
+        };
         let origin = fit(
-            point(f32::from(self.position.x), f32::from(self.position.y)),
+            position,
             size,
             gpui::size(f32::from(viewport.width), f32::from(viewport.height)),
         );
         let theme = cx.theme();
-        let background = theme.color_chain(&["Popup.background", "List.background"], 0x26282C);
+        let background = self.style.background.unwrap_or_else(|| theme.color_chain(&["Popup.background", "List.background"], 0x26282C));
         let foreground = theme.color_or("List.foreground", 0xD1D3D9);
         let disabled = theme.color_or("Label.disabledForeground", 0x4C4F56);
         let selection = theme.color_or("List.selectionBackground", 0x2A4371);

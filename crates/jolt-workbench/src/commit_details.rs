@@ -53,6 +53,9 @@ pub struct Details {
     pub tags: Vec<DetailsRef>,
     /// The branches that contain the commit, while they are not known yet `None`.
     pub containing: Option<Vec<String>>,
+    /// Whether the containing branches show: hidden until they are set (`setBranches`), as the
+    /// push dialog never does.
+    pub containing_shown: bool,
 }
 
 /// `ReferencesPanel.setReferences` and `CommitDetailsPanel.setRefs`: which borders the reference
@@ -161,6 +164,14 @@ fn date_and_time(time: i64) -> (String, String) {
 
 /// The panel for `details` in `width`, and its height.
 pub fn render(details: &Details, refs: &RefsState, width: f32, window: &Window, cx: &App) -> (AnyElement, f32) {
+    render_in(details, refs, width, None, true, window, cx)
+}
+
+/// The panel as a scroll pane shows it straight in its viewport (`ViewportLayout` stretches a
+/// view shorter than the viewport to fill it): `viewport` tall at least, its rows sharing the
+/// rest. Without `refs_set`, the references were never set (`setRefs`), so their panels stay
+/// visible, empty.
+pub fn render_in(details: &Details, refs: &RefsState, width: f32, viewport: Option<f32>, refs_set: bool, window: &Window, cx: &App) -> (AnyElement, f32) {
     let theme = cx.theme();
     let size = theme.ui_font_size;
     let foreground = theme.color_chain(&["EditorPane.foreground", "Label.foreground"], 0xD1D3D9);
@@ -219,26 +230,32 @@ pub fn render(details: &Details, refs: &RefsState, width: f32, window: &Window, 
     let message_lines = wrapped_text::layout(&message_runs, message_width, editor_size, false, window, cx);
     let author_lines = wrapped_text::layout(&author_runs, message_width, size, true, window, cx);
 
-    let mut panel = div().relative().w(px(width)).bg(background).flex().flex_col();
-    let mut height = 0.;
+    // The panel's rows, each with its preferred height (a MigLayout column, `flowY`).
+    let mut rows: Vec<(AnyElement, f32)> = Vec::new();
 
     // `CommitMessagePanel`: (14, 14, 10, 0).
     let message_height = wrapped_text::height(&message_lines);
-    panel = panel.child(
-        div().pt(px(EXTERNAL_BORDER)).pl(px(SIDE_BORDER)).pb(px(INTERNAL_BORDER)).child(WrappedText::new(message_runs, message_width, editor_size)),
-    );
-    height += EXTERNAL_BORDER + message_height + INTERNAL_BORDER;
+    rows.push((
+        div()
+            .pt(px(EXTERNAL_BORDER))
+            .pl(px(SIDE_BORDER))
+            .pb(px(INTERNAL_BORDER))
+            .child(WrappedText::new(message_runs, message_width, editor_size))
+            .into_any_element(),
+        EXTERNAL_BORDER + message_height + INTERNAL_BORDER,
+    ));
 
     // The metadata panel: (10, 14, 10, 0), the root's color left of the hash with several roots.
     let author_height = wrapped_text::height(&author_lines);
-    panel = panel.child(
+    rows.push((
         div()
             .pt(px(INTERNAL_BORDER))
             .pl(px(SIDE_BORDER))
             .pb(px(INTERNAL_BORDER))
-            .child(WrappedText::new(author_runs, message_width, size).break_words()),
-    );
-    height += INTERNAL_BORDER + author_height + INTERNAL_BORDER;
+            .child(WrappedText::new(author_runs, message_width, size).break_words())
+            .into_any_element(),
+        INTERNAL_BORDER + author_height + INTERNAL_BORDER,
+    ));
 
     // The reference panels (`ReferencesPanel`): labels in a wrapping flow.
     let flow = |references: &[DetailsRef], bottom: f32| -> (AnyElement, f32) {
@@ -301,41 +318,78 @@ pub fn render(details: &Details, refs: &RefsState, width: f32, window: &Window, 
         let element = div().pb(px(bottom)).child(panel).into_any_element();
         (element, rows as f32 * label_height + bottom)
     };
+    if !refs_set {
+        // Two empty reference panels, branches and tags.
+        rows.push((div().into_any_element(), 0.));
+        rows.push((div().into_any_element(), 0.));
+    }
     if !details.branches.is_empty() {
-        let (element, panel_height) = flow(&details.branches, refs.branches_bottom);
-        panel = panel.child(element);
-        height += panel_height;
+        rows.push(flow(&details.branches, refs.branches_bottom));
     }
     if !details.tags.is_empty() {
-        let (element, panel_height) = flow(&details.tags, INTERNAL_BORDER);
-        panel = panel.child(element);
-        height += panel_height;
+        rows.push(flow(&details.tags, INTERNAL_BORDER));
     }
 
-    // `ContainingBranchesPanel`: (0, 14, 14, 0), one line (`getBranchesLinkText`).
-    let measure = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &label_font, size, window));
+    if details.containing_shown {
+        rows.push(containing_row(details, width, &label_font, &metrics, foreground, link, window, cx));
+    }
+    layout_rows(rows, width, background, viewport)
+}
+
+/// `CommitDetailsPanel`'s column: each row at least `INFO_PANEL_MIN_HEIGHT` tall, and the room a
+/// taller viewport leaves shared among them (every row grows and pushes), each row's share the
+/// rounded running total's step.
+fn layout_rows(rows: Vec<(AnyElement, f32)>, width: f32, background: Hsla, viewport: Option<f32>) -> (AnyElement, f32) {
+    const INFO_PANEL_MIN_HEIGHT: f32 = 17.;
+    let heights: Vec<f32> = rows.iter().map(|(_, height)| height.max(INFO_PANEL_MIN_HEIGHT)).collect();
+    let preferred: f32 = heights.iter().sum();
+    let extra = viewport.map_or(0., |viewport| (viewport - preferred).max(0.));
+    let count = rows.len().max(1) as f32;
+    let mut panel = div().relative().w(px(width)).bg(background).flex().flex_col();
+    let mut total = 0.;
+    for (index, ((element, _), height)) in rows.into_iter().zip(heights).enumerate() {
+        let share = (extra * (index + 1) as f32 / count).round() - (extra * index as f32 / count).round();
+        panel = panel.child(div().flex_none().h(px(height + share)).child(element));
+        total += height + share;
+    }
+    (panel.into_any_element(), total)
+}
+
+/// `ContainingBranchesPanel`: (0, 14, 14, 0), one line (`getBranchesLinkText`).
+#[allow(clippy::too_many_arguments)]
+fn containing_row(
+    details: &Details,
+    width: f32,
+    label_font: &gpui::Font,
+    metrics: &FontMetrics,
+    foreground: Hsla,
+    link: Hsla,
+    window: &Window,
+    cx: &App,
+) -> (AnyElement, f32) {
+    let size = cx.theme().ui_font_size;
+    let label_height = metrics.height as f32;
+    let measure = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, label_font, size, window));
     let (containing, show_all) = branches_text(details.containing.as_deref(), width - SIDE_BORDER, &measure);
-    panel = panel.child(
-        div().pl(px(SIDE_BORDER)).pb(px(EXTERNAL_BORDER)).h(px(label_height + EXTERNAL_BORDER)).child(
-            div()
-                .relative()
-                .h(px(label_height))
-                .child(
-                    div()
-                        .absolute()
-                        .top(metrics.top_for_baseline(metrics.ascent))
-                        .line_height(metrics.line_height())
-                        .whitespace_nowrap()
-                        .font(label_font.clone())
-                        .flex()
-                        .text_color(foreground)
-                        .child(containing)
-                        .children(show_all.map(|show_all| div().text_color(link).child(show_all))),
-                ),
-        ),
-    );
-    height += label_height + EXTERNAL_BORDER;
-    (panel.into_any_element(), height)
+    let element = div()
+        .pl(px(SIDE_BORDER))
+        .pb(px(EXTERNAL_BORDER)).h(px(label_height + EXTERNAL_BORDER))
+        .child(
+            div().relative().h(px(label_height)).child(
+                div()
+                    .absolute()
+                    .top(metrics.top_for_baseline(metrics.ascent))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .font(label_font.clone())
+                    .flex()
+                    .text_color(foreground)
+                    .child(containing)
+                    .children(show_all.map(|show_all| div().text_color(link).child(show_all))),
+            ),
+        )
+        .into_any_element();
+    (element, label_height + EXTERNAL_BORDER)
 }
 
 /// `CommitPresentationUtil.getBranchesLinkText`, collapsed: loading, none, or as many of the

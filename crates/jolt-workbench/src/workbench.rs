@@ -370,6 +370,8 @@ impl Workbench {
         let focus = content.read(cx).focus(cx);
         let (valid, apply, result) = (content.downgrade(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
             title: "Create New Branch".into(),
             content: content.into(),
             content_size,
@@ -561,6 +563,8 @@ impl Workbench {
         let focus = content.read(cx).focus(cx);
         let result = content.clone();
         let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
             title: "Stash".into(),
             content: content.into(),
             content_size,
@@ -600,6 +604,99 @@ impl Workbench {
                             }
                             Err(error) => notify_error(window, "git.stash.failed", &format!("Failed to stash '{root_name}'"), &error.to_string(), cx),
                         }
+                        workbench
+                            .update(cx, |this, cx| {
+                                this.log_view.update(cx, |log, cx| log.refresh(cx));
+                                this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                            })
+                            .ok();
+                    })
+                    .ok();
+                })
+                .detach();
+            },
+            cx,
+        );
+    }
+
+    /// `VcsPushAction`: the Push dialog for the project's repository (`VcsPushDialog`); Push, or
+    /// its Force Push option, pushes in the background (`GitPushOperation`) and reports the result
+    /// (`GitPushResultNotification`).
+    fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        // `DvcsUtil.getShortRepositoryName`: the root's path in the project, or its folder's name.
+        let name = repository
+            .root()
+            .strip_prefix(&self.root)
+            .ok()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+        let root = self.root.clone();
+        let content = cx.new(|cx| crate::push_dialog::PushDialog::new(repository.clone(), root, window, cx));
+        let content_size = content.read(cx).preferred_size();
+        let options_width = content.read(cx).options_width(window, cx);
+        let focus = content.read(cx).focus(cx);
+        let (allowed, force_allowed, options) = (content.clone(), content.clone(), content.clone());
+        let south_additional = jolt_ui::dialog::SouthAdditional {
+            width: options_width,
+            render: std::rc::Rc::new(move |_, cx| options.update(cx, |dialog, cx| dialog.render_options(cx))),
+        };
+        // `ComplexPushAction`: Push, with Force Push behind its arrow; on macOS the default action
+        // goes last.
+        let push = jolt_ui::dialog::DialogButton::default("Push")
+            .enabled_when(move |cx| allowed.read(cx).can_push())
+            .option("Force Push", move |cx| force_allowed.read(cx).can_force_push());
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: false,
+            south_additional: Some(south_additional),
+            title: format!("Push Commits to {name}").into(),
+            content: content.clone().into(),
+            content_size,
+            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), push],
+            help: true,
+            focus: Some(focus),
+            error: None,
+            before_close: None,
+        };
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| {
+                let force = match closed {
+                    jolt_ui::dialog::DialogResult::Button(1) => false,
+                    jolt_ui::dialog::DialogResult::Option(1, 0) => true,
+                    _ => return,
+                };
+                let Some(request) = content.read(cx).request(cx) else { return };
+                let source = format!("refs/heads/{}", request.source);
+                let target = format!("refs/remotes/{}", request.target.remote_branch());
+                // `createPushSpec`: the target's full name to set an upstream.
+                let target_ref = if request.set_upstream { format!("refs/heads/{}", request.target.branch) } else { request.target.branch.clone() };
+                // `ForceMode.FORCE_WITH_LEASE`, as `git.use.push.force.with.lease` is on by default.
+                let force = if force {
+                    jolt_git::Force::WithLease { branch: request.target.branch.clone(), hash: request.expected_hash.clone() }
+                } else {
+                    jolt_git::Force::None
+                };
+                let options = jolt_git::PushOptions {
+                    remote: request.target.remote.clone(),
+                    spec: format!("{source}:{target_ref}"),
+                    set_upstream: request.set_upstream,
+                    force,
+                    tag_mode: request.tag_mode.clone(),
+                    skip_hooks: false,
+                };
+                let task = cx.background_spawn(async move {
+                    let output = repository.push(&options);
+                    crate::git_operations::push_repo_result(&repository, &output, &source, &target)
+                });
+                cx.spawn(async move |cx| {
+                    let result = task.await;
+                    cx.update_window(handle, |_, window, cx| {
+                        notify(window, crate::git_operations::push_notification(&result), cx);
                         workbench
                             .update(cx, |this, cx| {
                                 this.log_view.update(cx, |log, cx| log.refresh(cx));
@@ -816,6 +913,7 @@ impl Workbench {
             "Git.Merge.Commit" => self.merge_commit(window, cx),
             "Git.CreateNewBranch" => self.create_new_branch(window, cx),
             "Git.Stash" => self.stash(window, cx),
+            "Vcs.Push" => self.push(window, cx),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {
@@ -910,6 +1008,8 @@ impl Workbench {
         let content = cx.new(|_| content);
         let workbench = cx.weak_entity();
         let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
             title: "Delete".into(),
             content: content.into(),
             content_size,
@@ -949,6 +1049,8 @@ impl Workbench {
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
         let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
             title: "Rename".into(),
             content: content.into(),
             content_size,
@@ -1048,6 +1150,8 @@ impl Workbench {
         let result_content = content.clone();
         let workbench = cx.weak_entity();
         let options = jolt_ui::dialog::DialogOptions {
+            content_border: true,
+            south_additional: None,
             title: "Rollback Changes".into(),
             content: content.into(),
             content_size: crate::rollback_dialog::RollbackDialog::preferred_size(),
@@ -1675,6 +1779,7 @@ impl Render for Workbench {
                     "Git.Merge.Commit" => this.merge_commit(window, cx),
                     "Git.CreateNewBranch" => this.create_new_branch(window, cx),
                     "Git.Stash" => this.stash(window, cx),
+                    "Vcs.Push" => this.push(window, cx),
                     _ => cx.propagate(),
                 }
             }))
@@ -1805,7 +1910,7 @@ pub(crate) fn notify_error(window: &Window, display_id: &str, title: &str, messa
     let mut notification = Notification::new(
         "Vcs Important Notifications",
         title.to_owned(),
-        message.to_owned(),
+        jolt_ui::notification_balloon::escape_html(message),
         jolt_ui::notification_balloon::NotificationType::Error,
     );
     notification.display_id = Some(display_id.to_owned().into());

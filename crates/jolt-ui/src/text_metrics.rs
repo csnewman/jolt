@@ -47,6 +47,25 @@ impl FontMetrics {
         }
     }
 
+    /// The ascent before rounding, which puts the baseline that far into a line placed with
+    /// [`Self::top_for_baseline`].
+    pub fn exact_ascent(&self) -> f32 {
+        self.exact_ascent
+    }
+
+    /// `EffectPainter2D.paintUnderline` for `LINE_UNDERSCORE` with `ide.text.effect.new.metrics`:
+    /// the line's offset below the baseline and its thickness, from the font's underline at
+    /// `size` ([`crate::fonts::underline_metrics`]), at least a pixel each, the offset kept inside
+    /// the descent, both rounded down.
+    pub fn underline(&self, family: &str, size: Pixels, weight: FontWeight) -> (f32, f32) {
+        let size = f32::from(size);
+        let (offset, thickness) = crate::fonts::underline_metrics(family, weight).map_or((1., 1.), |(o, t)| (o * size, t * size));
+        let thickness = thickness.floor().max(1.);
+        let offset = offset.max(1.).min(self.descent as f32 - thickness);
+        let offset = if offset < 1. { if self.descent > 3 { 1. } else { 0. } } else { offset.floor() };
+        (offset, thickness)
+    }
+
     /// The baseline of a `JLabel`'s text centered in a view `height` tall from `y`: Swing's
     /// `layoutCompoundLabel` halves the view and the text heights each as an integer, so an odd
     /// leftover pixel goes above the text, not below it as plain centering would put it.
@@ -90,6 +109,34 @@ pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &g
         .chars()
         .map(|ch| text_system.advance(id, size, ch).map_or(0., |advance| (f32::from(advance.width) + 0.5).floor()))
         .sum())
+}
+
+/// `GlyphVector.getPixelBounds` with integer metrics: the text's ink, each glyph where the rounded
+/// advances before it end, rounded out to whole pixels; y down from the baseline. None for text
+/// without ink.
+pub fn pixel_bounds(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Option<gpui::Bounds<f32>> {
+    let text_system = window.text_system();
+    let id = text_system.resolve_font(font);
+    let (mut left, mut top, mut right, mut bottom) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut x = 0.;
+    for ch in text.chars() {
+        // The glyph's box in font units scaled to the size, y up from the baseline.
+        if let Ok(glyph) = text_system.typographic_bounds(id, size, ch)
+            && glyph.size.width > px(0.)
+            && glyph.size.height > px(0.)
+        {
+            let (gx, gy) = (f32::from(glyph.origin.x), f32::from(glyph.origin.y));
+            left = left.min(x + gx);
+            right = right.max(x + gx + f32::from(glyph.size.width));
+            top = top.min(-(gy + f32::from(glyph.size.height)));
+            bottom = bottom.max(-gy);
+        }
+        x += text_system.advance(id, size, ch).map_or(0., |advance| (f32::from(advance.width) + 0.5).floor());
+    }
+    (left <= right).then(|| {
+        let (left, top) = (left.floor(), top.floor());
+        gpui::Bounds::new(gpui::point(left, top), gpui::size(right.ceil() - left, bottom.ceil() - top))
+    })
 }
 
 /// Text clipped as Swing's `layoutCompoundLabel` shows text too wide for its label (which the

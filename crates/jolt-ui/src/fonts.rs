@@ -90,6 +90,44 @@ pub fn gsub_features(font: &[u8]) -> Vec<String> {
     tags
 }
 
+/// A table's offset in a font file, from its table directory.
+fn table(font: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let tables = font.get(4..6).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)?;
+    (0..tables).find_map(|index| {
+        let record = 12 + 16 * index;
+        (font.get(record..record + 4) == Some(tag.as_slice()))
+            .then(|| font.get(record + 8..record + 12).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize))
+            .flatten()
+    })
+}
+
+/// A font's underline in ems as Java's `LineMetrics` gives it (`getUnderlineOffset` and
+/// `getUnderlineThickness`): its offset below the baseline and its thickness. On macOS the JDK's
+/// fonts (`CFont`) keep its generic style metrics, a twelfth of the size thick and that over 1.5
+/// below the baseline, whatever the font says; elsewhere they come from a TrueType or OpenType
+/// font's `post` table over its `head` table's units per em, a negative thickness taken as 0.05
+/// and an offset beyond 2 ems as 0.1. None for a family Jolt doesn't bundle, off macOS.
+pub fn underline_metrics(family: &str, weight: gpui::FontWeight) -> Option<(f32, f32)> {
+    if cfg!(target_os = "macos") {
+        let thickness = 1. / 12.;
+        return Some((thickness / 1.5, thickness));
+    }
+    let font: &[u8] = if family == UI_FONT_FAMILY {
+        if weight.0 >= gpui::FontWeight::SEMIBOLD.0 { FONTS[2] } else { FONTS[0] }
+    } else if family == EDITOR_FONT_FAMILY {
+        EDITOR_FONT_WEIGHTS.iter().min_by_key(|(w, _)| (*w as f32 - weight.0).abs() as u32).map(|(_, data)| *data)?
+    } else {
+        return None;
+    };
+    let i16_at = |offset: usize| font.get(offset..offset + 2).map(|b| i16::from_be_bytes([b[0], b[1]]) as f32);
+    let units_per_em = font.get(table(font, b"head")? + 18..).and_then(|b| b.get(..2)).map(|b| u16::from_be_bytes([b[0], b[1]]) as f32)?;
+    let post = table(font, b"post")?;
+    let (position, thickness) = (i16_at(post + 8)?, i16_at(post + 10)?);
+    let thickness = if thickness < 0. { 0.05 } else { thickness / units_per_em };
+    let offset = -position / units_per_em;
+    Some((if offset.abs() > 2. { 0.1 } else { offset }, thickness))
+}
+
 /// Registers the bundled fonts with gpui's text system.
 pub fn load(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect()) {

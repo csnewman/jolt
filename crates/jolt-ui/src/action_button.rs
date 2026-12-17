@@ -167,7 +167,11 @@ impl RenderOnce for ActionButton {
             let mark = crate::icon(crate::icons::general::DROPDOWN).size(icon_size).disabled(disabled);
             div().relative().size(icon_size).child(icon).child(div().absolute().left(px(1.)).top(px(1.)).child(mark)).into_any_element()
         };
+        // `getPopState`: a selected toggle is pushed even while disabled.
         if self.disabled {
+            if let Some((background, border)) = self.pushed {
+                button = button.child(look.bg(background).border_1().border_color(border));
+            }
             return button.child(with_mark(icon.disabled(true)));
         }
         match (self.selected, self.pushed) {

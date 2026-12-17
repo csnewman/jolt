@@ -24,14 +24,15 @@ const BACKGROUND_COLORS: &[&str] =
 /// The stroke version of the icon at `path` in `color`: its hand-authored `_stroke` variant with
 /// its white placeholder strokes recolored, or else the icon itself with its stroke colors
 /// recolored and its background fills removed.
-pub fn stroke_icon(path: &str, dark: bool, color: Color) -> Option<Cow<'static, [u8]>> {
+pub fn stroke_icon(path: &str, color: Color) -> Option<Cow<'static, [u8]>> {
     if let Some(stem) = path.strip_suffix(".svg")
         && let Some(svg) = crate::load(&format!("{stem}_stroke.svg"), false)
     {
         let white = [Color::WHITE];
         return Some(recolor(svg, &white, &[], color));
     }
-    let svg = crate::load(path, dark)?;
+    // `replaceCachedImageIcon`: the light icon, whose colors the lists name (`isDark = false`).
+    let svg = crate::load(path, false)?;
     let strokes: Vec<Color> = STROKE_COLORS.iter().filter_map(|c| parse(c)).collect();
     let backgrounds: Vec<Color> = BACKGROUND_COLORS.iter().filter_map(|c| parse(c)).collect();
     Some(recolor(svg, &strokes, &backgrounds, color))
@@ -66,14 +67,14 @@ mod tests {
 
     #[test]
     fn uses_the_authored_stroke_variant() {
-        let svg = stroke_icon(crate::expui::run::RUN, true, Color::from_rgb(0x57965C)).unwrap();
+        let svg = stroke_icon(crate::expui::run::RUN, Color::from_rgb(0x57965C)).unwrap();
         let text = std::str::from_utf8(&svg).unwrap();
         assert!(text.contains(r##"stroke="#57965C""##), "{text}");
     }
 
     #[test]
     fn recolors_strokes_without_a_variant() {
-        let svg = stroke_icon(crate::expui::toolwindows::PROJECT, true, Color::WHITE).unwrap();
+        let svg = stroke_icon(crate::expui::toolwindows::PROJECT, Color::WHITE).unwrap();
         let text = std::str::from_utf8(&svg).unwrap();
         assert!(text.contains(r##"stroke="#FFFFFF""##), "{text}");
     }

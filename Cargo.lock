@@ -2862,6 +2862,8 @@ dependencies = [
  "jolt-settings",
  "jolt-ui",
  "log",
+ "regex",
+ "serde_json",
  "trash",
 ]
 

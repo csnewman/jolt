@@ -210,3 +210,165 @@ impl RenderOnce for HelpButton {
             .child(div().absolute().left(px(6.)).top(px(6.)).child(crate::icon("expui/general/help.svg")))
     }
 }
+
+type ArrowHandler = Box<dyn Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static>;
+
+/// A button with more actions behind an arrow (`JBOptionButton` with `DarculaOptionButtonUI`): one
+/// button's body across the main part and the arrow, a line between them, and the arrow's chevron.
+/// The main part performs the action; the arrow shows the options, given its bounds.
+#[derive(IntoElement)]
+pub struct OptionButton {
+    id: ElementId,
+    label: SharedString,
+    default: bool,
+    enabled: bool,
+    on_click: Option<ClickHandler>,
+    on_arrow: Option<ArrowHandler>,
+}
+
+impl OptionButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), label: label.into(), default: false, enabled: true, on_click: None, on_arrow: None }
+    }
+
+    pub fn default_button(mut self, default: bool) -> Self {
+        self.default = default;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    pub fn on_arrow(mut self, handler: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_arrow = Some(Box::new(handler));
+        self
+    }
+
+    /// The arrow part's width (`arrowButtonPreferredSize`): `Component.arrowAreaWidth` and the
+    /// right inset.
+    fn arrow_width(cx: &App) -> f32 {
+        cx.theme().int("Component.arrowAreaWidth", 28) as f32 + INSETS
+    }
+
+    /// The preferred width: the main button's and the arrow's.
+    pub fn width(label: &str, window: &Window, cx: &App) -> f32 {
+        Button::width(label, window, cx) + Self::arrow_width(cx)
+    }
+}
+
+/// `DarculaUIUtil.BW` and `LW`, which the separator and the arrow's area keep from the edges.
+const FOCUS_WIDTH: f32 = 2.;
+const LINE_WIDTH: f32 = 1.;
+
+impl RenderOnce for OptionButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let main_width = Button::width(&self.label, window, cx);
+        let arrow_width = Self::arrow_width(cx);
+        let width = main_width + arrow_width;
+        let theme = cx.theme();
+        let colors = colors(theme, self.default, self.enabled);
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        let text_width = f32::from(java_string_width(&self.label, &font, size, window));
+        // The main part lays its text out as a button of its own.
+        let text_x = INSETS + (((main_width - 2. * INSETS) as i32) / 2 - (text_width as i32) / 2) as f32;
+        let baseline = metrics.label_baseline(INSETS as i32, 28);
+        // `separatorColor`: the default button's own, else the option button's or the border's.
+        let separator = if self.default && self.enabled {
+            theme.color_or("Button.Split.default.separatorColor", 0x83ACFC)
+        } else {
+            theme.color_opt("OptionButton.separatorColor").unwrap_or(colors.border)
+        };
+        // `paintSeparator`: the focus and line widths and 4 more in from the top and the bottom.
+        let separator_inset = FOCUS_WIDTH + LINE_WIDTH + 4.;
+        // `getArrowButtonRect`: the arrow's part less a pixel at the top, bottom and right, and the
+        // focus width; the chevron centered in it, stroked over a default button.
+        let arrow_x = main_width;
+        let (rect_x, rect_y) = (arrow_x, 1. + FOCUS_WIDTH);
+        let (rect_width, rect_height) = (arrow_width - 1. - FOCUS_WIDTH, crate::button::HEIGHT - 2. * (1. + FOCUS_WIDTH));
+        let chevron = {
+            let icon = crate::icon("expui/general/chevronDown.svg");
+            if !self.enabled {
+                icon.disabled(true)
+            } else if self.default {
+                icon.stroke(theme.color_or("Button.Split.default.iconColor", 0xFFFFFF))
+            } else {
+                icon
+            }
+        };
+        let mut body = div()
+            .absolute()
+            .left(px(INSETS))
+            .top(px(INSETS))
+            .w(px(width - 2. * INSETS))
+            .h(px(28.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(colors.border);
+        if let Some(fill) = colors.fill {
+            body = body.bg(fill);
+        }
+        let id = self.id;
+        let mut main = div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(HEIGHT));
+        let mut arrow = div().id(gpui::ElementId::Name(format!("{id:?}-arrow").into())).absolute().left(px(arrow_x)).top_0().w(px(arrow_width)).h(px(HEIGHT));
+        if self.enabled {
+            if let Some(handler) = self.on_click {
+                main = main.on_click(handler);
+            }
+            if let Some(handler) = self.on_arrow {
+                let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+                let recorded = bounds.clone();
+                arrow = arrow
+                    .child(gpui::canvas(move |b, _, _| recorded.set(b), |_, _, _, _| {}).absolute().size_full())
+                    .on_click(move |_, window, cx| handler(bounds.get(), window, cx));
+            }
+        }
+        div()
+            .id(id)
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(HEIGHT))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(body)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(text_x))
+                    .top(metrics.top_for_baseline(baseline))
+                    .h(metrics.line_height())
+                    .line_height(metrics.line_height())
+                    .font(font)
+                    .text_size(size)
+                    .text_color(colors.text)
+                    .whitespace_nowrap()
+                    .child(self.label),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(main_width))
+                    .top(px(separator_inset))
+                    .w(px(LINE_WIDTH))
+                    .h(px(HEIGHT - 2. * separator_inset))
+                    .bg(separator),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(rect_x + ((rect_width - 16.) / 2.).floor()))
+                    .top(px(rect_y + ((rect_height - 16.) / 2.).floor()))
+                    .child(chevron),
+            )
+            .child(main)
+            .child(arrow)
+    }
+}

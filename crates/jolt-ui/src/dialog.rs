@@ -8,6 +8,7 @@
 //! button at the left and the actions at the right, in the order macOS gives them (the default
 //! action last). Escape cancels; Enter performs the default action.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Pixels, Render, SharedString, Size, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
@@ -51,6 +52,15 @@ pub struct DialogButton {
     pub default: bool,
     /// Whether the action is enabled, read as the dialog renders (`Action.setEnabled`).
     enabled: Option<std::rc::Rc<EnabledCheck>>,
+    /// The options of an `OptionAction`, which make the button a `JBOptionButton`.
+    options: Vec<DialogButtonOption>,
+}
+
+/// One of an option button's options: its text and whether it is enabled.
+#[derive(Clone)]
+pub struct DialogButtonOption {
+    pub label: SharedString,
+    enabled: Option<std::rc::Rc<EnabledCheck>>,
 }
 
 type EnabledCheck = dyn Fn(&App) -> bool;
@@ -62,11 +72,18 @@ pub type CloseCheck = dyn Fn(DialogResult, &mut Window, &mut App) -> bool;
 
 impl DialogButton {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: false, enabled: None }
+        Self { label: label.into(), default: false, enabled: None, options: Vec::new() }
     }
 
     pub fn default(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: true, enabled: None }
+        Self { label: label.into(), default: true, enabled: None, options: Vec::new() }
+    }
+
+    /// Adds an option, chosen from the popup under the button's arrow (`OptionAction.getOptions`),
+    /// enabled while `enabled` holds.
+    pub fn option(mut self, label: impl Into<SharedString>, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+        self.options.push(DialogButtonOption { label: label.into(), enabled: Some(std::rc::Rc::new(enabled)) });
+        self
     }
 
     /// Enabled while `enabled` holds, as the content's state changes.
@@ -84,7 +101,17 @@ impl DialogButton {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogResult {
     Button(usize),
+    /// An option of a button: the button's index and the option's.
+    Option(usize, usize),
     Cancel,
+}
+
+/// A panel at the south panel's left, after the help button (`createSouthAdditionalPanel`): its
+/// width, and how it renders.
+#[derive(Clone)]
+pub struct SouthAdditional {
+    pub width: f32,
+    pub render: std::rc::Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement>,
 }
 
 type CloseHandler = Box<dyn FnOnce(DialogResult, &mut App)>;
@@ -94,6 +121,10 @@ pub struct DialogWrapper {
     content: AnyView,
     buttons: Vec<DialogButton>,
     help: bool,
+    content_border: bool,
+    south_additional: Option<SouthAdditional>,
+    /// The open options popup of an option button: the button's index.
+    options_popup: crate::popup_menu::ContextMenu,
     error: Option<std::rc::Rc<ErrorCheck>>,
     before_close: Option<std::rc::Rc<CloseCheck>>,
     /// The window's size without an error, and whether it has grown to show one.
@@ -118,6 +149,10 @@ pub struct DialogOptions {
     pub content_size: Size<f32>,
     pub buttons: Vec<DialogButton>,
     pub help: bool,
+    /// Whether the content sits inside the content pane's insets (`createContentPaneBorder`), or
+    /// fills the dialog's sides and top as it does when that border is null.
+    pub content_border: bool,
+    pub south_additional: Option<SouthAdditional>,
     /// The component that has the focus when the dialog opens (`getPreferredFocusedComponent`).
     pub focus: Option<FocusHandle>,
     /// The error to show above the buttons, if any; the dialog grows to show it.
@@ -131,11 +166,15 @@ impl DialogWrapper {
     pub fn open(options: DialogOptions, parent: &Window, on_close: impl FnOnce(DialogResult, &mut App) + 'static, cx: &mut App) {
         let content_size = options.content_size;
         let south_width = (if options.help { HELP_WIDTH } else { 0. })
-            + options.buttons.iter().map(|button| Button::width(&button.label, parent, cx)).sum::<f32>()
+            + options.south_additional.as_ref().map_or(0., |panel| panel.width)
+            + options.buttons.iter().map(|button| button_width(button, parent, cx)).sum::<f32>()
             + BUTTON_GAP * options.buttons.len().saturating_sub(1) as f32;
-        // `pack`: the content pane's preferred size, under the title bar.
-        let width = content_size.width.max(south_width) + 2. * INSET_X;
-        let height = TITLE_BAR_HEIGHT + INSET_Y + content_size.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
+        // `pack`: the content pane's preferred size, under the title bar. Without the content
+        // pane's border the south panel keeps the same insets of its own (`VcsPushDialog`'s
+        // `createSouthPanel`, `JBUI.Borders.empty(8, 12)`).
+        let (content_inset_x, content_inset_y) = if options.content_border { (INSET_X, INSET_Y) } else { (0., 0.) };
+        let width = (content_size.width + 2. * content_inset_x).max(south_width + 2. * INSET_X);
+        let height = TITLE_BAR_HEIGHT + content_inset_y + content_size.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
         let window_size = size(px(width.ceil()), px(height.ceil()));
         // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`).
         let mut bounds = Bounds::centered_at(parent.bounds().center(), window_size);
@@ -152,7 +191,7 @@ impl DialogWrapper {
             is_minimizable: false,
             ..Default::default()
         };
-        let DialogOptions { title, content, buttons, help, focus, error, before_close, .. } = options;
+        let DialogOptions { title, content, buttons, help, content_border, south_additional, focus, error, before_close, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
@@ -161,6 +200,9 @@ impl DialogWrapper {
                 content,
                 buttons,
                 help,
+                content_border,
+                south_additional,
+                options_popup: Default::default(),
                 error,
                 before_close,
                 size: window_size,
@@ -186,6 +228,49 @@ impl DialogWrapper {
             on_close(result, cx);
         }
         window.remove_window();
+    }
+
+    /// Shows an option button's options (`BasicOptionButtonUI.showPopup`): a list under the
+    /// button, from its left plus the popup's offset (`showPopupXOffset`: 3 and the popup border's
+    /// width) and below it by `showPopupYOffset` (6), at least as wide as the button less its
+    /// insets, or above it where it doesn't fit below: a popup here stays inside the dialog's
+    /// window, where IntelliJ's goes below it, outside. Choosing one closes the dialog with it.
+    fn show_options(&mut self, index: usize, arrow: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        const SHOW_POPUP_X_OFFSET: f32 = 3. + 1.;
+        const SHOW_POPUP_Y_OFFSET: f32 = 6.;
+        let Some(button) = self.buttons.get(index) else { return };
+        let width = button_width(button, window, cx);
+        let left = arrow.right() - px(width);
+        let position = point(left + px(SHOW_POPUP_X_OFFSET), arrow.bottom() + px(SHOW_POPUP_Y_OFFSET));
+        let entries = button
+            .options
+            .iter()
+            .enumerate()
+            .map(|(option, entry)| {
+                let enabled = entry.enabled.as_ref().is_none_or(|enabled| enabled(cx));
+                crate::list_popup::ListEntry::Item(
+                    crate::list_popup::ListItem::new(SharedString::from(option.to_string()), entry.label.clone()).enabled(enabled),
+                )
+            })
+            .collect();
+        // `showPopupAboveLocation` where it doesn't fit below: its bottom the offset above the
+        // button.
+        let mut style = crate::list_popup::ListStyle::option_button(width - 2. * button::INSETS, cx);
+        style.above = Some(f32::from(arrow.top()) - SHOW_POPUP_Y_OFFSET);
+        crate::popup_menu::ContextMenu::show_list_styled(
+            self,
+            |this| &mut this.options_popup,
+            entries,
+            position,
+            style,
+            move |this, chosen, window, cx| {
+                if let Ok(option) = chosen.parse() {
+                    this.close(DialogResult::Option(index, option), window, cx);
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn cancel(&mut self, _: &CancelDialog, window: &mut Window, cx: &mut Context<Self>) {
@@ -265,6 +350,7 @@ impl Render for DialogWrapper {
             let size = size(self.size.width, self.size.height + grown);
             window.defer(cx, move |window, _| window.resize(size));
         }
+        let south_additional = self.south_additional.clone().map(|panel| (panel.render)(window, cx));
         let theme = cx.theme();
         let background = theme.color_or("Panel.background", 0x191A1C);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -275,14 +361,29 @@ impl Render for DialogWrapper {
             .enumerate()
             .flat_map(|(index, button)| {
                 let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
-                let element = Button::new(("dialog-button", index), button.label.clone())
-                    .default_button(button.default)
-                    .enabled(button.is_enabled(cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
-                    .into_any_element();
+                let element = if button.options.is_empty() {
+                    Button::new(("dialog-button", index), button.label.clone())
+                        .default_button(button.default)
+                        .enabled(button.is_enabled(cx))
+                        .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
+                        .into_any_element()
+                } else {
+                    crate::button::OptionButton::new(("dialog-button", index), button.label.clone())
+                        .default_button(button.default)
+                        .enabled(button.is_enabled(cx))
+                        .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
+                        .on_arrow({
+                            let dialog = cx.weak_entity();
+                            move |bounds, window, cx| {
+                                dialog.update(cx, |this, cx| this.show_options(index, bounds, window, cx)).ok();
+                            }
+                        })
+                        .into_any_element()
+                };
                 gap.into_iter().chain(std::iter::once(element))
             })
             .collect();
+        let options_popup = self.options_popup.render(window);
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -295,7 +396,13 @@ impl Render for DialogWrapper {
             .font(font)
             .text_size(size)
             .child(title_bar(self.title.clone(), cx))
-            .child(div().flex_1().min_h_0().px(px(INSET_X)).pt(px(INSET_Y)).child(self.content.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.content_border, |content| content.px(px(INSET_X)).pt(px(INSET_Y)))
+                    .child(self.content.clone()),
+            )
             .children(error.map(|error| {
                 div()
                     .flex_none()
@@ -322,8 +429,19 @@ impl Render for DialogWrapper {
                     .pb(px(INSET_Y))
                     .px(px(INSET_X))
                     .children(self.help.then(|| div().pt(px((button::HEIGHT - HELP_WIDTH) / 2.)).child(HelpButton::new("dialog-help"))))
+                    .children(south_additional)
                     .child(div().flex_1())
                     .children(buttons),
             )
+            .children(options_popup)
+    }
+}
+
+/// A button's preferred width: an option button's with its arrow.
+fn button_width(button: &DialogButton, window: &Window, cx: &App) -> f32 {
+    if button.options.is_empty() {
+        Button::width(&button.label, window, cx)
+    } else {
+        crate::button::OptionButton::width(&button.label, window, cx)
     }
 }

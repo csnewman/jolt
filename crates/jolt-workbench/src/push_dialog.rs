@@ -1,0 +1,771 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/VcsPushDialog.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/PushLog.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/PushController.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/SingleRepositoryNode.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/CommitNode.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/PushSettings.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/committed/CommittedChangesTreeBrowser.java (zipChanges)
+// - plugins/git4idea/backend/src/push/GitPushSupport.java
+// - plugins/git4idea/backend/src/push/GitPushTargetPanel.java
+// - plugins/git4idea/backend/src/push/GitPushOptionsPanel.java
+// - plugins/git4idea/backend/src/config/GitSharedSettings.java
+
+//! The Push dialog (`VcsPushDialog`) for a project's one Git repository: the push log (`PushLog`),
+//! a tree of the current branch's target and the commits a push sends beside the selected
+//! commits' changes, the push options in the south panel (`GitPushOptionsPanel`), and Push, an
+//! option button whose option is Force Push.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollHandle,
+    SharedString, Size, StatefulInteractiveElement as _, Styled, Window, canvas, div, px, size,
+};
+use jolt_git::{Change, Commit, FileStatus, Ref, RefKind, Repository};
+use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::checkbox::CheckBox;
+use jolt_ui::colored_text::{ColoredCell, Fragment, TEXT_BORDER, fragments_width};
+use jolt_ui::combo_box::ComboBox;
+use jolt_ui::current_theme::tree;
+use jolt_ui::icons::general;
+use jolt_ui::splitter::Splitter;
+use jolt_ui::text_icon::TextIcon;
+use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
+use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
+
+use crate::commit_details;
+use crate::stage_tree::{self, NodeId};
+
+/// `PushLog`'s preferred size (`setPreferredSize(new JBDimension(800, 450))`).
+const LOG_WIDTH: f32 = 800.;
+const LOG_HEIGHT: f32 = 450.;
+/// `VcsPushDialog.OptionsPanel` under the log: its top border (`emptyTop(2)`) with nothing in it,
+/// as Git's options go to the south panel.
+const OPTIONS_PANEL_HEIGHT: f32 = 2.;
+/// The log's tree and changes, side by side (`Vcs.Push.Splitter.Tree.Proportion`'s default).
+const TREE_PROPORTION: f32 = 0.5;
+/// The changes over the commit's details (`Vcs.Push.Splitter.Details.Proportion`'s default).
+const DETAILS_PROPORTION: f32 = 0.67;
+/// Whether the details show (`PushSettings.SHOW_DETAILS_PANEL`, on by default).
+const SHOW_DETAILS_KEY: &str = "Vcs.Push.Settings.SHOW_DETAILS_PANEL";
+/// The tree's border (`JBUI.Borders.emptyTop(10)`).
+const TREE_TOP: f32 = 10.;
+/// A repository row's ipad when it shows no check box (`JBUI.insets(0, 10)`).
+const REPOSITORY_IPAD: f32 = 10.;
+/// The commits a repository row shows before its "..." row
+/// (`PushController.DEFAULT_CHILDREN_PRESENTATION_NUMBER`).
+const VISIBLE_COMMITS: usize = 20;
+/// The changes browser's toolbar row (`TreeActionsToolbarPanel`): 24 pixel buttons inside the
+/// toolbar's insets of 5.
+const TOOLBAR_HEIGHT: f32 = 34.;
+/// `createSouthOptionsPanel`'s insets (`ins 0 20 0 0`).
+const OPTIONS_LEFT: f32 = 20.;
+/// `GitPushOptionsPanel.calcStrutWidth(8, myPushTags, myPushTagsMode)`: 8 less the combo's left
+/// inset and the check box's right one, none with text.
+const TAGS_STRUT: f32 = 8. - jolt_ui::combo_box::INSETS;
+/// `push.dialog.push.tags`, with ": " as the tag mode follows it (`--follow-tags` is supported).
+const PUSH_TAGS: &str = "Push tags: ";
+/// `GitPushTagMode`'s titles and arguments.
+const TAG_MODES: [(&str, &str); 2] = [("All", "--tags"), ("Current Branch", "--follow-tags")];
+/// Where the chosen tag mode is kept (`GitVcsSettings.PUSH_TAGS`, saved by `GitPusher`).
+const TAG_MODE_KEY: &str = "git.push.tags";
+/// `RelativeFont.MULTIPLIER`: each `small()` divides the size by it.
+const RELATIVE_FONT_MULTIPLIER: f32 = 1.09;
+/// `BranchLabels`: the label's insets and corner arc.
+const LABEL_INSETS: f32 = 2.;
+const LABEL_ROUND: f32 = 4.;
+/// `SimpleColoredComponent.myIconTextGap`.
+const ICON_TEXT_GAP: f32 = 2.;
+/// `JBColor.blue` in the dark themes (`DarculaColors.BLUE`): `SYNTHETIC_ATTRIBUTES`, which an idle
+/// link of the target panel takes.
+const SYNTHETIC_BLUE: u32 = 0x589DF6;
+/// `GitSharedSettings.State.FORCE_PUSH_PROHIBITED_PATTERNS`'s default.
+const PROTECTED_BRANCHES: [&str; 2] = ["master", "main"];
+
+/// Where a push goes (`GitPushTarget`): a remote's branch, new when the remote doesn't have it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PushTarget {
+    pub remote: String,
+    /// The branch's name on the remote (`getNameForRemoteOperations`).
+    pub branch: String,
+    pub new_branch: bool,
+}
+
+impl PushTarget {
+    /// `GitPushSupport.getDefaultTarget`: the branch the source tracks, else the source's name on
+    /// the default remote (`origin`, or the first), new unless the remote has it.
+    pub(crate) fn default_for(source: &str, refs: &[Ref], remotes: &[String]) -> Option<Self> {
+        let tracked = refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == source).and_then(|r| r.upstream.clone());
+        if let Some((remote, upstream)) = tracked {
+            let branch = upstream.strip_prefix(&format!("{remote}/")).unwrap_or(&upstream).to_owned();
+            return Some(Self { remote, branch, new_branch: false });
+        }
+        // `GitUtil.getDefaultOrFirstRemote`.
+        let remote = remotes.iter().find(|remote| *remote == "origin").or_else(|| remotes.first())?.clone();
+        let exists = refs.iter().any(|r| r.kind == RefKind::RemoteBranch && r.name == format!("{remote}/{source}"));
+        Some(Self { remote, branch: source.to_owned(), new_branch: !exists })
+    }
+
+    /// The remote branch as the log names it (`origin/master`).
+    pub(crate) fn remote_branch(&self) -> String {
+        format!("{}/{}", self.remote, self.branch)
+    }
+
+    /// `GitSharedSettings.isBranchProtected`: a pattern matching the whole name.
+    pub(crate) fn is_protected(&self) -> bool {
+        PROTECTED_BRANCHES
+            .iter()
+            .any(|pattern| regex::Regex::new(&format!("^{pattern}$")).is_ok_and(|pattern| pattern.is_match(&self.branch)))
+    }
+}
+
+/// What the dialog decided to push (`PushSpec` with `GitPushOptionsPanel`'s value).
+pub(crate) struct PushRequest {
+    pub source: String,
+    pub target: PushTarget,
+    /// `shouldSetUpstream`: a new branch the source doesn't track yet.
+    pub set_upstream: bool,
+    pub tag_mode: Option<String>,
+    /// The remote branch's commit as the repository last saw it, which a force push with lease
+    /// expects (`GitPushOperation.doPush`).
+    pub expected_hash: String,
+}
+
+/// A row of the tree: the repository's (its source and target), a commit, or "..." for more.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum PushNode {
+    Repository,
+    Commit(usize),
+    More,
+}
+
+pub(crate) struct PushDialog {
+    repository: Repository,
+    root: PathBuf,
+    module: PathBuf,
+    root_name: String,
+    source: Option<String>,
+    target: Option<PushTarget>,
+    tracked: bool,
+    has_remotes: bool,
+    remote_hash: Option<String>,
+    /// The outgoing commits, newest first, once loaded.
+    commits: Option<Vec<Commit>>,
+    visible: usize,
+    tree: Entity<Tree<PushNode>>,
+    changes_tree: Entity<Tree<NodeId>>,
+    changes: Option<Vec<stage_tree::Node>>,
+    commit_changes: HashMap<String, Vec<Change>>,
+    selection: u64,
+    push_tags: bool,
+    tag_mode: Entity<ComboBox>,
+    tag_mode_width: f32,
+    show_details: bool,
+    /// The selected commit's details (`CommitDetailsPanel.setCommit`), for one selected commit.
+    details: Option<commit_details::Details>,
+    details_refs: commit_details::RefsState,
+    /// The details' viewport, as last laid out.
+    details_viewport: Rc<Cell<(f32, f32)>>,
+    details_scroll: ScrollHandle,
+}
+
+impl PushDialog {
+    pub fn new(repository: Repository, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let module = root.strip_prefix(repository.root()).map(PathBuf::from).unwrap_or_default();
+        let source = repository.current_branch();
+        let refs = repository.refs().unwrap_or_default();
+        let remotes = repository.remotes().unwrap_or_default();
+        let target = source.as_deref().and_then(|source| PushTarget::default_for(source, &refs, &remotes));
+        let tracked = source.as_deref().is_some_and(|source| {
+            refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == source && r.upstream.is_some())
+        });
+        let remote_hash = target.as_ref().and_then(|target| {
+            let name = target.remote_branch();
+            refs.iter().find(|r| r.kind == RefKind::RemoteBranch && r.name == name).map(|r| r.target.clone())
+        });
+        let view = cx.weak_entity();
+        // `PushLog`'s tree: the theme's indents, no insets but 10 above, each row its renderer's
+        // height (`setRowHeight(0)`), the selection across the row (`WideSelectionTreeUI`).
+        let mut layout = TreeLayout::from_theme(cx);
+        layout.inset_left = 0.;
+        layout.inset_right = 0.;
+        layout.inset_top = TREE_TOP;
+        layout.inset_bottom = 0.;
+        layout.row_height = row_height(cx);
+        let tree = cx.new(|cx| {
+            let renderer = {
+                let view = view.clone();
+                move |row: &TreeRow<PushNode>, state: CellState, window: &mut Window, cx: &mut App| {
+                    let Some(view) = view.upgrade() else { return div().into_any_element() };
+                    view.read(cx).render_row(row, state, window, cx)
+                }
+            };
+            Tree::new(layout, renderer, cx).style(TreeStyle::Wide)
+        });
+        cx.subscribe(&tree, |this, _, event: &TreeEvent<PushNode>, cx| match event {
+            TreeEvent::SelectionChanged(_) => this.selection_changed(cx),
+            TreeEvent::Activated(PushNode::More) => this.show_more(cx),
+            _ => {}
+        })
+        .detach();
+        // `PushLogChangesBrowser`'s tree, empty until commits are selected.
+        let changes_tree = cx.new(|cx| {
+            let renderer = {
+                let view = view.clone();
+                move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| {
+                    let Some(view) = view.upgrade() else { return div().into_any_element() };
+                    let view = view.read(cx);
+                    let Some(node) = view.changes.as_deref().and_then(|nodes| stage_tree::find(nodes, &row.id)) else {
+                        return div().into_any_element();
+                    };
+                    stage_tree::node_cell(node, crate::log_view::commit_file_icon, state.row_height, cx.theme()).into_any_element()
+                }
+            };
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx);
+            tree.set_empty_text(Some("No commits selected".into()), cx);
+            tree
+        });
+        // `GitPushOptionsPanel`: the saved tag mode checks the box and picks the mode.
+        let saved = jolt_settings::ProjectProperties::get(&root, TAG_MODE_KEY).and_then(|value| value.as_str().map(str::to_owned));
+        let saved_index = saved.as_deref().and_then(|argument| TAG_MODES.iter().position(|(_, a)| *a == argument));
+        let push_tags = saved_index.is_some();
+        let tag_mode = cx.new(|cx| {
+            let mut combo = ComboBox::new(TAG_MODES.iter().map(|(title, _)| SharedString::from(*title)).collect(), saved_index.unwrap_or(0), cx);
+            combo.set_enabled(push_tags, cx);
+            combo
+        });
+        let tag_mode_width = tag_mode.read(cx).preferred_width(window, cx);
+        tag_mode.update(cx, |combo, _| combo.set_width(tag_mode_width));
+        let root_for_settings = root.clone();
+        let mut dialog = Self {
+            repository,
+            root,
+            module,
+            root_name,
+            source,
+            target,
+            tracked,
+            has_remotes: !remotes.is_empty(),
+            remote_hash,
+            commits: None,
+            visible: VISIBLE_COMMITS,
+            tree,
+            changes_tree,
+            changes: None,
+            commit_changes: HashMap::new(),
+            selection: 0,
+            push_tags,
+            tag_mode,
+            tag_mode_width,
+            show_details: jolt_settings::ProjectProperties::get(&root_for_settings, SHOW_DETAILS_KEY).and_then(|value| value.as_bool()).unwrap_or(true),
+            details: None,
+            details_refs: Default::default(),
+            details_viewport: Rc::new(Cell::new((0., 0.))),
+            details_scroll: ScrollHandle::new(),
+        };
+        dialog.rebuild(cx);
+        // `PushController.highlightNodeOrFirst`: with no files preselected, the repository's row.
+        dialog.tree.update(cx, |tree, cx| tree.select(Some(PushNode::Repository), cx));
+        dialog.load_commits(cx);
+        dialog
+    }
+
+    /// `PushLog.getPreferredFocusedComponent`: the tree.
+    pub fn focus(&self, cx: &App) -> gpui::FocusHandle {
+        use gpui::Focusable as _;
+        self.tree.focus_handle(cx)
+    }
+
+    /// The log and the options panel under it, edge to edge in the dialog.
+    pub fn preferred_size(&self) -> Size<f32> {
+        size(LOG_WIDTH, LOG_HEIGHT + OPTIONS_PANEL_HEIGHT)
+    }
+
+    /// `PushController.isPushAllowed`: a target to push to, in a repository with commits.
+    pub fn can_push(&self) -> bool {
+        self.target.is_some() && self.source.is_some()
+    }
+
+    /// `ForcePushAction`: allowed unless the target branch is protected.
+    pub fn can_force_push(&self) -> bool {
+        self.can_push() && self.target.as_ref().is_some_and(|target| !target.is_protected())
+    }
+
+    /// The push the dialog sets up, with the tag mode saved for next time (`GitPusher.push`).
+    pub fn request(&self, cx: &App) -> Option<PushRequest> {
+        let (source, target) = (self.source.clone()?, self.target.clone()?);
+        let tag_mode = self.push_tags.then(|| TAG_MODES[self.tag_mode.read(cx).selected()].1.to_owned());
+        let saved = tag_mode.clone().map_or(serde_json::Value::Null, serde_json::Value::from);
+        jolt_settings::ProjectProperties::set(&self.root, TAG_MODE_KEY, saved);
+        Some(PushRequest {
+            set_upstream: target.new_branch && !self.tracked,
+            expected_hash: self.remote_hash.clone().unwrap_or_default(),
+            source,
+            target,
+            tag_mode,
+        })
+    }
+
+    /// `PushController.loadCommitsFromMap`: the outgoing commits, read in the background.
+    fn load_commits(&mut self, cx: &mut Context<Self>) {
+        let (Some(source), Some(target)) = (self.source.clone(), self.target.clone()) else { return };
+        let repository = self.repository.clone();
+        let task = cx.background_spawn(async move {
+            repository.outgoing_commits(&format!("refs/heads/{source}"), &format!("refs/remotes/{}", target.remote_branch()), &target.remote, target.new_branch)
+        });
+        cx.spawn(async move |this, cx| {
+            let commits = task.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.commits = Some(commits);
+                this.rebuild(cx);
+                // The selected repository's row now stands for its commits.
+                if this.tree.read(cx).selected() == Some(&PushNode::Repository) {
+                    this.selection_changed(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The tree's rows: the repository, with its commits once loaded, up to the visible count and
+    /// "..." for more (`PushController.addMoreCommitsNode`); a single repository is expanded, as it
+    /// counts as checked.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let mut children: Vec<TreeNode<PushNode>> = Vec::new();
+        if let Some(commits) = &self.commits {
+            children.extend((0..commits.len().min(self.visible)).map(|index| TreeNode::leaf(PushNode::Commit(index))));
+            if commits.len() > self.visible {
+                children.push(TreeNode::leaf(PushNode::More));
+            }
+        }
+        let root = if children.is_empty() { TreeNode::leaf(PushNode::Repository) } else { TreeNode::branch(PushNode::Repository, children) };
+        self.tree.update(cx, |tree, cx| {
+            tree.set_roots(vec![root], cx);
+            tree.set_expanded(PushNode::Repository, true, cx);
+        });
+        cx.notify();
+    }
+
+    /// The "..." row shows twice as many commits (`PushController.loadMore`).
+    fn show_more(&mut self, cx: &mut Context<Self>) {
+        self.visible *= 2;
+        self.rebuild(cx);
+    }
+
+    /// `PushLog.onSelectionChanges`: the selected commits' changes, merged, in the browser; the
+    /// repository row stands for all its commits.
+    fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        self.selection += 1;
+        let generation = self.selection;
+        let commits = self.commits.clone().unwrap_or_default();
+        // `collectSelectedCommitNodes`: the commits oldest first.
+        let selected: Vec<Commit> = match self.tree.read(cx).selected() {
+            Some(PushNode::Repository) => commits.iter().rev().cloned().collect(),
+            Some(PushNode::Commit(index)) => commits.get(*index).cloned().into_iter().collect(),
+            _ => Vec::new(),
+        };
+        self.load_details(cx);
+        if selected.is_empty() {
+            self.show_changes(None, cx);
+            return;
+        }
+        let missing: Vec<String> = selected.iter().map(|commit| commit.hash.clone()).filter(|hash| !self.commit_changes.contains_key(hash)).collect();
+        let repository = self.repository.clone();
+        let task = cx.background_spawn(async move {
+            missing.into_iter().map(|hash| (repository.commit_changes(&hash).unwrap_or_default(), hash)).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let loaded = task.await;
+            this.update(cx, |this, cx| {
+                for (changes, hash) in loaded {
+                    this.commit_changes.insert(hash, changes);
+                }
+                if this.selection != generation {
+                    return;
+                }
+                let changes: Vec<Change> =
+                    selected.iter().flat_map(|commit| this.commit_changes.get(&commit.hash).cloned().unwrap_or_default()).collect();
+                this.show_changes(Some(zip_changes(changes)), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `PushLog.updateDetailsPanel`: the details of a single selected commit, else none.
+    fn load_details(&mut self, cx: &mut Context<Self>) {
+        let generation = self.selection;
+        let commit = match self.tree.read(cx).selected() {
+            Some(PushNode::Commit(index)) => self.commits.as_ref().and_then(|commits| commits.get(*index)).cloned(),
+            _ => None,
+        };
+        self.details = None;
+        let Some(commit) = commit else { return };
+        let repository = self.repository.clone();
+        let hash = commit.hash.clone();
+        let task = cx.background_spawn(async move { repository.commit_details(&hash) });
+        cx.spawn(async move |this, cx| {
+            let Ok(git) = task.await else { return };
+            this.update(cx, |this, cx| {
+                if this.selection != generation {
+                    return;
+                }
+                // `CommitPresentationUtil.buildPresentation` with no references: the message and
+                // the hash and author only.
+                this.details = Some(commit_details::Details {
+                    hash: commit.hash.clone(),
+                    author: commit.author.clone(),
+                    author_email: commit.author_email.clone(),
+                    author_time: commit.author_time,
+                    git,
+                    branches: Vec::new(),
+                    tags: Vec::new(),
+                    containing: None,
+                    containing_shown: false,
+                });
+                this.details_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `MyShowDetailsAction.setSelected`: saved for next time.
+    fn toggle_details(&mut self, cx: &mut Context<Self>) {
+        self.show_details = !self.show_details;
+        jolt_settings::ProjectProperties::set(&self.root, SHOW_DETAILS_KEY, self.show_details.into());
+        cx.notify();
+    }
+
+    /// The commit's details (`CommitDetailsPanel`, no references set) straight in a scroll pane's
+    /// viewport, laid out for its width and stretched to its height.
+    fn render_details(&self, details: &commit_details::Details, window: &Window, cx: &App) -> AnyElement {
+        let measured = self.details_viewport.clone();
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let viewport = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                if measured.get() != viewport {
+                    measured.set(viewport);
+                    jolt_ui::refresh_after_draw(window, cx);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let (width, height) = self.details_viewport.get();
+        let (panel, _) = commit_details::render_in(details, &self.details_refs, width, Some(height), false, window, cx);
+        div()
+            .relative()
+            .size_full()
+            .child(div().id("push-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel))
+            .child(measure)
+            .into_any_element()
+    }
+
+    /// The browser's tree of `changes`, or its empty text without commits: "No commits selected",
+    /// or "No differences" when they change nothing.
+    fn show_changes(&mut self, changes: Option<Vec<Change>>, cx: &mut Context<Self>) {
+        let nodes = changes.as_ref().map(|changes| stage_tree::commit_changes(changes, &self.module, &self.root_name));
+        let roots = nodes.as_deref().map(stage_tree::tree_nodes).unwrap_or_default();
+        let empty: SharedString = if changes.is_some() { "No differences".into() } else { "No commits selected".into() };
+        self.changes = nodes;
+        self.changes_tree.update(cx, |tree, cx| {
+            tree.set_roots(roots, cx);
+            tree.expand_all(cx);
+            tree.set_empty_text(Some(empty), cx);
+        });
+        cx.notify();
+    }
+
+    fn render_row(&self, row: &TreeRow<PushNode>, state: CellState, window: &Window, cx: &App) -> AnyElement {
+        // `BasicTreeUI.getRowX` with the root hidden and no root handles: a level's indent for each
+        // level below the top.
+        let theme = cx.theme();
+        let indent = (tree::left_child_indent(theme) + tree::right_child_indent(theme)) as f32;
+        let x = (row.depth.saturating_sub(1)) as f32 * indent;
+        let foreground = tree::foreground(theme);
+        let cell = match &row.id {
+            PushNode::Repository => return self.render_repository(x, state, window, cx),
+            // `CommitNode.render`: three spaces and the subject.
+            PushNode::Commit(index) => {
+                let subject = self.commits.as_ref().and_then(|commits| commits.get(*index)).map(|commit| commit.subject.clone()).unwrap_or_default();
+                ColoredCell::new(state.row_height).ipad(0., 0.).append(Fragment::new(format!("   {subject}"), foreground))
+            }
+            // `PushController.addMoreCommitsNode`: a link to show more.
+            PushNode::More => ColoredCell::new(state.row_height).ipad(0., 0.).append(Fragment::new("   ...", link_color(state.selected, theme)).underline(state.selected)),
+        };
+        div().size_full().pl(px(x)).child(cell).into_any_element()
+    }
+
+    /// `SingleRepositoryNode.render`: the source, the arrow, then the target panel's remote and
+    /// branch as links (`GitPushTargetPanel.render`), with "New" at the right for a new branch.
+    fn render_repository(&self, x: f32, state: CellState, window: &Window, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let foreground = tree::foreground(theme);
+        let link = link_color(state.selected, theme);
+        let mut fragments = vec![
+            Fragment::new(" ", foreground),
+            Fragment::new(self.source.clone().unwrap_or_default(), foreground),
+            // `RepositoryWithBranchPanel.getArrow`: `UIUtil.rightArrow` between spaces.
+            Fragment::new(" \u{2192} ", foreground),
+        ];
+        let error = theme.color_or("Label.errorForeground", 0xF57E84);
+        match &self.target {
+            Some(target) => {
+                fragments.push(Fragment::new(target.remote.clone(), link).underline(state.selected));
+                fragments.push(Fragment::new(" : ", foreground));
+                fragments.push(Fragment::new(target.branch.clone(), link).underline(state.selected));
+            }
+            // `GitPushTargetPanel`: "Define remote" without remotes, else the error.
+            None if !self.has_remotes => fragments.push(Fragment::new("Define remote", link).underline(state.selected)),
+            None => fragments.push(Fragment::new("Cannot push", error)),
+        }
+        let text_end = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(&fragments, window, cx);
+        let label = self.target.as_ref().filter(|target| target.new_branch).map(|_| {
+            // `BranchLabels`: `RelativeFont.TINY.small()`, three steps smaller than the tree's font.
+            let size = theme.ui_font_size / RELATIVE_FONT_MULTIPLIER.powi(3);
+            let (fg, bg) = if state.selected {
+                let selection = theme.color_or("Tree.selectionForeground", 0xD1D3D9);
+                (selection, selection.opacity(30. / 255.))
+            } else {
+                (gpui::rgb(0x6BA65D).into(), gpui::rgb(0x313B32).into())
+            };
+            let icon = TextIcon::new("New", size, fg, bg).insets(LABEL_INSETS).round(LABEL_ROUND);
+            let height = icon.icon_size(window, cx).height;
+            div()
+                .absolute()
+                .left(px(text_end + ICON_TEXT_GAP))
+                .top(px(((state.row_height - height) / 2.).floor()))
+                .child(icon)
+        });
+        div()
+            .relative()
+            .size_full()
+            .pl(px(x))
+            .child(ColoredCell::new(state.row_height).ipad(REPOSITORY_IPAD, REPOSITORY_IPAD).append_all(fragments))
+            .children(label)
+            .into_any_element()
+    }
+
+    /// The south panel's options (`createSouthOptionsPanel` with `GitPushOptionsPanel`): the check
+    /// box, then the tag mode it enables.
+    pub fn options_width(&self, window: &Window, cx: &App) -> f32 {
+        OPTIONS_LEFT + CheckBox::width(PUSH_TAGS, window, cx) + TAGS_STRUT + self.tag_mode_width
+    }
+
+    pub fn render_options(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        div()
+            .flex_none()
+            .h(px(jolt_ui::button::HEIGHT))
+            .pl(px(OPTIONS_LEFT))
+            .flex()
+            .items_center()
+            .child(CheckBox::new("push-tags", PUSH_TAGS, self.push_tags).on_toggle(move |checked, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.push_tags = checked;
+                    this.tag_mode.update(cx, |combo, cx| combo.set_enabled(checked, cx));
+                    cx.notify();
+                })
+                .ok();
+            }))
+            .child(div().flex_none().w(px(TAGS_STRUT)))
+            .child(div().flex_none().w(px(self.tag_mode_width)).child(self.tag_mode.clone()))
+            .into_any_element()
+    }
+
+    /// `PushLogChangesBrowser`: its toolbar (Show Diff, Group By, Jump to Source, Show Details;
+    /// Expand All and Collapse All at the right) over its tree.
+    fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.color_or("Borders.color", 0x26282C);
+        let (has_rows, change_selected) = {
+            let tree = self.changes_tree.read(cx);
+            (!tree.rows().is_empty(), matches!(tree.selected(), Some(NodeId::File(..))))
+        };
+        let has_changes = self.changes.as_ref().is_some_and(|nodes| !nodes.is_empty());
+        let single_commit = matches!(self.tree.read(cx).selected(), Some(PushNode::Commit(_)));
+        let expand = cx.weak_entity();
+        let collapse = cx.weak_entity();
+        let toggle = cx.weak_entity();
+        let toolbar = ActionToolbar::new("push-changes-toolbar")
+            .height(TOOLBAR_HEIGHT)
+            .button(ActionButton::new("push-diff", "expui/vcs/diff.svg").disabled(!(change_selected || has_changes)))
+            .separator()
+            // `ChangesView.GroupBy`, a popup group.
+            .button(ActionButton::new("push-group-by", "expui/general/show.svg").dropdown(true))
+            .button(ActionButton::new("push-edit-source", "expui/general/edit.svg").disabled(!change_selected))
+            .separator()
+            // `MyShowDetailsAction`: on by default (`PushSettings.SHOW_DETAILS_PANEL`), enabled for one
+            // selected commit.
+            .button(
+                ActionButton::new("push-show-details", "expui/general/previewHorizontally.svg")
+                    .pushed(self.show_details, jolt_ui::current_theme::action_button::pressed_background(theme), gpui::transparent_black())
+                    .disabled(!single_commit)
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |this, cx| this.toggle_details(cx)).ok();
+                    }),
+            )
+            .spacer()
+            .button(ActionButton::new("push-expand", general::EXPAND_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
+                expand.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.expand_all(cx))).ok();
+            }))
+            .button(ActionButton::new("push-collapse", general::COLLAPSE_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
+                collapse.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
+            }));
+        // `hideViewerBorder`: the scroll pane keeps only its top line.
+        let browser = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.changes_tree.clone()));
+        // The details under the changes while they show for one commit.
+        match self.details.as_ref().filter(|_| self.show_details && single_commit) {
+            Some(details) => {
+                Splitter::new("push-details-splitter", true, DETAILS_PROPORTION, browser, self.render_details(details, window, cx)).into_any_element()
+            }
+            None => browser.into_any_element(),
+        }
+    }
+}
+
+impl Render for PushDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().color_or("Borders.color", 0x26282C);
+        let changes = self.render_changes(window, cx);
+        // `PushLog`: the splitter over a line at its bottom (`SideBorder.BOTTOM`), then the empty
+        // options panel.
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(LOG_HEIGHT))
+                    .border_b_1()
+                    .border_color(border)
+                    .child(Splitter::new("push-log-splitter", false, TREE_PROPORTION, self.tree.clone(), changes)),
+            )
+            .child(div().flex_none().h(px(OPTIONS_PANEL_HEIGHT)))
+    }
+}
+
+/// The height of a row (`setRowHeight(0)`): the renderer's, its font's height or the icons' 16,
+/// inside its 1 pixel border (`SimpleColoredComponent.computePreferredSize`).
+fn row_height(cx: &App) -> f32 {
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+    (metrics.height as f32).max(jolt_ui::colored_text::ICON_SIZE) + 2. * TEXT_BORDER
+}
+
+/// A target panel link (`VcsLinkedTextComponent.render`): `LINK_ATTRIBUTES` in a selected row,
+/// else `SYNTHETIC_ATTRIBUTES`.
+fn link_color(selected: bool, theme: &jolt_ui::Theme) -> gpui::Hsla {
+    if selected { theme.color_or("Link.activeForeground", 0x71A1FE) } else { gpui::rgb(SYNTHETIC_BLUE).into() }
+}
+
+/// `CommittedChangesTreeBrowser.zipChanges`: the changes of commits in order, each file's chained
+/// into one from its first state to its last, a file added then deleted dropped, deletions placed
+/// by their old path.
+fn zip_changes(changes: Vec<Change>) -> Vec<Change> {
+    // Keyed by the path after the change (none for a deletion), in insertion order.
+    let mut keys: Vec<Option<PathBuf>> = Vec::new();
+    let mut map: HashMap<Option<PathBuf>, Vec<(Option<PathBuf>, Option<PathBuf>)>> = HashMap::new();
+    let put = |keys: &mut Vec<Option<PathBuf>>, map: &mut HashMap<_, Vec<_>>, key: Option<PathBuf>, value| {
+        if !map.contains_key(&key) {
+            keys.push(key.clone());
+        }
+        map.entry(key).or_default().push(value);
+    };
+    for change in changes {
+        let before = (change.status != FileStatus::Added).then(|| change.old_path.clone().unwrap_or_else(|| change.path.clone()));
+        let after = (change.status != FileStatus::Deleted).then(|| change.path.clone());
+        let Some(before_path) = before.clone() else {
+            put(&mut keys, &mut map, after.clone(), (before, after));
+            continue;
+        };
+        let bucket = map.get_mut(&Some(before_path)).filter(|bucket| !bucket.is_empty());
+        let Some(bucket) = bucket else {
+            put(&mut keys, &mut map, after.clone(), (before, after));
+            continue;
+        };
+        let (old_before, _) = bucket.remove(0);
+        if old_before.is_some() || after.is_some() {
+            put(&mut keys, &mut map, after.clone(), (old_before, after));
+        }
+    }
+    // Deletions go under their old path.
+    if let Some(deleted) = map.remove(&None) {
+        keys.retain(Option::is_some);
+        for (before, after) in deleted {
+            put(&mut keys, &mut map, before.clone(), (before, after));
+        }
+    }
+    keys.into_iter()
+        .flat_map(|key| map.remove(&key).unwrap_or_default())
+        .filter_map(|(before, after)| match (before, after) {
+            (None, Some(path)) => Some(Change { path, status: FileStatus::Added, old_path: None }),
+            (Some(path), None) => Some(Change { path, status: FileStatus::Deleted, old_path: None }),
+            (Some(before), Some(path)) => {
+                let old_path = (before != path).then_some(before);
+                Some(Change { path, status: FileStatus::Modified, old_path })
+            }
+            (None, None) => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(path: &str, status: FileStatus, old: Option<&str>) -> Change {
+        Change { path: path.into(), status, old_path: old.map(PathBuf::from) }
+    }
+
+    #[test]
+    fn zipped_changes_chain_each_file() {
+        let zipped = zip_changes(vec![
+            change("a", FileStatus::Added, None),
+            change("b", FileStatus::Modified, None),
+            change("a", FileStatus::Modified, None),
+            change("c", FileStatus::Modified, Some("b")),
+            change("d", FileStatus::Added, None),
+            change("d", FileStatus::Deleted, None),
+        ]);
+        assert_eq!(zipped, vec![change("a", FileStatus::Added, None), change("c", FileStatus::Modified, Some("b"))]);
+    }
+
+    #[test]
+    fn default_target_prefers_the_tracked_branch() {
+        let local = |name: &str, upstream: Option<(&str, &str)>| Ref {
+            name: name.into(),
+            kind: RefKind::LocalBranch,
+            target: String::new(),
+            upstream: upstream.map(|(r, u)| (r.into(), u.into())),
+        };
+        let remote = |name: &str| Ref { name: name.into(), kind: RefKind::RemoteBranch, target: String::new(), upstream: None };
+        let refs = vec![local("main", Some(("origin", "origin/trunk"))), local("x", None), remote("origin/x")];
+        let remotes = vec!["upstream".to_owned(), "origin".to_owned()];
+        let tracked = PushTarget::default_for("main", &refs, &remotes).unwrap();
+        assert_eq!((tracked.remote.as_str(), tracked.branch.as_str(), tracked.new_branch), ("origin", "trunk", false));
+        let existing = PushTarget::default_for("x", &refs, &remotes).unwrap();
+        assert!(!existing.new_branch);
+        let new = PushTarget::default_for("y", &refs, &remotes).unwrap();
+        assert!(new.new_branch && new.remote == "origin");
+        assert!(tracked.is_protected() == false && PushTarget { remote: "o".into(), branch: "main".into(), new_branch: false }.is_protected());
+    }
+}

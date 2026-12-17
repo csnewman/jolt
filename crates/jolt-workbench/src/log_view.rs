@@ -511,6 +511,7 @@ impl GitLogView {
             branches: branches.iter().map(details_ref).collect(),
             tags: tags.iter().map(details_ref).collect(),
             containing: Some(self.containing_branches(row)),
+            containing_shown: true,
         }
     }
 
@@ -1310,7 +1311,7 @@ fn hovered_background(hovered: Option<Hsla>, background: Hsla) -> Hsla {
 /// `DateFormatUtil.formatPrettyDateTime`: moments or minutes ago, today or yesterday with the
 /// time, else the date and time.
 /// A commit's file icon: by name, as its file may be gone; plain text when the type is unknown.
-fn commit_file_icon(path: &Path) -> &'static str {
+pub(crate) fn commit_file_icon(path: &Path) -> &'static str {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let icon_path = crate::project_view::file_icon(&name);
     if icon_path == jolt_ui::icons::file_types::ANY_TYPE { jolt_ui::icons::file_types::TEXT } else { icon_path }

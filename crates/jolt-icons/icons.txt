@@ -161,3 +161,4 @@ platform/icons/src/expui/status/info.svg
 platform/icons/src/expui/status/warning.svg
 platform/icons/src/expui/status/error.svg
 platform/icons/src/expui/general/chevronUp.svg
+platform/icons/src/expui/general/previewHorizontally.svg

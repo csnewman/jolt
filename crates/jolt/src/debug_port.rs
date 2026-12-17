@@ -347,7 +347,19 @@ mod fake_key {
                 others
             };
             let nil: *mut AnyObject = std::ptr::null_mut();
-            for other in resigned {
+            // Only windows still open: one faked before may have closed and been freed.
+            let open: HashSet<usize> = {
+                let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+                let windows: *mut AnyObject = msg_send![app, windows];
+                let count: usize = msg_send![windows, count];
+                (0..count)
+                    .map(|index| {
+                        let window: *mut AnyObject = msg_send![windows, objectAtIndex: index];
+                        window as usize
+                    })
+                    .collect()
+            };
+            for other in resigned.into_iter().filter(|other| open.contains(other)) {
                 let delegate: *mut AnyObject = msg_send![other as *mut AnyObject, delegate];
                 if !delegate.is_null() {
                     let _: () = msg_send![delegate, windowDidResignKey: nil];
