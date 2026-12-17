@@ -303,3 +303,14 @@ be rediscovered.
 - **Jolt:** `jolt_ui::name_matcher` matches on UTF-16 units the same way, reporting fragments as
   character indexes.
 - **Fork:** match on code points.
+
+## Editing
+
+### Sort Lines compares UTF-16 code units
+
+- **IntelliJ** uses Java's natural string order in `SortLinesAction.java` (`Arrays.parallelSort`).
+  Supplementary characters therefore sort before BMP characters from U+E000 onwards. For example,
+  a line starting with 😀 sorts before one starting with a fullwidth A (Ａ).
+- **Jolt** compares `encode_utf16()` iterators in `jolt_editor::line_actions::permute` to keep that order.
+- **Fork** could use Rust's string ordering for Unicode scalar order, or offer a natural sort option
+  for lists containing numbers.

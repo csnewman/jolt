@@ -192,6 +192,13 @@ mod tests {
     }
 
     #[test]
+    fn sort_uses_java_string_order() {
+        let doc = Document::from_text("Ａ\n😀");
+        let sort = permute(&doc, pos(0, 0), None, true).unwrap();
+        assert_eq!(result(doc, sort), ("😀\nＡ".into(), pos(1, 0), None));
+    }
+
+    #[test]
     fn reverse_reselects_whole_lines_only() {
         let doc = Document::from_text("abc\r\nb\r\nc");
         assert!(permutation_range(&doc, Some((pos(0, 0), pos(1, 0)))).is_none());
