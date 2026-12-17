@@ -146,7 +146,13 @@ be rediscovered.
   manager spaces and sizes components by its own rules, so spacing differs from dialog to dialog.
 - **Jolt:** `form_layout` follows the UI DSL. The Pull and Merge dialogs reproduce MigLayout's gaps
   (`git_options::GAP`). The Branches popup reproduces GridBag's integer centring (`branches_popup`).
-  `GridLayoutManager` is being ported for the GUI Designer dialogs.
+  `jolt_ui::grid_layout_manager` ports `GridLayoutManager` for the GUI Designer dialogs, quirks
+  included:
+  - row and column stretches are ignored (always 1);
+  - a component's own maximum size is ignored (only the constraints' counts);
+  - below the minimum size, cells don't shrink and items spill outside the container;
+  - a nested grid laid out with its parent (`useParentLayout`) adds a gap after every cell it
+    spans and ignores its own place inside the cell.
 - **Fork:** rebuild these dialogs on `form_layout`, with one spacing configuration, and drop the
   older layout managers.
 
