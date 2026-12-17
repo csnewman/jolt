@@ -9,8 +9,7 @@
 //! The status bar: breadcrumbs of the open file on the left, text widgets on the right.
 
 use gpui::{
-    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, div, prelude::FluentBuilder as _, px,
+    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::status_bar;
 use jolt_ui::icons::{general, nodes};
@@ -146,11 +145,5 @@ fn widget(index: usize, text: SharedString, height: i32, metrics: &FontMetrics, 
 
 /// Single-line text placed so its baseline is `baseline` pixels below the top of its row.
 fn text_at_baseline(text: SharedString, baseline: i32, metrics: &FontMetrics) -> impl IntoElement {
-    div()
-        .flex_none()
-        .whitespace_nowrap()
-        .mt(metrics.top_for_baseline(baseline))
-        .line_height(metrics.line_height())
-        .child(text)
+    div().flex_none().whitespace_nowrap().mt(metrics.top_for_baseline(baseline)).line_height(metrics.line_height()).child(text)
 }
-

@@ -13,7 +13,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled, Window, div, px, size};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled,
+    Window, div, px, size,
+};
 use jolt_editor::{Document, Editor};
 use jolt_git::{RefKind, Repository};
 use jolt_ui::combo_box::ComboBox;
@@ -269,14 +272,7 @@ impl MergeDialog {
                     .right_0()
                     .top(px(label_height + GAP))
                     .h(px(MESSAGE_MIN_HEIGHT))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset(px(MESSAGE_BORDER))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border),
-                    )
+                    .child(div().absolute().inset(px(MESSAGE_BORDER)).rounded(px(4.)).border_1().border_color(border))
                     .child(div().absolute().inset(px(MESSAGE_INSET)).child(self.message.clone())),
             )
             .into_any_element()
@@ -288,9 +284,12 @@ impl Render for MergeDialog {
         let error = self.validating.then(|| self.validation(cx)).flatten();
         show_branch_error(&self.branch, error, &self.tooltip, self.branch_origin.get(), window, cx);
         let tags_top = ROW_HEIGHT + GAP;
-        let tags = (!self.options.chosen.is_empty()).then(|| self.options.render_tags(|this: &mut Self| &mut this.options, tags_top, window, cx));
-        let message =
-            self.options.contains(MergeOption::CommitMessage).then(|| self.render_message(ROW_HEIGHT + self.options.tags_height() + GAP, cx));
+        let tags =
+            (!self.options.chosen.is_empty()).then(|| self.options.render_tags(|this: &mut Self| &mut this.options, tags_top, window, cx));
+        let message = self
+            .options
+            .contains(MergeOption::CommitMessage)
+            .then(|| self.render_message(ROW_HEIGHT + self.options.tags_height() + GAP, cx));
         div()
             .size_full()
             .relative()

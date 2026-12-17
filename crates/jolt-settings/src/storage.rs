@@ -73,8 +73,7 @@ pub fn load(cx: &mut App) {
             if let Some(weight) = editor.get("boldWeight").and_then(Value::as_f64) {
                 theme.editor_bold_weight = gpui::FontWeight(weight as f32);
             }
-            theme.editor_fallback =
-                editor.get("fallback").and_then(Value::as_str).map(|family| SharedString::from(family.to_owned()));
+            theme.editor_fallback = editor.get("fallback").and_then(Value::as_str).map(|family| SharedString::from(family.to_owned()));
             if let Some(Value::Array(features)) = editor.get("characterVariants") {
                 theme.editor_features = features.iter().filter_map(Value::as_str).map(str::to_owned).collect();
             }
@@ -216,10 +215,7 @@ pub fn save(cx: &App) {
     );
     let custom = theme.ui_font_family.as_ref() != jolt_ui::fonts::UI_FONT_FAMILY || theme.ui_font_size != px(13.);
     if custom {
-        options.insert(
-            "uiFont".into(),
-            json!({ "family": theme.ui_font_family.as_ref(), "size": f32::from(theme.ui_font_size) }),
-        );
+        options.insert("uiFont".into(), json!({ "family": theme.ui_font_family.as_ref(), "size": f32::from(theme.ui_font_size) }));
     }
     let appearance = cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default();
     options.insert("appearance".into(), Value::Object(appearance.to_json()));

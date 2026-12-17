@@ -31,10 +31,8 @@ pub const MAIN_MENU: &str = "MainMenu";
 struct Upstream;
 
 /// Descriptors read first, so their groups take the first places, as the core plugin's do.
-const CORE_DESCRIPTORS: &[&str] = &[
-    "platform/platform-impl/resources/idea/PlatformActions.xml",
-    "platform/platform-impl/resources/idea/LangActions.xml",
-];
+const CORE_DESCRIPTORS: &[&str] =
+    &["platform/platform-impl/resources/idea/PlatformActions.xml", "platform/platform-impl/resources/idea/LangActions.xml"];
 
 pub struct ActionSystem {
     pub registry: ActionRegistry,

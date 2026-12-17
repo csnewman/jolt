@@ -57,7 +57,12 @@ impl ToolbarDecorator {
 
     /// A button, `enabled` as its updater says, running `handler`
     /// (`setAddAction`, `setRemoveActionUpdater` and the like), in the order of `Buttons`.
-    pub fn button(mut self, button: DecoratorButton, enabled: bool, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn button(
+        mut self,
+        button: DecoratorButton,
+        enabled: bool,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.buttons.push((button, enabled, Some(Box::new(handler))));
         self
     }
@@ -89,7 +94,14 @@ impl RenderOnce for ToolbarDecorator {
             .flex_col()
             .border(px(BORDER))
             .border_color(border)
-            .child(div().flex_none().h(px(action_toolbar::BUTTON_HEIGHT + TOOLBAR_LINE)).border_b(px(TOOLBAR_LINE)).border_color(border).child(toolbar))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(action_toolbar::BUTTON_HEIGHT + TOOLBAR_LINE))
+                    .border_b(px(TOOLBAR_LINE))
+                    .border_color(border)
+                    .child(toolbar),
+            )
             .child(div().flex_1().min_h_0().child(self.content))
     }
 }

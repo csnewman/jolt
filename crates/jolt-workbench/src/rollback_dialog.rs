@@ -58,7 +58,8 @@ impl RollbackDialog {
         let module = project_root.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
         let name = project_root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let nodes = stage_tree::commit_changes(&changes, &module, &name);
-        let included: HashSet<PathBuf> = changes.iter().filter(|change| include.contains(&change.path)).map(|change| change.path.clone()).collect();
+        let included: HashSet<PathBuf> =
+            changes.iter().filter(|change| include.contains(&change.path)).map(|change| change.path.clone()).collect();
         let view = cx.weak_entity();
         let tree = cx.new(|cx| {
             let renderer = move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| match view.upgrade() {
@@ -71,7 +72,13 @@ impl RollbackDialog {
         // The nodes over the included files open, and the first of those files selected.
         let mut open = Vec::new();
         let mut first = None;
-        fn walk(nodes: &[stage_tree::Node], included: &HashSet<PathBuf>, path: &mut Vec<NodeId>, open: &mut Vec<NodeId>, first: &mut Option<NodeId>) {
+        fn walk(
+            nodes: &[stage_tree::Node],
+            included: &HashSet<PathBuf>,
+            path: &mut Vec<NodeId>,
+            open: &mut Vec<NodeId>,
+            first: &mut Option<NodeId>,
+        ) {
             for node in nodes {
                 if let Some(file) = &node.file
                     && included.contains(&file.path)
@@ -102,7 +109,10 @@ impl RollbackDialog {
     /// still empty (`ActionToolbarImpl` fills it after the dialog shows), one pixel tall.
     pub fn preferred_size() -> Size<f32> {
         let browser = 1. + VIEWPORT.1 + 2. * SCROLL_BORDER;
-        size(BROWSER_X + VIEWPORT.0 + 2. * SCROLL_BORDER, browser + LEGEND_GAP + LEGEND_HEIGHT + CHECKBOX_GAP + checkbox::HEIGHT + BOTTOM_GAP)
+        size(
+            BROWSER_X + VIEWPORT.0 + 2. * SCROLL_BORDER,
+            browser + LEGEND_GAP + LEGEND_HEIGHT + CHECKBOX_GAP + checkbox::HEIGHT + BOTTOM_GAP,
+        )
     }
 
     pub fn has_included(&self) -> bool {
@@ -214,16 +224,16 @@ impl Render for RollbackDialog {
                         .line_height(metrics.line_height()),
                 ),
             )
-            .child(
-                div().flex_none().mt(px(CHECKBOX_GAP)).child(
-                    CheckBox::new("delete-added", DELETE_ADDED, self.delete_added && has_added).enabled(has_added).on_toggle(move |checked, _, cx| {
+            .child(div().flex_none().mt(px(CHECKBOX_GAP)).child(
+                CheckBox::new("delete-added", DELETE_ADDED, self.delete_added && has_added).enabled(has_added).on_toggle(
+                    move |checked, _, cx| {
                         this.update(cx, |this, cx| {
                             this.delete_added = checked;
                             cx.notify();
                         })
                         .ok();
-                    }),
+                    },
                 ),
-            )
+            ))
     }
 }

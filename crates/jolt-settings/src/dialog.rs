@@ -13,9 +13,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, WeakEntity, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    ScrollHandle, Subscription, Window, actions, canvas, div, point, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, WeakEntity, Window, actions, canvas, div, point, px,
 };
 use jolt_ui::button::{Button, HelpButton};
 use jolt_ui::field_extensions::Extension;
@@ -147,7 +147,14 @@ impl SettingsDialog {
         let tree_view = cx.new(|cx| {
             // The rows are `SettingsTree.rowHeight` tall from the tree's top, the selection fills
             // them, and the renderer draws the rest.
-            let layout = TreeLayout { inset_left: 0., inset_right: 0., inset_top: 0., inset_bottom: 0., row_height: ROW_HEIGHT, ..TreeLayout::from_theme(cx) };
+            let layout = TreeLayout {
+                inset_left: 0.,
+                inset_right: 0.,
+                inset_top: 0.,
+                inset_bottom: 0.,
+                row_height: ROW_HEIGHT,
+                ..TreeLayout::from_theme(cx)
+            };
             Tree::new(layout, |_, _, _, _| div().into_any_element(), cx).style(TreeStyle::Wide).always_focused(true)
         });
         let page_scrollbar = scrollbar::for_handle(&page_scroll, cx);
@@ -176,7 +183,8 @@ impl SettingsDialog {
         };
         // The tree's renderer reads the dialog; its selection selects pages.
         let dialog_handle = cx.weak_entity();
-        tree_view.update(cx, |tree, cx| tree.set_renderer(move |row, state, window, cx| render_row(&dialog_handle, row, state, window, cx), cx));
+        tree_view
+            .update(cx, |tree, cx| tree.set_renderer(move |row, state, window, cx| render_row(&dialog_handle, row, state, window, cx), cx));
         cx.subscribe(&tree_view, |this, _, event: &TreeEvent<&'static str>, cx| match event {
             TreeEvent::SelectionChanged(Some(id)) => this.select(id, cx),
             TreeEvent::ExpansionChanged(_) => cx.notify(),
@@ -218,12 +226,7 @@ impl SettingsDialog {
         }
         let project_level = project || node.project_level;
         let expanded = !node.children.is_empty() && (filtering || self.tree_view.read(cx).is_expanded(&node.id));
-        rows.push(Row {
-            id: node.id,
-            name: node.name.clone().into(),
-            depth,
-            project_level,
-        });
+        rows.push(Row { id: node.id, name: node.name.clone().into(), depth, project_level });
         if expanded {
             for child in &node.children {
                 self.push_rows(child, depth + 1, hits, filtering && name_hit, project_level, rows, cx);
@@ -307,9 +310,8 @@ impl SettingsDialog {
         let shown = rows.iter().any(|row| row.id == self.selected);
         if !filter.is_empty() && !is_hit && (inserted || !shown) {
             let by_name = rows.iter().find(|row| self.node(row.id).is_some_and(|node| hits.name_hit(node)));
-            let by_content = || {
-                rows.iter().find(|row| hits.content.contains(row.id) && self.node(row.id).is_some_and(|node| !node.is_group))
-            };
+            let by_content =
+                || rows.iter().find(|row| hits.content.contains(row.id) && self.node(row.id).is_some_and(|node| !node.is_group));
             if let Some(row) = by_name.or_else(by_content) {
                 let id = row.id;
                 self.select(id, cx);
@@ -511,7 +513,13 @@ impl Hits<'_> {
 /// A row of the tree (`SettingsTreeView.MyRenderer`), which spans the row: the expand control
 /// and the name after the margin and the depth's indent, the top level in bold, and the project
 /// level's icon at the right end.
-fn render_row(dialog: &WeakEntity<SettingsDialog>, row: &TreeRow<&'static str>, state: CellState, _: &mut Window, cx: &mut App) -> AnyElement {
+fn render_row(
+    dialog: &WeakEntity<SettingsDialog>,
+    row: &TreeRow<&'static str>,
+    state: CellState,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let Some(dialog) = dialog.upgrade() else { return div().into_any_element() };
     let this = dialog.read(cx);
     let Some(node) = this.node(row.id) else { return div().into_any_element() };
@@ -555,11 +563,20 @@ fn render_row(dialog: &WeakEntity<SettingsDialog>, row: &TreeRow<&'static str>, 
                 .child(icon("expui/general/projectConfigurable.svg").size(px(9.))),
         );
     }
-    item.child(text_at(x + RENDERER_INSET + 16. + ICON_GAP + 1., baseline, node.name.clone(), weight, text, &metrics, cx)).into_any_element()
+    item.child(text_at(x + RENDERER_INSET + 16. + ICON_GAP + 1., baseline, node.name.clone(), weight, text, &metrics, cx))
+        .into_any_element()
 }
 
 /// Text placed by its baseline, in the UI font.
-fn text_at(x: f32, baseline: i32, text: impl Into<SharedString>, weight: FontWeight, color: gpui::Hsla, metrics: &FontMetrics, cx: &App) -> gpui::Div {
+fn text_at(
+    x: f32,
+    baseline: i32,
+    text: impl Into<SharedString>,
+    weight: FontWeight,
+    color: gpui::Hsla,
+    metrics: &FontMetrics,
+    cx: &App,
+) -> gpui::Div {
     let theme = cx.theme();
     div()
         .absolute()
@@ -610,7 +627,8 @@ impl Render for SettingsDialog {
                 range.content > range.viewport
             };
             let project = if row.project_level { ICON_GAP + 9. } else { 0. };
-            let row_width = MARGIN + INDENT * (row.depth - 1) as f32 + RENDERER_INSET + 16. + ICON_GAP + 1. + text + 1. + project + RENDERER_INSET;
+            let row_width =
+                MARGIN + INDENT * (row.depth - 1) as f32 + RENDERER_INSET + 16. + ICON_GAP + 1. + text + 1. + project + RENDERER_INSET;
             // A shown scroll bar's width counts too.
             let bar = if bar_shown { f32::from(scrollbar::THICKNESS) } else { 0. };
             self.tree_min_width = self.tree_min_width.max((row_width + bar).min(MAX_ROW_WIDTH).ceil());
@@ -638,39 +656,30 @@ impl Render for SettingsDialog {
                     .flex()
                     .child(self.render_left(rows, left_width, window, cx))
                     .child(div().w(px(1.)).h_full().flex_none().bg(border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(self.render_banner(window, cx))
-                            .child({
-                                // The page is as wide as the viewport, or as its panel prefers when
-                                // that is wider, and then scrolls sideways (`JBScrollPane`); an
-                                // opaque bar takes its room from the viewport while it shows.
-                                let bar_room = if self.page_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
-                                let viewport = width - left_width - 1. - f32::from(bar_room);
-                                let preferred = self.pages.get(self.selected).map_or(0., |page| match page.margin() {
-                                    crate::pages::Margin::Dsl => page.preferred_width(cx) + 2. * PAGE_SIDE,
-                                    crate::pages::Margin::None => 0.,
-                                });
-                                let page_width = viewport.max(preferred);
-                                let page = div().w(px(page_width)).child(self.render_page(page_width, cx));
-                                scrollbar::scroll_pane(
-                                    "settings-page",
-                                    page,
-                                    &self.page_scroll,
-                                    &self.page_scrollbar,
-                                    &self.page_horizontal_scrollbar,
-                                    cx,
-                                )
-                                .flex_1()
-                                .min_h_0()
-                                .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
-                            }),
-                    ),
+                    .child(div().flex_1().h_full().min_w_0().flex().flex_col().child(self.render_banner(window, cx)).child({
+                        // The page is as wide as the viewport, or as its panel prefers when
+                        // that is wider, and then scrolls sideways (`JBScrollPane`); an
+                        // opaque bar takes its room from the viewport while it shows.
+                        let bar_room = if self.page_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+                        let viewport = width - left_width - 1. - f32::from(bar_room);
+                        let preferred = self.pages.get(self.selected).map_or(0., |page| match page.margin() {
+                            crate::pages::Margin::Dsl => page.preferred_width(cx) + 2. * PAGE_SIDE,
+                            crate::pages::Margin::None => 0.,
+                        });
+                        let page_width = viewport.max(preferred);
+                        let page = div().w(px(page_width)).child(self.render_page(page_width, cx));
+                        scrollbar::scroll_pane(
+                            "settings-page",
+                            page,
+                            &self.page_scroll,
+                            &self.page_scrollbar,
+                            &self.page_horizontal_scrollbar,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
+                    })),
             )
             .child(div().h(px(1.)).w_full().flex_none().bg(border))
             .child(self.render_buttons(cx))
@@ -944,11 +953,7 @@ impl SettingsDialog {
             .child(div().flex_1())
             .child(Button::new("cancel", "Cancel").on_click(|_, window, _| window.remove_window()))
             .child(div().w(px(6.)))
-            .child(
-                Button::new("apply", "Apply")
-                    .enabled(self.is_modified(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
-            )
+            .child(Button::new("apply", "Apply").enabled(self.is_modified(cx)).on_click(cx.listener(|this, _, _, cx| this.apply(cx))))
             .child(div().w(px(6.)))
             .child(
                 Button::new("ok", "OK")

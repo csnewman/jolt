@@ -20,15 +20,15 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, actions, canvas, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    actions, canvas, div, px,
 };
 
-use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::current_theme::tree;
 use crate::icons::general;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
+use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, icon};
 
 actions!(tree, [SelectPrevious, SelectNext, SelectFirst, SelectLast, ExpandSelected, CollapseSelected, ActivateSelected]);
@@ -205,7 +205,10 @@ pub enum TreeEvent<T> {
     /// A node expanded or collapsed: an owner that loads children lazily rebuilds the roots.
     ExpansionChanged(T),
     /// A right click on a row, selected first, or on no row (`PopupHandler`).
-    ContextMenu { id: Option<T>, position: Point<Pixels> },
+    ContextMenu {
+        id: Option<T>,
+        position: Point<Pixels>,
+    },
     /// A popup tree's leaf asked to open its next step with Right (`handleSelect(false)`); a click
     /// or Enter activates it (`handleSelect(true)`).
     Opened(T),
@@ -490,7 +493,8 @@ impl<T: TreeId> Tree<T> {
                     self.set_expanded(only.id.clone(), true, cx);
                 }
             } else {
-                let open: Vec<T> = children.iter().filter(|child| self.expanded.contains(&child.id)).map(|child| child.id.clone()).collect();
+                let open: Vec<T> =
+                    children.iter().filter(|child| self.expanded.contains(&child.id)).map(|child| child.id.clone()).collect();
                 for child in open {
                     self.set_expanded(child, false, cx);
                 }
@@ -758,22 +762,22 @@ impl<T: TreeId> Tree<T> {
                 .relative()
                 .h(px(height))
                 .w_full()
-                .child(div().absolute().left(px(SEPARATOR_INSET)).right(px(SEPARATOR_INSET)).top(px((height / 2.).floor())).h(px(1.)).bg(color))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(SEPARATOR_INSET))
+                        .right(px(SEPARATOR_INSET))
+                        .top(px((height / 2.).floor()))
+                        .h(px(1.))
+                        .bg(color),
+                )
                 .into_any_element();
         }
         let custom_control = self.custom_controls.as_ref().and_then(|control| control(&row.id));
         let selected = self.selected.as_ref() == Some(&row.id);
         let hovered = self.hovered.as_ref() == Some(&row.id);
-        let state = CellState {
-            index,
-            depth: row.depth,
-            leaf: row.leaf,
-            expanded: row.expanded,
-            selected,
-            focused,
-            hovered,
-            row_height: height,
-        };
+        let state =
+            CellState { index, depth: row.depth, leaf: row.leaf, expanded: row.expanded, selected, focused, hovered, row_height: height };
         // `DefaultTreeUI.getBackground`: the selection, or the hover where the tree paints it.
         let background = if selected {
             Some(tree::selection_background(theme, focused))
@@ -819,9 +823,8 @@ impl<T: TreeId> Tree<T> {
                             let right = (view_x + view_width - HORIZONTAL_SELECTION_OFFSET).max(renderer_right);
                             row_element.child(selection.left(px(left)).w(px((right - left).max(0.))))
                         }
-                        _ => row_element.child(
-                            selection.left(px(HORIZONTAL_SELECTION_OFFSET.min(start))).right(px(HORIZONTAL_SELECTION_OFFSET)),
-                        ),
+                        _ => row_element
+                            .child(selection.left(px(HORIZONTAL_SELECTION_OFFSET.min(start))).right(px(HORIZONTAL_SELECTION_OFFSET))),
                     }
                 }
                 TreeStyle::Wide => row_element.bg(background),
@@ -870,7 +873,10 @@ impl<T: TreeId> Tree<T> {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -921,7 +927,8 @@ impl<T: TreeId> Render for Tree<T> {
         let (vertical_shows, horizontal_shows) = (shows(&self.scrollbar), shows(&self.horizontal_scrollbar));
         let empty = self.rows.is_empty();
         let this = cx.weak_entity();
-        let status = self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, self.size, true, window, cx));
+        let status =
+            self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, self.size, true, window, cx));
         div()
             .id("tree")
             .relative()
@@ -942,7 +949,10 @@ impl<T: TreeId> Render for Tree<T> {
                 horizontal_scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             })
             // A right click below the rows.
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| this.right_mouse_down(None, event, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| this.right_mouse_down(None, event, window, cx)),
+            )
             .text_color(foreground)
             .child(
                 uniform_list(
@@ -998,7 +1008,11 @@ impl<T: TreeId> Render for Tree<T> {
             .children(status)
             // While both bars show, the vertical one stops above the horizontal one, which
             // leaves the corner between them.
-            .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false).bottom(if horizontal_shows { scrollbar::THICKNESS } else { px(0.) }))
+            .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false).bottom(if horizontal_shows {
+                scrollbar::THICKNESS
+            } else {
+                px(0.)
+            }))
             .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, vertical_shows))
     }
 }

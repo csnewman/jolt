@@ -200,9 +200,9 @@ impl PushDialog {
         let refs = repository.refs().unwrap_or_default();
         let remotes = repository.remotes().unwrap_or_default();
         let target = source.as_deref().and_then(|source| PushTarget::default_for(source, &refs, &remotes));
-        let tracked = source.as_deref().is_some_and(|source| {
-            refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == source && r.upstream.is_some())
-        });
+        let tracked = source
+            .as_deref()
+            .is_some_and(|source| refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == source && r.upstream.is_some()));
         let remote_hash = target.as_ref().and_then(|target| {
             let name = target.remote_branch();
             refs.iter().find(|r| r.kind == RefKind::RemoteBranch && r.name == name).map(|r| r.target.clone())
@@ -254,7 +254,8 @@ impl PushDialog {
         let saved_index = saved.as_deref().and_then(|argument| TAG_MODES.iter().position(|(_, a)| *a == argument));
         let push_tags = saved_index.is_some();
         let tag_mode = cx.new(|cx| {
-            let mut combo = ComboBox::new(TAG_MODES.iter().map(|(title, _)| SharedString::from(*title)).collect(), saved_index.unwrap_or(0), cx);
+            let mut combo =
+                ComboBox::new(TAG_MODES.iter().map(|(title, _)| SharedString::from(*title)).collect(), saved_index.unwrap_or(0), cx);
             combo.set_enabled(push_tags, cx);
             combo
         });
@@ -283,7 +284,9 @@ impl PushDialog {
             tag_mode,
             tag_mode_width,
             protected: cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default().protected_branches,
-            show_details: jolt_settings::ProjectProperties::get(&root_for_settings, SHOW_DETAILS_KEY).and_then(|value| value.as_bool()).unwrap_or(true),
+            show_details: jolt_settings::ProjectProperties::get(&root_for_settings, SHOW_DETAILS_KEY)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
             details: None,
             details_refs: Default::default(),
             details_viewport: Rc::new(Cell::new((0., 0.))),
@@ -339,7 +342,12 @@ impl PushDialog {
         let (Some(source), Some(target)) = (self.source.clone(), self.target.clone()) else { return };
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
-            repository.outgoing_commits(&format!("refs/heads/{source}"), &format!("refs/remotes/{}", target.remote_branch()), &target.remote, target.new_branch)
+            repository.outgoing_commits(
+                &format!("refs/heads/{source}"),
+                &format!("refs/remotes/{}", target.remote_branch()),
+                &target.remote,
+                target.new_branch,
+            )
         });
         cx.spawn(async move |this, cx| {
             let commits = task.await.unwrap_or_default();
@@ -367,7 +375,8 @@ impl PushDialog {
                 children.push(TreeNode::leaf(PushNode::More));
             }
         }
-        let root = if children.is_empty() { TreeNode::leaf(PushNode::Repository) } else { TreeNode::branch(PushNode::Repository, children) };
+        let root =
+            if children.is_empty() { TreeNode::leaf(PushNode::Repository) } else { TreeNode::branch(PushNode::Repository, children) };
         self.tree.update(cx, |tree, cx| {
             tree.set_roots(vec![root], cx);
             tree.set_expanded(PushNode::Repository, true, cx);
@@ -398,7 +407,8 @@ impl PushDialog {
             self.show_changes(None, cx);
             return;
         }
-        let missing: Vec<String> = selected.iter().map(|commit| commit.hash.clone()).filter(|hash| !self.commit_changes.contains_key(hash)).collect();
+        let missing: Vec<String> =
+            selected.iter().map(|commit| commit.hash.clone()).filter(|hash| !self.commit_changes.contains_key(hash)).collect();
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
             missing.into_iter().map(|hash| (repository.commit_changes(&hash).unwrap_or_default(), hash)).collect::<Vec<_>>()
@@ -521,11 +531,14 @@ impl PushDialog {
             PushNode::Repository => return self.render_repository(x, state, window, cx),
             // `CommitNode.render`: three spaces and the subject.
             PushNode::Commit(index) => {
-                let subject = self.commits.as_ref().and_then(|commits| commits.get(*index)).map(|commit| commit.subject.clone()).unwrap_or_default();
+                let subject =
+                    self.commits.as_ref().and_then(|commits| commits.get(*index)).map(|commit| commit.subject.clone()).unwrap_or_default();
                 ColoredCell::new(state.row_height).ipad(0., 0.).append(Fragment::new(format!("   {subject}"), foreground))
             }
             // `PushController.addMoreCommitsNode`: a link to show more.
-            PushNode::More => ColoredCell::new(state.row_height).ipad(0., 0.).append(Fragment::new("   ...", link_color(state.selected, theme)).underline(state.selected)),
+            PushNode::More => ColoredCell::new(state.row_height)
+                .ipad(0., 0.)
+                .append(Fragment::new("   ...", link_color(state.selected, theme)).underline(state.selected)),
         };
         div().size_full().pl(px(x)).child(cell).into_any_element()
     }
@@ -658,7 +671,8 @@ impl PushDialog {
         // The details under the changes while they show for one commit.
         match self.details.as_ref().filter(|_| self.show_details && single_commit) {
             Some(details) => {
-                Splitter::new("push-details-splitter", true, DETAILS_PROPORTION, browser, self.render_details(details, window, cx)).into_any_element()
+                Splitter::new("push-details-splitter", true, DETAILS_PROPORTION, browser, self.render_details(details, window, cx))
+                    .into_any_element()
             }
             None => browser.into_any_element(),
         }
@@ -675,14 +689,13 @@ impl Render for PushDialog {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(LOG_HEIGHT))
-                    .border_b_1()
-                    .border_color(border)
-                    .child(Splitter::new("push-log-splitter", false, TREE_PROPORTION, self.tree.clone(), changes)),
-            )
+            .child(div().flex_none().h(px(LOG_HEIGHT)).border_b_1().border_color(border).child(Splitter::new(
+                "push-log-splitter",
+                false,
+                TREE_PROPORTION,
+                self.tree.clone(),
+                changes,
+            )))
             .child(div().flex_none().h(px(OPTIONS_PANEL_HEIGHT)))
     }
 }

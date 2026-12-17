@@ -14,9 +14,9 @@
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
 
 use gpui::{
-    AnyElement, App, Div, Edges, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, Edges, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::{main_toolbar, run_widget, window as window_theme};
 use jolt_ui::icons::{general, run};
@@ -132,7 +132,10 @@ pub fn render(model: &MainToolbarModel, on_vcs_widget: VcsWidgetClick, window: &
                 .child(run_widget_button("run-more", general::MORE_VERTICAL, theme, |b| b.stroke(icon_color)))
                 // `InactiveStopActionPlaceholder`: an empty button as large as Stop, so the widget does
                 // not change width when something starts.
-                .child(cell(run_widget::button_insets(theme), div().w(run_widget::button_size(theme).width).h(run_widget::button_size(theme).height))),
+                .child(cell(
+                    run_widget::button_insets(theme),
+                    div().w(run_widget::button_size(theme).width).h(run_widget::button_size(theme).height),
+                )),
         )
         .child(main_toolbar_button("search-everywhere", general::SEARCH_20, theme))
         .child(main_toolbar_button("settings", general::SETTINGS_20, theme))
@@ -169,16 +172,8 @@ pub fn project_gradient(model: &MainToolbarModel, theme: &Theme) -> Option<AnyEl
             .top_0()
             .left_0()
             .size_full()
-            .child(layer().left_0().w(center_x).bg(linear_gradient(
-                90.,
-                linear_color_stop(main, 0.),
-                linear_color_stop(blended, 1.),
-            )))
-            .child(layer().left(center_x).w(length).bg(linear_gradient(
-                90.,
-                linear_color_stop(blended, 0.),
-                linear_color_stop(main, 1.),
-            )))
+            .child(layer().left_0().w(center_x).bg(linear_gradient(90., linear_color_stop(main, 0.), linear_color_stop(blended, 1.))))
+            .child(layer().left(center_x).w(length).bg(linear_gradient(90., linear_color_stop(blended, 0.), linear_color_stop(main, 1.))))
             .child(layer().left_0().w(center_x + length).bg(linear_gradient(
                 180.,
                 linear_color_stop(main.opacity(0.), 0.),
@@ -214,9 +209,8 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     const CHEVRON: i32 = 16;
     let theme = cx.theme();
     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-    let measure = |text: &str| -> i32 {
-        f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window)) as i32
-    };
+    let measure =
+        |text: &str| -> i32 { f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window)) as i32 };
     // The run configuration selector lays its text out with `GraphicsUtil.fontMetrics`, whose
     // metrics are fractional.
     let fractional_font = jolt_ui::fonts::fractional_ui_font(&theme.ui_font_family);
@@ -247,32 +241,33 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     // The selector (`RedesignedRunConfigurationSelectorButton`) wants its text's fractional width;
     // its minimum (`getMinimumSize`) keeps 5 characters and the ellipsis, by the component's
     // integer metrics. The combo widgets keep 4 and "..." (`computeTextComponentMinimumSize`).
-    let preferred: Vec<i32> = combos
+    let preferred: Vec<i32> =
+        combos.iter().enumerate().map(|(i, (text, frame))| frame + if i == selector { fractional(text) } else { measure(text) }).collect();
+    let minimum: Vec<i32> = combos
         .iter()
         .enumerate()
-        .map(|(i, (text, frame))| frame + if i == selector { fractional(text) } else { measure(text) })
-        .collect();
-    let minimum: Vec<i32> = combos.iter().enumerate().zip(&preferred).map(|((i, (text, frame)), pref)| {
-        if i == selector {
-            if text.chars().count() <= SELECTOR_MIN_LENGTH {
-                return *pref;
+        .zip(&preferred)
+        .map(|((i, (text, frame)), pref)| {
+            if i == selector {
+                if text.chars().count() <= SELECTOR_MIN_LENGTH {
+                    return *pref;
+                }
+                let kept: String = text.chars().take(SELECTOR_MIN_LENGTH).collect();
+                return pref - (measure(text) - measure(&format!("{kept}{ELLIPSIS}")));
             }
-            let kept: String = text.chars().take(SELECTOR_MIN_LENGTH).collect();
-            return pref - (measure(text) - measure(&format!("{kept}{ELLIPSIS}")));
-        }
-        if text.chars().count() <= CUT_MIN_LENGTH { *pref } else { frame + measure(&cut_prefix(text)) }
-    }).collect();
+            if text.chars().count() <= CUT_MIN_LENGTH { *pref } else { frame + measure(&cut_prefix(text)) }
+        })
+        .collect();
     let resizable: Vec<usize> = (0..combos.len()).filter(|&i| minimum[i] < preferred[i]).collect();
 
     let run_buttons = 4 * px_i(run_widget::button_size(theme).width + run_insets.left + run_insets.right);
     let icon_buttons = 2 * px_i(main_toolbar::button_size(theme) + icon_insets.left + icon_insets.right);
-    let fixed: i32 = run_buttons + px_i(run_widget::TOOLBAR_RIGHT_INSET) + icon_buttons
+    let fixed: i32 = run_buttons
+        + px_i(run_widget::TOOLBAR_RIGHT_INSET)
+        + icon_buttons
         + (0..combos.len()).filter(|i| !resizable.contains(i)).map(|i| preferred[i]).sum::<i32>();
     let toolbar_width = px_i(window.viewport_size().width) - TRAFFIC_LIGHTS_WIDTH as i32 - 4 * LAYOUT_GAP;
-    let widths = distribute(
-        toolbar_width - fixed,
-        &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>(),
-    );
+    let widths = distribute(toolbar_width - fixed, &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>());
 
     let mut shown: Vec<SharedString> = combos.iter().map(|(text, _)| SharedString::from(text.clone())).collect();
     for (slot, &i) in resizable.iter().enumerate() {
@@ -399,14 +394,7 @@ fn distribute(available: i32, components: &[(i32, i32)]) -> Vec<i32> {
 /// A toolbar component with an empty `border` around its inner area, which its hover background
 /// fills.
 fn cell(border: Edges<Pixels>, inner: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .pt(border.top)
-        .pb(border.bottom)
-        .pl(border.left)
-        .pr(border.right)
-        .child(inner)
+    div().flex().flex_none().pt(border.top).pb(border.bottom).pl(border.left).pr(border.right).child(inner)
 }
 
 /// A main toolbar combo widget (`ToolbarComboButton` with `ToolbarComboButtonUI`). Its border is
@@ -440,7 +428,8 @@ fn combo_cell_with(
 /// selection insets).
 pub fn popup_x_offset(theme: &Theme) -> Pixels {
     let left_gap = main_toolbar::icon_insets(theme).left + main_toolbar::dropdown::border_insets(theme).left;
-    let popup_left = theme.px("Popup.Selection.leftRightInset", 8) + theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8)).left;
+    let popup_left =
+        theme.px("Popup.Selection.leftRightInset", 8) + theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8)).left;
     left_gap - popup_left
 }
 
@@ -471,21 +460,20 @@ fn run_configuration_selector(theme: &Theme, text: SharedString, text_width: i32
         // `paintComponent`: the arrow at `textRect.y + (textRect.height - arrowIcon.iconHeight) / 2 + 1`,
         // the text rect being the label layout's (its top the baseline less the ascent, as tall as
         // the font's height).
-        .child(div().relative().flex_none().w(px(ARROW_ICON_SIZE as f32)).h(height).child(
-            div()
-                .absolute()
-                .top(px((baseline - metrics.ascent + (metrics.height - ARROW_ICON_SIZE) / 2 + 1) as f32))
-                .child(icon(general::CHEVRON_DOWN)),
-        ));
+        .child(
+            div().relative().flex_none().w(px(ARROW_ICON_SIZE as f32)).h(height).child(
+                div()
+                    .absolute()
+                    .top(px((baseline - metrics.ascent + (metrics.height - ARROW_ICON_SIZE) / 2 + 1) as f32))
+                    .child(icon(general::CHEVRON_DOWN)),
+            ),
+        );
     cell(run_widget::button_insets(theme), combo)
 }
 
 fn with_chevron(combo: Stateful<Div>, text: SharedString) -> Stateful<Div> {
     const BEFORE_CHEVRON_GAP: f32 = 2.;
-    combo
-        .child(div().whitespace_nowrap().child(text))
-        .child(div().w(px(BEFORE_CHEVRON_GAP)).flex_none())
-        .child(icon(general::CHEVRON_DOWN))
+    combo.child(div().whitespace_nowrap().child(text)).child(div().w(px(BEFORE_CHEVRON_GAP)).flex_none()).child(icon(general::CHEVRON_DOWN))
 }
 
 /// The inner area of a combo widget: rounded hover background, `margin` padding. Clicks on it do
@@ -508,12 +496,7 @@ fn dropdown(id: &'static str, theme: &Theme, margin: Edges<Pixels>, height: Pixe
 }
 
 /// A run widget button: the `RunWidget` button size inside the run widget button border.
-fn run_widget_button(
-    id: &'static str,
-    path: &'static str,
-    theme: &Theme,
-    configure: impl FnOnce(ActionButton) -> ActionButton,
-) -> Div {
+fn run_widget_button(id: &'static str, path: &'static str, theme: &Theme, configure: impl FnOnce(ActionButton) -> ActionButton) -> Div {
     let button = ActionButton::new(id, path)
         .size(run_widget::button_size(theme).height)
         .radius(main_toolbar::button_radius(theme))

@@ -8,11 +8,7 @@ use jolt_theme::Color;
 
 use crate::GrayFilter;
 
-const ATTRIBUTES: [(&str, &str); 3] = [
-    ("fill=\"", "fill-opacity"),
-    ("stroke=\"", "stroke-opacity"),
-    ("stop-color=\"", "stop-opacity"),
-];
+const ATTRIBUTES: [(&str, &str); 3] = [("fill=\"", "fill-opacity"), ("stroke=\"", "stroke-opacity"), ("stop-color=\"", "stop-opacity")];
 
 /// Returns `svg` with every `fill`, `stroke` and `stop-color` attribute whose color appears as a
 /// `from` color in `palette` replaced by its `to` color. A `to` color with alpha also gets the

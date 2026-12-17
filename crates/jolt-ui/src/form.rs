@@ -191,11 +191,9 @@ impl RenderOnce for BorderedField {
                     .child(field.clone()),
             )
             .children(
-                self.extensions
-                    .iter()
-                    .zip(&layout.holders)
-                    .enumerate()
-                    .filter_map(|(index, (extension, holder))| field_extensions::render_holder(("field-extension", index), extension, *holder)),
+                self.extensions.iter().zip(&layout.holders).enumerate().filter_map(|(index, (extension, holder))| {
+                    field_extensions::render_holder(("field-extension", index), extension, *holder)
+                }),
             )
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| TextField::focus(&field, window, cx))
     }
@@ -318,8 +316,19 @@ impl RenderOnce for Spinner {
             .child(arrows_canvas)
             .when(enabled, |spinner| {
                 spinner
-                    .child(div().id("spinner-up").absolute().left(px(x)).top(px(1.)).w(px(arrows)).h(px(height / 2. - 1.)).on_click(step(1)))
-                    .child(div().id("spinner-down").absolute().left(px(x)).top(px(height / 2.)).w(px(arrows)).h(px(height / 2.)).on_click(step(-1)))
+                    .child(
+                        div().id("spinner-up").absolute().left(px(x)).top(px(1.)).w(px(arrows)).h(px(height / 2. - 1.)).on_click(step(1)),
+                    )
+                    .child(
+                        div()
+                            .id("spinner-down")
+                            .absolute()
+                            .left(px(x))
+                            .top(px(height / 2.))
+                            .w(px(arrows))
+                            .h(px(height / 2.))
+                            .on_click(step(-1)),
+                    )
             })
     }
 }

@@ -13,8 +13,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, actions, anchored, deferred, div,
-    px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, actions, anchored, deferred, div, px,
 };
 
 use crate::text_field::TextField;
@@ -543,7 +542,14 @@ impl Render for ComboBox {
         // The body: filled inside the ring (`DarculaNewUIUtil`), which is two pixels in the
         // focus color when focused.
         let ring = if focused {
-            div().absolute().left(px(INSETS - 1.)).top(px(INSETS - 1.)).w(px(width - 2. * INSETS + 2.)).h(px(30.)).border_2().border_color(colors.focus)
+            div()
+                .absolute()
+                .left(px(INSETS - 1.))
+                .top(px(INSETS - 1.))
+                .w(px(width - 2. * INSETS + 2.))
+                .h(px(30.))
+                .border_2()
+                .border_color(colors.focus)
         } else {
             div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width - 2. * INSETS)).h(px(28.)).border_1().border_color(colors.border)
         };
@@ -555,11 +561,9 @@ impl Render for ComboBox {
             Some(flat) => {
                 let panel = theme.color_or("Panel.background", 0x191A1C);
                 let line = |div: gpui::Div| div.absolute().bg(colors.border);
-                let mut body = div()
-                    .absolute()
-                    .inset_0()
-                    .bg(panel)
-                    .child(div().absolute().left(px(body_left)).top(px(body_top)).w(px(body_width)).h(px(BODY_HEIGHT)).bg(colors.background));
+                let mut body = div().absolute().inset_0().bg(panel).child(
+                    div().absolute().left(px(body_left)).top(px(body_top)).w(px(body_width)).h(px(BODY_HEIGHT)).bg(colors.background),
+                );
                 if self.error {
                     // `paintOutlineBorder` alone, in the error color: the outline's three pixels.
                     let color = if focused {
@@ -570,9 +574,9 @@ impl Render for ComboBox {
                     body = body.child(div().absolute().inset_0().rounded(px(2.)).border(px(3.)).border_color(color));
                 } else if focused {
                     let inner = theme.color_or("Component.focusedBorderColor", 0x191A1C);
-                    body = body
-                        .child(div().absolute().inset_0().rounded(px(2.)).border_2().border_color(colors.focus))
-                        .child(div().absolute().left(px(2.)).top(px(2.)).w(px(width - 4.)).h(px(height - 4.)).border_1().border_color(inner));
+                    body = body.child(div().absolute().inset_0().rounded(px(2.)).border_2().border_color(colors.focus)).child(
+                        div().absolute().left(px(2.)).top(px(2.)).w(px(width - 4.)).h(px(height - 4.)).border_1().border_color(inner),
+                    );
                 } else {
                     body = body
                         .child(line(div()).left(px(body_left)).top(px(body_top)).w(px(body_width)).h(px(1.)))
@@ -587,7 +591,16 @@ impl Render for ComboBox {
             None => div()
                 .absolute()
                 .inset_0()
-                .child(div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width - 2. * INSETS)).h(px(28.)).rounded(px(4.)).bg(colors.background))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(INSETS))
+                        .top(px(INSETS))
+                        .w(px(width - 2. * INSETS))
+                        .h(px(28.))
+                        .rounded(px(4.))
+                        .bg(colors.background),
+                )
                 .child(ring.rounded(px(4.))),
         };
         let mut combo = div()
@@ -599,78 +612,73 @@ impl Render for ComboBox {
             .w(px(width))
             .h(px(height))
             .child(body)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(px(width - arrow_width))
-                    .h(px(height))
-                    .overflow_hidden()
-                    .map(|area| match &self.editor {
-                        Some(editor) => {
-                            // `DarculaComboBoxUI.layoutEditor`: `rectangleForCurrentValue` (inside the
-                            // insets and `ComboBox.padding`), as tall as the editor prefers, which
-                            // for a borderless text field is the font's height, and centered in it.
-                            let (top, height) = match self.editor_kind {
-                                // `layoutEditor` in a flat box: the editor's 21 pixels centered in
-                                // the value's rectangle, its text inside the editor's border.
-                                _ if flat.is_some() => {
-                                    // The text's top is the field's, its baseline the ascent.
-                                    let ascent = metrics.ascent;
-                                    if editor.read(cx).baseline() != Some(ascent) {
-                                        editor.update(cx, |field, _| field.set_baseline(Some(ascent)));
-                                    }
-                                    let rect_height = BODY_HEIGHT - 2. * PADDING_Y;
-                                    let editor_height = metrics.height as f32 + 2. * FLAT_EDITOR_INSETS.0;
-                                    (body_top + PADDING_Y + ((rect_height - editor_height) / 2.).floor() + FLAT_EDITOR_INSETS.0, px(metrics.height as f32))
+            .child(div().absolute().left_0().top_0().w(px(width - arrow_width)).h(px(height)).overflow_hidden().map(|area| {
+                match &self.editor {
+                    Some(editor) => {
+                        // `DarculaComboBoxUI.layoutEditor`: `rectangleForCurrentValue` (inside the
+                        // insets and `ComboBox.padding`), as tall as the editor prefers, which
+                        // for a borderless text field is the font's height, and centered in it.
+                        let (top, height) = match self.editor_kind {
+                            // `layoutEditor` in a flat box: the editor's 21 pixels centered in
+                            // the value's rectangle, its text inside the editor's border.
+                            _ if flat.is_some() => {
+                                // The text's top is the field's, its baseline the ascent.
+                                let ascent = metrics.ascent;
+                                if editor.read(cx).baseline() != Some(ascent) {
+                                    editor.update(cx, |field, _| field.set_baseline(Some(ascent)));
                                 }
-                                EditorKind::TextField => {
-                                    let rect_height = (HEIGHT - 2. * INSETS - 2. * PADDING_Y) as i32;
-                                    let height = metrics.height.min(rect_height);
-                                    // A text field as tall as its font draws its text at the
-                                    // ascent (`FieldView.adjustAllocation`).
-                                    let ascent = metrics.ascent;
-                                    if editor.read(cx).baseline() != Some(ascent) {
-                                        editor.update(cx, |field, _| field.set_baseline(Some(ascent)));
-                                    }
-                                    (INSETS + PADDING_Y + ((rect_height - height) / 2) as f32, px(height as f32))
+                                let rect_height = BODY_HEIGHT - 2. * PADDING_Y;
+                                let editor_height = metrics.height as f32 + 2. * FLAT_EDITOR_INSETS.0;
+                                (
+                                    body_top + PADDING_Y + ((rect_height - editor_height) / 2.).floor() + FLAT_EDITOR_INSETS.0,
+                                    px(metrics.height as f32),
+                                )
+                            }
+                            EditorKind::TextField => {
+                                let rect_height = (HEIGHT - 2. * INSETS - 2. * PADDING_Y) as i32;
+                                let height = metrics.height.min(rect_height);
+                                // A text field as tall as its font draws its text at the
+                                // ascent (`FieldView.adjustAllocation`).
+                                let ascent = metrics.ascent;
+                                if editor.read(cx).baseline() != Some(ascent) {
+                                    editor.update(cx, |field, _| field.set_baseline(Some(ascent)));
                                 }
-                                EditorKind::EditorTextField => {
-                                    (EDITOR_TEXT_FIELD_TOP, metrics.line_height().max(px(metrics.height as f32)))
-                                }
-                            };
-                            let (left, right) = match flat {
-                                Some(flat) => (value_x + FLAT_EDITOR_INSETS.1, flat.outer.3 + EDITOR_RIGHT_PADDING + FLAT_EDITOR_INSETS.1),
-                                None => (VALUE_X, EDITOR_RIGHT_PADDING),
-                            };
-                            area.child(
-                                div()
-                                    .absolute()
-                                    .left(px(left))
-                                    .top(px(top))
-                                    .w(px(width - arrow_width - left - right + flat.map_or(0., |flat| flat.outer.3)))
-                                    .h(height)
-                                    .child(editor.clone()),
-                            )
-                        }
-                        None => {
-                            let icon = self.icons.get(self.selected).cloned().flatten();
-                            let text_x = if icon.is_some() { value_x + ICON_SIZE + LCR_GAP } else { value_x };
-                            area.children(icon.map(|icon| {
-                                div()
-                                    .absolute()
-                                    .left(px(value_x))
-                                    .top(px((height - ICON_SIZE) / 2.))
-                                    .child(crate::icon(icon).disabled(!self.enabled))
-                            }))
-                            .child(text(self.items.get(self.selected).cloned().unwrap_or_default(), text_x, value_baseline, colors.text))
-                            .children(secondary_x(self.selected, text_x).map(|(secondary, x)| {
-                                text(secondary, x, value_baseline, if self.enabled { grey } else { colors.text })
-                            }))
-                        }
-                    }),
-            )
+                                (INSETS + PADDING_Y + ((rect_height - height) / 2) as f32, px(height as f32))
+                            }
+                            EditorKind::EditorTextField => (EDITOR_TEXT_FIELD_TOP, metrics.line_height().max(px(metrics.height as f32))),
+                        };
+                        let (left, right) = match flat {
+                            Some(flat) => (value_x + FLAT_EDITOR_INSETS.1, flat.outer.3 + EDITOR_RIGHT_PADDING + FLAT_EDITOR_INSETS.1),
+                            None => (VALUE_X, EDITOR_RIGHT_PADDING),
+                        };
+                        area.child(
+                            div()
+                                .absolute()
+                                .left(px(left))
+                                .top(px(top))
+                                .w(px(width - arrow_width - left - right + flat.map_or(0., |flat| flat.outer.3)))
+                                .h(height)
+                                .child(editor.clone()),
+                        )
+                    }
+                    None => {
+                        let icon = self.icons.get(self.selected).cloned().flatten();
+                        let text_x = if icon.is_some() { value_x + ICON_SIZE + LCR_GAP } else { value_x };
+                        area.children(icon.map(|icon| {
+                            div()
+                                .absolute()
+                                .left(px(value_x))
+                                .top(px((height - ICON_SIZE) / 2.))
+                                .child(crate::icon(icon).disabled(!self.enabled))
+                        }))
+                        .child(text(self.items.get(self.selected).cloned().unwrap_or_default(), text_x, value_baseline, colors.text))
+                        .children(
+                            secondary_x(self.selected, text_x)
+                                .map(|(secondary, x)| text(secondary, x, value_baseline, if self.enabled { grey } else { colors.text })),
+                        )
+                    }
+                }
+            }))
             // An editable box's arrow area is a button, divided from the editor by a line; a flat
             // box paints neither (`myPaintArrowButton` false).
             .when(editable && flat.is_none(), |combo| {
@@ -755,9 +763,9 @@ impl Render for ComboBox {
                 }
                 let icon = self.icons.get(index).cloned().flatten();
                 let text_x = if icon.is_some() { POPUP_TEXT_X + ICON_SIZE + LCR_GAP } else { POPUP_TEXT_X };
-                row.children(icon.map(|icon| {
-                    div().absolute().left(px(POPUP_TEXT_X)).top(px((POPUP_ROW - ICON_SIZE) / 2.)).child(crate::icon(icon))
-                }))
+                row.children(
+                    icon.map(|icon| div().absolute().left(px(POPUP_TEXT_X)).top(px((POPUP_ROW - ICON_SIZE) / 2.)).child(crate::icon(icon))),
+                )
                 .child(text(item, text_x, popup_baseline, colors.text))
                 .children(secondary_x(index, text_x).map(|(secondary, x)| text(secondary, x, popup_baseline, grey)))
             });
@@ -775,13 +783,8 @@ impl Render for ComboBox {
                     this.open = false;
                     cx.notify();
                 }));
-            combo = combo.child(
-                div()
-                    .absolute()
-                    .left(px(-POPUP_SHIFT))
-                    .top(px(height))
-                    .child(deferred(anchored().child(popup)).with_priority(1)),
-            );
+            combo = combo
+                .child(div().absolute().left(px(-POPUP_SHIFT)).top(px(height)).child(deferred(anchored().child(popup)).with_priority(1)));
         }
         combo.into_any_element()
     }
@@ -802,18 +805,21 @@ fn flat_chevron(x: f32, button_width: f32, height: f32, enabled: bool, cx: &App)
     let x_u = (((button_width - 1. - tw) / 2.).floor() - 1.).floor();
     let y_u = ((height - 2. - th) / 2.).floor() + 1. + 1.;
     let paint = Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: true };
-    gpui::canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-        // In the window's coordinates; two `draw` calls, so their ends overlap where they meet.
-        let (ox, oy) = (f32::from(bounds.origin.x) + x_u, f32::from(bounds.origin.y) + y_u);
-        let left = [Segment::Move(ox, oy), Segment::Line(ox + tw / 2., oy + th)];
-        let right = [Segment::Move(ox + tw / 2., oy + th), Segment::Line(ox + tw, oy)];
-        paint_path(&left, paint, bounds, window, cx);
-        paint_path(&right, paint, bounds, window, cx);
-    })
-        .absolute()
-        .left(px(x))
-        .top_0()
-        .w(px(button_width))
-        .h(px(height))
-        .into_any_element()
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            // In the window's coordinates; two `draw` calls, so their ends overlap where they meet.
+            let (ox, oy) = (f32::from(bounds.origin.x) + x_u, f32::from(bounds.origin.y) + y_u);
+            let left = [Segment::Move(ox, oy), Segment::Line(ox + tw / 2., oy + th)];
+            let right = [Segment::Move(ox + tw / 2., oy + th), Segment::Line(ox + tw, oy)];
+            paint_path(&left, paint, bounds, window, cx);
+            paint_path(&right, paint, bounds, window, cx);
+        },
+    )
+    .absolute()
+    .left(px(x))
+    .top_0()
+    .w(px(button_width))
+    .h(px(height))
+    .into_any_element()
 }

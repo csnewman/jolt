@@ -5,11 +5,11 @@
 //! `_dark` variant of an icon when there is one, and a theme's `icons.ColorPalette` can replace
 //! colors inside icons (see [`patch_colors`]).
 
-mod gray;
 pub mod checkbox;
+pub mod expui;
+mod gray;
 mod patch;
 mod stroke;
-pub mod expui;
 
 use std::borrow::Cow;
 
@@ -39,11 +39,7 @@ pub fn load(path: &str, dark: bool) -> Option<Cow<'static, [u8]>> {
 pub fn action_icon(reference: &str) -> Option<&'static str> {
     static MAP: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
     MAP.get_or_init(|| {
-        include_str!("../action-icons.txt")
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .filter_map(|line| line.split_once('='))
-            .collect()
+        include_str!("../action-icons.txt").lines().filter(|line| !line.starts_with('#')).filter_map(|line| line.split_once('=')).collect()
     })
     .get(reference)
     .copied()

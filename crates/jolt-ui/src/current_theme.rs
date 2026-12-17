@@ -272,11 +272,7 @@ pub mod tool_window {
 
         /// Space between the cell edge and the button's background, for the left or right stripe.
         pub fn icon_padding(t: &Theme, left: bool) -> Edges<Pixels> {
-            let key = if left {
-                "StripeToolbar.Button.leftStripeIcon.padding"
-            } else {
-                "StripeToolbar.Button.rightStripeIcon.padding"
-            };
+            let key = if left { "StripeToolbar.Button.leftStripeIcon.padding" } else { "StripeToolbar.Button.rightStripeIcon.padding" };
             t.insets(key, Insets::all(5))
         }
 
@@ -331,10 +327,7 @@ pub mod editor_tabs {
 
     /// `IslandsTabTheme.borderColor`: the line under the tab row.
     pub fn under_tabs_border_color(t: &Theme) -> Hsla {
-        t.color_chain(
-            &["EditorTabs.underTabsBorderColor", "EditorTabs.borderColor", "DefaultTabs.borderColor", "Borders.color"],
-            0x393B40,
-        )
+        t.color_chain(&["EditorTabs.underTabsBorderColor", "EditorTabs.borderColor", "DefaultTabs.borderColor", "Borders.color"], 0x393B40)
     }
 
     /// `JBTabsImpl.getActionsInsets` for horizontal tabs in the New UI: around the tab row actions.
@@ -388,9 +381,9 @@ pub mod editor_tabs {
     /// `IslandsTabPainter.getColors`: the fill and border of a tab, either possibly absent.
     pub fn pill_colors(t: &Theme, active: bool, hovered: bool, selected: bool) -> (Option<Hsla>, Option<Hsla>) {
         let dark = t.is_dark();
-        let hover = || Some(t.color_opt("EditorTabs.hoverBackground").unwrap_or_else(|| hsla_argb(if dark { 0x80343E51 } else { 0x80E5EEFF })));
-        let inactive_border =
-            || Some(t.color_opt("EditorTabs.inactiveUnderlinedTabBorderColor").unwrap_or_else(|| hsla_argb(0x807F99C3)));
+        let hover =
+            || Some(t.color_opt("EditorTabs.hoverBackground").unwrap_or_else(|| hsla_argb(if dark { 0x80343E51 } else { 0x80E5EEFF })));
+        let inactive_border = || Some(t.color_opt("EditorTabs.inactiveUnderlinedTabBorderColor").unwrap_or_else(|| hsla_argb(0x807F99C3)));
         match (selected, active, hovered) {
             (true, true, _) => (
                 Some(t.color_or("EditorTabs.underlinedTabBackground", if dark { 0x343E51 } else { 0xE5EEFF })),
@@ -514,11 +507,7 @@ pub mod tree {
     }
 
     pub fn selection_background(t: &Theme, focused: bool) -> Hsla {
-        if focused {
-            t.color_or("Tree.selectionBackground", 0x2E436E)
-        } else {
-            t.color_or("Tree.selectionInactiveBackground", 0x43454A)
-        }
+        if focused { t.color_or("Tree.selectionBackground", 0x2E436E) } else { t.color_or("Tree.selectionInactiveBackground", 0x43454A) }
     }
 
     pub fn hover_background(t: &Theme) -> Hsla {
@@ -544,11 +533,7 @@ pub mod table {
     }
 
     pub fn selection_background(t: &Theme, focused: bool) -> Hsla {
-        if focused {
-            t.color_or("Table.selectionBackground", 0x2E436E)
-        } else {
-            t.color_or("Table.selectionInactiveBackground", 0x43454A)
-        }
+        if focused { t.color_or("Table.selectionBackground", 0x2E436E) } else { t.color_or("Table.selectionInactiveBackground", 0x43454A) }
     }
 
     pub fn selection_foreground(t: &Theme, focused: bool) -> Hsla {

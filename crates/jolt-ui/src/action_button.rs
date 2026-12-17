@@ -5,8 +5,8 @@
 //! directly instead of an `AnAction`.
 
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::current_theme::action_button;
@@ -145,16 +145,8 @@ impl RenderOnce for ActionButton {
             .top(inset_y)
             .bottom(inset_y)
             .rounded(radius);
-        let mut button = div()
-            .id(self.id)
-            .group(group.clone())
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .w(width)
-            .h(height);
+        let mut button =
+            div().id(self.id).group(group.clone()).relative().flex().flex_none().items_center().justify_center().w(width).h(height);
         // The drop-down mark shows whether or not the button is enabled, dimmed with it
         // (`ActionButton.paintButtonLook`, `getEnableOrDisable`).
         let dropdown = self.dropdown;

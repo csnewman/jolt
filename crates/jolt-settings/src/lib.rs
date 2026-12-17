@@ -53,11 +53,12 @@ pub fn init(cx: &mut App) {
 /// id), or selects it in the open one.
 pub fn open_at(project: Option<(SharedString, PathBuf)>, page: &'static str, cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenDialog>().0
-        && handle.update(cx, |dialog, window, cx| {
-            dialog.select(page, cx);
-            window.activate_window();
-        })
-        .is_ok()
+        && handle
+            .update(cx, |dialog, window, cx| {
+                dialog.select(page, cx);
+                window.activate_window();
+            })
+            .is_ok()
     {
         return;
     }
@@ -80,9 +81,7 @@ pub fn open(project: Option<(SharedString, PathBuf)>, cx: &mut App) {
     cx.set_global(ProjectRoot(project.map(|(_, root)| root)));
     cx.set_global(DialogTitle(title.clone()));
     let content = size(dialog::WIDTH, dialog::HEIGHT);
-    let center = cx
-        .active_window()
-        .and_then(|window| window.update(cx, |_, window, _| window.bounds().center()).ok());
+    let center = cx.active_window().and_then(|window| window.update(cx, |_, window, _| window.bounds().center()).ok());
     let mut bounds = match center {
         Some(center) => Bounds::centered_at(center, content),
         None => Bounds::centered(None, content, cx),

@@ -180,7 +180,10 @@ pub enum Force {
     None,
     Force,
     /// `--force-with-lease`, expecting the remote branch at this commit.
-    WithLease { branch: String, hash: String },
+    WithLease {
+        branch: String,
+        hash: String,
+    },
 }
 
 /// A push (`GitPushParams`): the remote, the refspec, and its options.
@@ -338,7 +341,11 @@ fn update_outcome(output: std::io::Result<Output>, conflicts: &[&str]) -> std::r
     }
     if let Some(start) = lines.iter().position(|line| line.contains("Your local changes to the following files would be overwritten by")) {
         // The files follow, indented, until the advice.
-        let files = lines[start + 1..].iter().take_while(|line| line.starts_with('\t') || line.starts_with("    ")).map(|line| line.trim().to_owned()).collect();
+        let files = lines[start + 1..]
+            .iter()
+            .take_while(|line| line.starts_with('\t') || line.starts_with("    "))
+            .map(|line| line.trim().to_owned())
+            .collect();
         return Err(UpdateFailure::LocalChangesOverwritten(files));
     }
     if lines.iter().any(|line| line.contains("The following untracked working tree files would be overwritten by")) {
@@ -509,7 +516,8 @@ impl Repository {
 
     /// Whether the repository has remotes (`GitConfig.parseRemotes`: `[remote "name"]` sections).
     pub fn has_remotes(&self) -> bool {
-        std::fs::read_to_string(self.git_dir.join("config")).is_ok_and(|config| config.lines().any(|line| line.trim_start().starts_with("[remote ")))
+        std::fs::read_to_string(self.git_dir.join("config"))
+            .is_ok_and(|config| config.lines().any(|line| line.trim_start().starts_with("[remote ")))
     }
 
     /// Whether anything is stashed (`refs/stash`).
@@ -639,11 +647,13 @@ impl Repository {
         if case_only {
             return self.run(self.git().args(["mv", "-f", "--"]).arg(&old).arg(&new)).map(|_| ());
         }
-        let added: Vec<PathBuf> =
-            tracked.iter().map(|path| match path.strip_prefix(&old) {
+        let added: Vec<PathBuf> = tracked
+            .iter()
+            .map(|path| match path.strip_prefix(&old) {
                 Ok(rest) if !rest.as_os_str().is_empty() => new.join(rest),
                 _ => new.clone(),
-            }).collect();
+            })
+            .collect();
         self.add(&added)?;
         self.run(self.git().args(["rm", "--ignore-unmatch", "--cached", "-r", "-q", "--"]).args(&tracked)).map(|_| ())
     }
@@ -1066,13 +1076,16 @@ impl Repository {
     pub fn merge_needs_save(&self, range: &str) -> bool {
         let names = |args: &[&str]| -> Option<std::collections::HashSet<String>> {
             let output = self.run(self.git().args(args)).ok()?;
-            Some(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
+            Some(
+                String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
+            )
         };
         let Some(staged) = names(&["diff", "--name-only", "--no-renames", "--cached"]) else { return true };
         if !staged.is_empty() {
             return true;
         }
-        let (Some(updated), Some(changed)) = (names(&["diff", "--name-only", "--pretty=format:", range]), names(&["diff", "--name-only", "HEAD"]))
+        let (Some(updated), Some(changed)) =
+            (names(&["diff", "--name-only", "--pretty=format:", range]), names(&["diff", "--name-only", "HEAD"]))
         else {
             return true;
         };
@@ -1086,10 +1099,14 @@ impl Repository {
         if let Ok(output) =
             self.run(self.git().args(["diff", "--name-status", "--diff-filter=ADMRUX", "--no-renames", &format!("{start}..HEAD"), "--"]))
         {
-            files.extend(String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\t')).map(|(_, path)| path.to_owned()));
+            files.extend(
+                String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\t')).map(|(_, path)| path.to_owned()),
+            );
         }
         if let Ok(output) = self.run(self.git().args(["ls-files", "--unmerged"])) {
-            files.extend(String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\t')).map(|(_, path)| path.to_owned()));
+            files.extend(
+                String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\t')).map(|(_, path)| path.to_owned()),
+            );
         }
         files.len()
     }
@@ -1149,7 +1166,9 @@ impl Repository {
     /// counters), by branch: incoming (on the upstream only) and outgoing (on the branch only), as
     /// git tracks them against the remote branches it last fetched.
     pub fn in_out_counts(&self) -> std::collections::HashMap<String, (usize, usize)> {
-        let Ok(output) = self.run(self.git().args(["for-each-ref", "--format=%(refname:short)%1f%(upstream:track,nobracket)", "refs/heads"])) else {
+        let Ok(output) =
+            self.run(self.git().args(["for-each-ref", "--format=%(refname:short)%1f%(upstream:track,nobracket)", "refs/heads"]))
+        else {
             return Default::default();
         };
         String::from_utf8_lossy(&output.stdout)
@@ -1255,7 +1274,9 @@ impl Repository {
     /// `GitRebaseOverMergeProblem.hasProblem`: whether `current` has merge commits over `base`
     /// whose combined diff isn't empty, which a rebase would make the user resolve again.
     pub fn has_merges_with_conflicts(&self, base: &str, current: &str) -> bool {
-        let Ok(output) = self.run(self.git().args(["log", "--merges", "-c", "--name-status", "--format=%H", &format!("{base}..{current}"), "--"])) else {
+        let Ok(output) =
+            self.run(self.git().args(["log", "--merges", "-c", "--name-status", "--format=%H", &format!("{base}..{current}"), "--"]))
+        else {
             return false;
         };
         let text = String::from_utf8_lossy(&output.stdout);
@@ -1425,11 +1446,8 @@ impl Repository {
             };
             let renamed = code.starts_with('R') || code.starts_with('C');
             let first = parts.next().unwrap_or_default();
-            let (path, old_path) = if renamed {
-                (parts.next().unwrap_or_default().to_owned(), Some(PathBuf::from(first)))
-            } else {
-                (first.to_owned(), None)
-            };
+            let (path, old_path) =
+                if renamed { (parts.next().unwrap_or_default().to_owned(), Some(PathBuf::from(first))) } else { (first.to_owned(), None) };
             changes.push(Change { path: PathBuf::from(path), status, old_path });
         }
         Ok(changes)
@@ -1652,11 +1670,9 @@ fn change_of(record: &StatusRecord) -> Result<Option<Change>> {
         ('D', 'C' | 'A') => change(Modified),
         ('D', 'R') => rename(),
         ('U', 'U' | 'T' | 'A' | 'D') => change(Conflict),
-        ('R', 'D') => Ok(Some(Change {
-            path: record.orig_path.clone().unwrap_or_else(|| record.path.clone()),
-            status: Deleted,
-            old_path: None,
-        })),
+        ('R', 'D') => {
+            Ok(Some(Change { path: record.orig_path.clone().unwrap_or_else(|| record.path.clone()), status: Deleted, old_path: None }))
+        }
         ('R', ' ' | 'M' | 'T') => rename(),
         ('T', ' ' | 'M') => change(Modified),
         ('T', 'D') => change(Deleted),
@@ -1685,7 +1701,8 @@ mod tests {
         let records = parse_status(output).unwrap();
         assert_eq!(records.len(), 5);
         assert_eq!(records[3].orig_path.as_deref(), Some(Path::new("old.rs")));
-        let changes: Vec<FileStatus> = records.iter().filter(|r| r.index != '?').filter_map(|r| change_of(r).unwrap()).map(|c| c.status).collect();
+        let changes: Vec<FileStatus> =
+            records.iter().filter(|r| r.index != '?').filter_map(|r| change_of(r).unwrap()).map(|c| c.status).collect();
         assert_eq!(changes, [FileStatus::Modified, FileStatus::Deleted, FileStatus::Added, FileStatus::Modified]);
     }
 
@@ -1734,8 +1751,7 @@ mod tests {
         let repository = Repository::discover(&dir.join("a.txt")).unwrap();
         assert_eq!(repository.current_branch().as_deref(), Some("main"));
         let status = repository.status().unwrap();
-        let mut changes: Vec<(String, FileStatus)> =
-            status.changes.iter().map(|c| (c.path.display().to_string(), c.status)).collect();
+        let mut changes: Vec<(String, FileStatus)> = status.changes.iter().map(|c| (c.path.display().to_string(), c.status)).collect();
         changes.sort();
         assert_eq!(changes, [("a.txt".into(), FileStatus::Modified), ("b.txt".into(), FileStatus::Deleted)]);
         assert_eq!(status.unversioned, [PathBuf::from("c.txt")]);

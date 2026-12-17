@@ -4,7 +4,9 @@
 //! A small mockup of the main window on the Appearance page, showing how the tool window layout
 //! options place the tool windows, their bars and the editor.
 
-use gpui::{App, Bounds, Corners, Hsla, IntoElement, Pixels, Styled, Window, canvas, fill, linear_color_stop, linear_gradient, point, px, size};
+use gpui::{
+    App, Bounds, Corners, Hsla, IntoElement, Pixels, Styled, Window, canvas, fill, linear_color_stop, linear_gradient, point, px, size,
+};
 use jolt_ui::ActiveTheme as _;
 
 /// The preview's size.
@@ -101,9 +103,7 @@ fn paint(bounds: Bounds<Pixels>, layout: Layout, colors: &Colors, window: &mut W
     }
 
     // `drawRoundRect(0, 0, w - 1, h - 1)`: a one pixel outline.
-    window.paint_quad(
-        gpui::outline(rect(bounds, 0, 0, w, h), colors.frame_border, gpui::BorderStyle::Solid).corner_radii(px(arc / 2.)),
-    );
+    window.paint_quad(gpui::outline(rect(bounds, 0, 0, w, h), colors.frame_border, gpui::BorderStyle::Solid).corner_radii(px(arc / 2.)));
 
     let (pad_x, pad_y) = (3, 2);
     let content_x = pad_x;

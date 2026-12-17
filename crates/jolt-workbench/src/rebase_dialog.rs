@@ -13,7 +13,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled, Window, canvas, div, px, size};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled,
+    Window, canvas, div, px, size,
+};
 use jolt_git::{RefKind, Repository};
 use jolt_ui::combo_box::{ComboBox, Flat};
 use jolt_ui::validation_popup::ValidationTooltip;
@@ -325,7 +328,8 @@ impl RebaseDialog {
             "newBase": onto.clone().unwrap_or_else(|| upstream.clone()),
         });
         jolt_settings::ProjectProperties::set(&self.root, SETTINGS_KEY, saved);
-        let mut args: Vec<String> = flags.iter().filter(|option| **option != RebaseOption::Root).map(|option| option.flag().to_owned()).collect();
+        let mut args: Vec<String> =
+            flags.iter().filter(|option| **option != RebaseOption::Root).map(|option| option.flag().to_owned()).collect();
         if let Some(onto) = &onto {
             args.extend(["--onto".to_owned(), onto.clone()]);
         }
@@ -430,12 +434,26 @@ impl Render for RebaseDialog {
                 .child(self.field_cell(&self.onto, 1, CMD_WIDTH + ONTO_WIDTH, 0., None, cx));
             let bottom = ROW_HEIGHT + ROW_GAP - FIELD_INSET;
             if switch {
-                root = root.child(self.field_cell(&self.upstream, 0, 0., bottom, Some(SHORT_FIELD), cx)).child(self.field_cell(&self.branch, 2, SHORT_FIELD, bottom, None, cx));
+                root = root.child(self.field_cell(&self.upstream, 0, 0., bottom, Some(SHORT_FIELD), cx)).child(self.field_cell(
+                    &self.branch,
+                    2,
+                    SHORT_FIELD,
+                    bottom,
+                    None,
+                    cx,
+                ));
             } else {
                 root = root.child(self.field_cell(&self.upstream, 0, 0., bottom, None, cx));
             }
         } else if switch {
-            root = root.child(self.field_cell(&self.upstream, 0, CMD_WIDTH, 0., Some(SHORT_FIELD), cx)).child(self.field_cell(&self.branch, 2, CMD_WIDTH + SHORT_FIELD, 0., None, cx));
+            root = root.child(self.field_cell(&self.upstream, 0, CMD_WIDTH, 0., Some(SHORT_FIELD), cx)).child(self.field_cell(
+                &self.branch,
+                2,
+                CMD_WIDTH + SHORT_FIELD,
+                0.,
+                None,
+                cx,
+            ));
         } else {
             root = root.child(self.field_cell(&self.upstream, 0, CMD_WIDTH, 0., None, cx));
         }

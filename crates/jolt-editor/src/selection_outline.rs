@@ -35,9 +35,9 @@ pub fn shapes(rows: &[Row]) -> Vec<Vec<(f32, f32)>> {
     for row in rows.iter().copied().filter(|row| row.right > row.left) {
         match groups.last_mut() {
             Some(group)
-                if group.last().is_some_and(|last| {
-                    (last.bottom - row.top).abs() < 0.01 && last.left.max(row.left) < last.right.min(row.right)
-                }) =>
+                if group
+                    .last()
+                    .is_some_and(|last| (last.bottom - row.top).abs() < 0.01 && last.left.max(row.left) < last.right.min(row.right)) =>
             {
                 group.push(row)
             }
@@ -148,10 +148,7 @@ mod tests {
         let shapes = shapes(&rows);
         assert_eq!(shapes.len(), 2);
         assert_eq!(shapes[0], vec![(31., 0.), (94., 0.), (94., 22.), (31., 22.)]);
-        assert_eq!(
-            shapes[1],
-            vec![(0., 22.), (8., 22.), (8., 44.), (23., 44.), (23., 66.), (0., 66.)]
-        );
+        assert_eq!(shapes[1], vec![(0., 22.), (8., 22.), (8., 44.), (23., 44.), (23., 66.), (0., 66.)]);
     }
 
     #[test]

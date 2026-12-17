@@ -124,9 +124,25 @@ macro_rules! bool_fields {
 }
 
 bool_fields!(
-    executable_for_project, exclude_ignored, staging_area, warn_crlf, warn_detached_head, warn_large_files, warn_bad_file_names,
-    cherry_pick_suffix, auto_update_on_push, push_dialog, push_dialog_protected_only, github_protection_rules, update_rebase,
-    save_with_stash, auto_fetch, check_remote, credential_helper, combine_stashes_and_shelves, stash_diff_with_local
+    executable_for_project,
+    exclude_ignored,
+    staging_area,
+    warn_crlf,
+    warn_detached_head,
+    warn_large_files,
+    warn_bad_file_names,
+    cherry_pick_suffix,
+    auto_update_on_push,
+    push_dialog,
+    push_dialog_protected_only,
+    github_protection_rules,
+    update_rebase,
+    save_with_stash,
+    auto_fetch,
+    check_remote,
+    credential_helper,
+    combine_stashes_and_shelves,
+    stash_diff_with_local
 );
 
 /// `GitFetchTagsMode`: each mode's name and grey description (its `git fetch` option when it has
@@ -145,7 +161,8 @@ fn gpg_status(cx: &mut App) -> SharedString {
     let Some(repository) = root.as_deref().and_then(jolt_git::Repository::discover) else {
         return message(GIT, "settings.label.sign.gpg.commits.no.roots.text", cx);
     };
-    let enabled = repository.config("commit.gpgsign").is_some_and(|value| matches!(value.to_lowercase().as_str(), "true" | "yes" | "on" | "1"));
+    let enabled =
+        repository.config("commit.gpgsign").is_some_and(|value| matches!(value.to_lowercase().as_str(), "true" | "yes" | "on" | "1"));
     if !enabled {
         return message(GIT, "settings.label.sign.gpg.commits.not.configured.text", cx);
     }
@@ -159,7 +176,10 @@ fn gpg_status(cx: &mut App) -> SharedString {
 /// placeholder.
 fn detected_git() -> Option<String> {
     let name = if cfg!(windows) { "git.exe" } else { "git" };
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|path| path.is_file()).map(|path| path.display().to_string())
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .map(|path| path.display().to_string())
 }
 
 pub struct GitPage {
@@ -243,13 +263,29 @@ impl GitPage {
         cx.notify();
     }
 
-    fn checkbox(&self, id: &'static str, text: SharedString, checked: bool, set: fn(&mut GitOptions, bool), window: &Window, cx: &mut Context<Self>) -> Cell {
+    fn checkbox(
+        &self,
+        id: &'static str,
+        text: SharedString,
+        checked: bool,
+        set: fn(&mut GitOptions, bool),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Cell {
         self.toggle(CheckBox::new(id, text.clone(), checked), text, set, window, cx)
     }
 
     /// A radio button of a buttons group whose option is `option`: selected while it is `value`,
     /// selecting it sets it.
-    fn radio(&self, id: &'static str, text: SharedString, option: fn(&mut GitOptions) -> &mut bool, value: bool, window: &Window, cx: &mut Context<Self>) -> Cell {
+    fn radio(
+        &self,
+        id: &'static str,
+        text: SharedString,
+        option: fn(&mut GitOptions) -> &mut bool,
+        value: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Cell {
         let width = CheckBox::width(&text, window, cx);
         let selected = *option(&mut self.options.clone()) == value;
         let page = cx.weak_entity();
@@ -292,7 +328,14 @@ impl GitPage {
         let test_width = Button::width(&test, window, cx);
         let field_x = label_width + HGAP;
         let field_width = (width - field_x - HGAP - test_width).max(0.);
-        let check = self.checkbox("git-project-executable", check_text.clone(), self.options.executable_for_project, |o, v| o.executable_for_project = v, window, cx);
+        let check = self.checkbox(
+            "git-project-executable",
+            check_text.clone(),
+            self.options.executable_for_project,
+            |o, v| o.executable_for_project = v,
+            window,
+            cx,
+        );
         let label_cell = Cell::label(label.clone(), window, cx);
         // The check box's row, then the error line's 4 pixel inset.
         let height = FIELD_HEIGHT + check.height + 4.;
@@ -341,77 +384,239 @@ impl Render for GitPage {
         let filter_label = message(GIT, "settings.filter.update.info", cx);
         let rows = vec![
             Row::new(vec![self.executable_panel(self.width, window, cx)]),
-            Row::new(vec![self.checkbox("git-exclude-ignored", message(VCS, "ignored.file.ignored.to.excluded.label", cx), o.exclude_ignored, |o, v| o.exclude_ignored = v, window, cx)]),
+            Row::new(vec![self.checkbox(
+                "git-exclude-ignored",
+                message(VCS, "ignored.file.ignored.to.excluded.label", cx),
+                o.exclude_ignored,
+                |o, v| o.exclude_ignored = v,
+                window,
+                cx,
+            )]),
             Row::group(message(GIT, "settings.commit.group.title", cx)),
-            Row::new(vec![self.checkbox("git-staging", message(GIT, "settings.enable.staging.area", cx), o.staging_area, |o, v| o.staging_area = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox(
+                "git-staging",
+                message(GIT, "settings.enable.staging.area", cx),
+                o.staging_area,
+                |o, v| o.staging_area = v,
+                window,
+                cx,
+            )])
+            .indent(1),
             Row::comment(staging_comment, true).indent(1),
-            Row::new(vec![self.checkbox("git-crlf", message(GIT, "settings.crlf", cx), o.warn_crlf, |o, v| o.warn_crlf = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("git-detached", message(GIT, "settings.detached.head", cx), o.warn_detached_head, |o, v| o.warn_detached_head = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox("git-crlf", message(GIT, "settings.crlf", cx), o.warn_crlf, |o, v| o.warn_crlf = v, window, cx)])
+                .indent(1),
+            Row::new(vec![self.checkbox(
+                "git-detached",
+                message(GIT, "settings.detached.head", cx),
+                o.warn_detached_head,
+                |o, v| o.warn_detached_head = v,
+                window,
+                cx,
+            )])
+            .indent(1),
             Row::new(vec![
-                self.checkbox("git-large-files", message(GIT, "settings.large.files", cx), o.warn_large_files, |o, v| o.warn_large_files = v, window, cx).gap(SMALL_GAP),
+                self.checkbox(
+                    "git-large-files",
+                    message(GIT, "settings.large.files", cx),
+                    o.warn_large_files,
+                    |o, v| o.warn_large_files = v,
+                    window,
+                    cx,
+                )
+                .gap(SMALL_GAP),
                 Cell::field(Spinner::new(self.large_files.clone(), 1, 100_000).enabled(o.warn_large_files), spinner_width).gap(SMALL_GAP),
                 Cell::label(message(GIT, "settings.large.files.suffix", cx), window, cx),
             ])
             .indent(1),
-            Row::new(vec![self.checkbox("git-bad-names", message(GIT, "settings.bad.file.names", cx), o.warn_bad_file_names, |o, v| o.warn_bad_file_names = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("git-cherry-pick", message(GIT, "settings.add.suffix", cx), o.cherry_pick_suffix, |o, v| o.cherry_pick_suffix = v, window, cx)]).indent(1),
-            Row::new(vec![Cell::field(Button::new("git-gpg", gpg_button.clone()), gpg_button_width).searchable(gpg_button), status_label]).indent(1),
+            Row::new(vec![self.checkbox(
+                "git-bad-names",
+                message(GIT, "settings.bad.file.names", cx),
+                o.warn_bad_file_names,
+                |o, v| o.warn_bad_file_names = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "git-cherry-pick",
+                message(GIT, "settings.add.suffix", cx),
+                o.cherry_pick_suffix,
+                |o, v| o.cherry_pick_suffix = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![Cell::field(Button::new("git-gpg", gpg_button.clone()), gpg_button_width).searchable(gpg_button), status_label])
+                .indent(1),
             Row::group(message(GIT, "settings.push.group.title", cx)),
-            Row::new(vec![self.checkbox("git-auto-update", message(GIT, "settings.auto.update.on.push.rejected", cx), o.auto_update_on_push, |o, v| o.auto_update_on_push = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("git-push-dialog", message(GIT, "settings.push.dialog", cx), o.push_dialog, |o, v| o.push_dialog = v, window, cx)]).indent(1),
-            Row::new(vec![self.toggle(
-                CheckBox::new("git-push-protected", message(GIT, "settings.push.dialog.for.protected.branches", cx), o.push_dialog_protected_only).enabled(o.push_dialog),
-                message(GIT, "settings.push.dialog.for.protected.branches", cx),
-                |o, v| o.push_dialog_protected_only = v,
+            Row::new(vec![self.checkbox(
+                "git-auto-update",
+                message(GIT, "settings.auto.update.on.push.rejected", cx),
+                o.auto_update_on_push,
+                |o, v| o.auto_update_on_push = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "git-push-dialog",
+                message(GIT, "settings.push.dialog", cx),
+                o.push_dialog,
+                |o, v| o.push_dialog = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![
+                self.toggle(
+                    CheckBox::new(
+                        "git-push-protected",
+                        message(GIT, "settings.push.dialog.for.protected.branches", cx),
+                        o.push_dialog_protected_only,
+                    )
+                    .enabled(o.push_dialog),
+                    message(GIT, "settings.push.dialog.for.protected.branches", cx),
+                    |o, v| o.push_dialog_protected_only = v,
+                    window,
+                    cx,
+                ),
+            ])
+            .indent(2),
+            // `ExpandableTextFieldWithReadOnlyText`: the editor's font, filling the row.
+            Row::labeled(
+                message(GIT, "settings.protected.branched", cx),
+                vec![{
+                    let width = self.protected_branches_width(window, cx);
+                    Cell::field(BorderedField::new(self.protected_branches.clone(), width).font(editor_font), width)
+                }],
+            )
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "git-github-rules",
+                message(GIT, "settings.synchronize.branch.protection.rules", cx),
+                o.github_protection_rules,
+                |o, v| o.github_protection_rules = v,
                 window,
                 cx,
             )])
             .indent(2),
-            // `ExpandableTextFieldWithReadOnlyText`: the editor's font, filling the row.
-            Row::labeled(message(GIT, "settings.protected.branched", cx), vec![{
-                let width = self.protected_branches_width(window, cx);
-                Cell::field(BorderedField::new(self.protected_branches.clone(), width).font(editor_font), width)
-            }])
-            .indent(1),
-            Row::new(vec![self.checkbox("git-github-rules", message(GIT, "settings.synchronize.branch.protection.rules", cx), o.github_protection_rules, |o, v| o.github_protection_rules = v, window, cx)]).indent(2),
             Row::comment(message(GIT, "settings.synchronize.branch.protection.rules.description", cx), true).indent(2),
             Row::group(message(GIT, "settings.update.group.title", cx)),
-            Row::labeled(message(GIT, "settings.update.method", cx), vec![
-                self.radio("git-update-merge", message(GIT, "settings.git.update.method.merge", cx), |o| &mut o.update_rebase, false, window, cx),
-                self.radio("git-update-rebase", message(GIT, "settings.git.update.method.rebase", cx), |o| &mut o.update_rebase, true, window, cx),
-            ])
+            Row::labeled(
+                message(GIT, "settings.update.method", cx),
+                vec![
+                    self.radio(
+                        "git-update-merge",
+                        message(GIT, "settings.git.update.method.merge", cx),
+                        |o| &mut o.update_rebase,
+                        false,
+                        window,
+                        cx,
+                    ),
+                    self.radio(
+                        "git-update-rebase",
+                        message(GIT, "settings.git.update.method.rebase", cx),
+                        |o| &mut o.update_rebase,
+                        true,
+                        window,
+                        cx,
+                    ),
+                ],
+            )
             .independent()
             .indent(1),
-            Row::labeled(message(GIT, "settings.clean.working.tree", cx), vec![
-                self.radio("git-save-stash", message(GIT, "local.changes.save.policy.stash", cx), |o| &mut o.save_with_stash, true, window, cx),
-                self.radio("git-save-shelve", message(GIT, "local.changes.save.policy.shelve", cx), |o| &mut o.save_with_stash, false, window, cx),
-            ])
+            Row::labeled(
+                message(GIT, "settings.clean.working.tree", cx),
+                vec![
+                    self.radio(
+                        "git-save-stash",
+                        message(GIT, "local.changes.save.policy.stash", cx),
+                        |o| &mut o.save_with_stash,
+                        true,
+                        window,
+                        cx,
+                    ),
+                    self.radio(
+                        "git-save-shelve",
+                        message(GIT, "local.changes.save.policy.shelve", cx),
+                        |o| &mut o.save_with_stash,
+                        false,
+                        window,
+                        cx,
+                    ),
+                ],
+            )
             .independent()
             .indent(1),
             Row::labeled(filter_label, vec![self.filter_cell(window, cx)]).independent().indent(1),
-            Row::new(vec![self.checkbox("git-auto-fetch", message(GIT, "settings.git.auto.fetch.text", cx), o.auto_fetch, |o, v| o.auto_fetch = v, window, cx)]).indent(1),
-            Row::new(vec![self.toggle(
-                CheckBox::new("git-check-remote", message(GIT, "settings.git.check.remote.text", cx), o.check_remote).enabled(!o.auto_fetch),
-                message(GIT, "settings.git.check.remote.text", cx),
-                |o, v| o.check_remote = v,
+            Row::new(vec![self.checkbox(
+                "git-auto-fetch",
+                message(GIT, "settings.git.auto.fetch.text", cx),
+                o.auto_fetch,
+                |o, v| o.auto_fetch = v,
                 window,
                 cx,
             )])
             .indent(1),
-            Row::labeled(message(GIT, "settings.git.fetch.tags.label", cx), vec![
-                Cell::combo(self.fetch_tags.clone(), fetch_tags_width).searchable_items(super::appearance::items(&self.fetch_tags, cx)),
+            Row::new(vec![
+                self.toggle(
+                    CheckBox::new("git-check-remote", message(GIT, "settings.git.check.remote.text", cx), o.check_remote)
+                        .enabled(!o.auto_fetch),
+                    message(GIT, "settings.git.check.remote.text", cx),
+                    |o, v| o.check_remote = v,
+                    window,
+                    cx,
+                ),
             ])
+            .indent(1),
+            Row::labeled(
+                message(GIT, "settings.git.fetch.tags.label", cx),
+                vec![
+                    Cell::combo(self.fetch_tags.clone(), fetch_tags_width).searchable_items(super::appearance::items(&self.fetch_tags, cx)),
+                ],
+            )
             .independent()
             .top_gap(crate::form::MEDIUM_ROW_GAP),
-            Row::new(vec![self.checkbox("git-credential-helper", message(GIT, "settings.credential.helper", cx), o.credential_helper, |o, v| o.credential_helper = v, window, cx)]),
+            Row::new(vec![self.checkbox(
+                "git-credential-helper",
+                message(GIT, "settings.credential.helper", cx),
+                o.credential_helper,
+                |o, v| o.credential_helper = v,
+                window,
+                cx,
+            )]),
             Row::group(message(GIT, "settings.stash", cx)),
-            Row::new(vec![self.checkbox("git-combine-stashes", message(GIT, "settings.enable.stashes.and.shelves", cx), o.combine_stashes_and_shelves, |o, v| o.combine_stashes_and_shelves = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox(
+                "git-combine-stashes",
+                message(GIT, "settings.enable.stashes.and.shelves", cx),
+                o.combine_stashes_and_shelves,
+                |o, v| o.combine_stashes_and_shelves = v,
+                window,
+                cx,
+            )])
+            .indent(1),
             // `buttonsGroup(title)`: the title without its gap below, 2 pixels above the buttons.
             Row::new(vec![Cell::label(message(GIT, "settings.stash.show.diff.group", cx), window, cx).no_bottom_gap()])
                 .bottom_gap(crate::form::BUTTON_GROUP_HEADER_BOTTOM_GAP)
                 .indent(1),
-            Row::new(vec![self.radio("git-stash-local", message(GIT, "settings.stash.show.diff.with.local", cx), |o| &mut o.stash_diff_with_local, true, window, cx)]).indent(2),
-            Row::new(vec![self.radio("git-stash-head", message(GIT, "settings.stash.show.diff.with.head", cx), |o| &mut o.stash_diff_with_local, false, window, cx)]).indent(2),
+            Row::new(vec![self.radio(
+                "git-stash-local",
+                message(GIT, "settings.stash.show.diff.with.local", cx),
+                |o| &mut o.stash_diff_with_local,
+                true,
+                window,
+                cx,
+            )])
+            .indent(2),
+            Row::new(vec![self.radio(
+                "git-stash-head",
+                message(GIT, "settings.stash.show.diff.with.head", cx),
+                |o| &mut o.stash_diff_with_local,
+                false,
+                window,
+                cx,
+            )])
+            .indent(2),
         ];
         let (form, _, height) = layout(rows, Some(self.width), window, cx);
         div().w(px(self.width)).h(px(height)).child(form)

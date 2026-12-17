@@ -108,11 +108,8 @@ pub struct SchemeData {
 pub fn read_schemes(xml: &str, os: Os) -> Result<Vec<SchemeData>, ThemeError> {
     let document = roxmltree::Document::parse(xml).map_err(|error| ThemeError::Xml(error.to_string()))?;
     let root = document.root_element();
-    let elements: Vec<Node> = if root.has_tag_name("scheme") {
-        vec![root]
-    } else {
-        root.children().filter(|node| node.has_tag_name("scheme")).collect()
-    };
+    let elements: Vec<Node> =
+        if root.has_tag_name("scheme") { vec![root] } else { root.children().filter(|node| node.has_tag_name("scheme")).collect() };
     Ok(elements.into_iter().map(|node| read_scheme(node, os)).collect())
 }
 
@@ -172,11 +169,7 @@ fn read_setting(scheme: &mut EditorColorsScheme, option: Node, os: Os) {
 /// `TextAttributesReader.readAttributes`.
 fn read_attributes(value: Node, os: Os) -> TextAttributes {
     let child = |name: &str| {
-        value
-            .children()
-            .filter(|n| n.has_tag_name("option"))
-            .find(|n| n.attribute("name") == Some(name))
-            .and_then(|n| read_value(n, os))
+        value.children().filter(|n| n.has_tag_name("option")).find(|n| n.attribute("name") == Some(name)).and_then(|n| read_value(n, os))
     };
     TextAttributes {
         foreground: child("FOREGROUND").and_then(to_color),
@@ -196,9 +189,7 @@ fn read_value<'a>(option: Node<'a, 'a>, os: Os) -> Option<&'a str> {
         Os::Windows => "windows",
         Os::Linux => "linux",
     };
-    [os_attribute, "value"]
-        .iter()
-        .find_map(|attribute| option.attribute(*attribute).map(str::trim).filter(|v| !v.is_empty()))
+    [os_attribute, "value"].iter().find_map(|attribute| option.attribute(*attribute).map(str::trim).filter(|v| !v.is_empty()))
 }
 
 /// `ValueElementReader.toColor`: six or more digits are `ColorHexUtil.fromHex` (alpha last), shorter
@@ -229,12 +220,8 @@ fn to_effect(value: &str) -> Option<EffectType> {
 }
 
 fn to_font_style(value: &str) -> Option<FontStyle> {
-    const NAMES: [(&str, FontStyle); 4] = [
-        ("PLAIN", FontStyle::Plain),
-        ("BOLD", FontStyle::Bold),
-        ("ITALIC", FontStyle::Italic),
-        ("BOLD_ITALIC", FontStyle::BoldItalic),
-    ];
+    const NAMES: [(&str, FontStyle); 4] =
+        [("PLAIN", FontStyle::Plain), ("BOLD", FontStyle::Bold), ("ITALIC", FontStyle::Italic), ("BOLD_ITALIC", FontStyle::BoldItalic)];
     enum_value(value, &NAMES)
 }
 

@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use indexmap::IndexMap;
 use serde_json::Value as Json;
 
+use crate::Color;
 use crate::bean::{ThemeBean, import_from_parent_theme};
 use crate::color_map::initialize_named_colors;
 use crate::value::{Insets, Size, Value, parse_ui_theme_value};
-use crate::Color;
 
 /// A loaded theme with its parents merged in and its named colors resolved.
 #[derive(Clone, Debug)]
@@ -56,8 +56,7 @@ impl UiTheme {
     /// that are not hex colors name classic palette entries, which New UI icons don't use, and
     /// are skipped.
     pub fn icon_color_palette(&self) -> Vec<(Color, Color)> {
-        let Some(Json::Object(palette)) = self.bean.icons.as_ref().and_then(|icons| icons.get("ColorPalette"))
-        else {
+        let Some(Json::Object(palette)) = self.bean.icons.as_ref().and_then(|icons| icons.get("ColorPalette")) else {
             return Vec::new();
         };
         palette
@@ -101,9 +100,7 @@ impl UiTheme {
         let Some(ui) = &self.bean.ui else { return };
         for (key, value) in ui {
             let value = match value {
-                Some(Value::String(name)) if self.colors.contains_key(name) => {
-                    Some(Value::Color(self.colors[name]))
-                }
+                Some(Value::String(name)) if self.colors.contains_key(name) => Some(Value::Color(self.colors[name])),
                 Some(value) => parse_ui_theme_value(key, value.clone()),
                 None => None,
             };
@@ -111,8 +108,7 @@ impl UiTheme {
             if let Some(pattern) = key.strip_prefix("*.") {
                 let tail = &key[1..];
                 defaults.add_pattern(pattern, value.clone());
-                let matching: Vec<String> =
-                    defaults.values.keys().filter(|k| k.ends_with(tail)).cloned().collect();
+                let matching: Vec<String> = defaults.values.keys().filter(|k| k.ends_with(tail)).cloned().collect();
                 for matching_key in matching {
                     defaults.put(matching_key, value.clone());
                 }
@@ -170,9 +166,7 @@ impl UiDefaults {
         let compact: Vec<(String, Value)> = self
             .values
             .iter()
-            .filter_map(|(key, value)| {
-                key.strip_suffix(".compact").map(|base| (base.to_owned(), value.clone()))
-            })
+            .filter_map(|(key, value)| key.strip_suffix(".compact").map(|base| (base.to_owned(), value.clone())))
             .collect();
         for (key, value) in compact {
             self.values.insert(key, value);

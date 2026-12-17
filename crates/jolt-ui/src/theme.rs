@@ -74,10 +74,7 @@ impl Theme {
     /// Loads the theme with `id` and makes it the active one.
     pub fn set(id: &str, cx: &mut App) -> Result<(), ThemeError> {
         let theme = jolt_theme::load_theme(id, Os::current())?;
-        let (compact, generation) = cx
-            .try_global::<Theme>()
-            .map(|current| (current.compact, current.generation + 1))
-            .unwrap_or((false, 0));
+        let (compact, generation) = cx.try_global::<Theme>().map(|current| (current.compact, current.generation + 1)).unwrap_or((false, 0));
         let mut next = Self::new(theme, compact, generation);
         if let Some(current) = cx.try_global::<Theme>() {
             next.ui_font_family = current.ui_font_family.clone();
@@ -187,9 +184,7 @@ impl Theme {
 
     /// The color for `key`, trying each key in turn and then `fallback`.
     pub fn color_chain(&self, keys: &[&str], fallback: u32) -> Hsla {
-        keys.iter()
-            .find_map(|key| self.color_opt(key))
-            .unwrap_or_else(|| hsla(Color::from_rgb(fallback)))
+        keys.iter().find_map(|key| self.color_opt(key)).unwrap_or_else(|| hsla(Color::from_rgb(fallback)))
     }
 
     /// `JBUI.getInt(key, default)` in pixels.
@@ -230,22 +225,11 @@ fn load_editor_scheme(theme: &UiTheme) -> EditorColorsScheme {
 }
 
 pub fn hsla(color: Color) -> Hsla {
-    Rgba {
-        r: color.r as f32 / 255.0,
-        g: color.g as f32 / 255.0,
-        b: color.b as f32 / 255.0,
-        a: color.a as f32 / 255.0,
-    }
-    .into()
+    Rgba { r: color.r as f32 / 255.0, g: color.g as f32 / 255.0, b: color.b as f32 / 255.0, a: color.a as f32 / 255.0 }.into()
 }
 
 pub fn edges(insets: Insets) -> Edges<Pixels> {
-    Edges {
-        top: px(insets.top as f32),
-        left: px(insets.left as f32),
-        bottom: px(insets.bottom as f32),
-        right: px(insets.right as f32),
-    }
+    Edges { top: px(insets.top as f32), left: px(insets.left as f32), bottom: px(insets.bottom as f32), right: px(insets.right as f32) }
 }
 
 /// Access to the active [`Theme`].
@@ -283,8 +267,5 @@ pub fn styled_editor_font(
 /// An editor font, with or without ligatures.
 pub fn editor_font(family: &SharedString, ligatures: bool) -> gpui::Font {
     let on = u32::from(ligatures);
-    gpui::Font {
-        features: gpui::FontFeatures(Arc::new(vec![("calt".into(), on), ("liga".into(), on)])),
-        ..gpui::font(family.clone())
-    }
+    gpui::Font { features: gpui::FontFeatures(Arc::new(vec![("calt".into(), on), ("liga".into(), on)])), ..gpui::font(family.clone()) }
 }

@@ -42,11 +42,7 @@ impl GrayFilter {
         };
         let contrast = self.contrast as f64;
         gray = if contrast >= 0. {
-            if gray >= 127 {
-                (gray as f64 + (255 - gray) as f64 * contrast) as i32
-            } else {
-                (gray as f64 - gray as f64 * contrast) as i32
-            }
+            if gray >= 127 { (gray as f64 + (255 - gray) as f64 * contrast) as i32 } else { (gray as f64 - gray as f64 * contrast) as i32 }
         } else {
             (127. + (gray - 127) as f64 * (contrast + 1.)) as i32
         };

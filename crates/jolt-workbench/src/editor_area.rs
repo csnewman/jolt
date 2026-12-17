@@ -13,14 +13,14 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, canvas, div,
+    point, prelude::FluentBuilder as _, px,
 };
 use jolt_editor::{Editor, EditorEvent, Opened};
-use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::current_theme::{editor, editor_tabs};
 use jolt_ui::icons::general;
+use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::project_view::file_icon;
@@ -109,9 +109,9 @@ impl EditorArea {
                 .detach();
                 TabContent::Editor(editor)
             }
-            Opened::TooLarge { size } => TabContent::Notice(
-                format!("The file is too large to open in the editor ({:.1} MB)", size as f64 / (1024. * 1024.)).into(),
-            ),
+            Opened::TooLarge { size } => {
+                TabContent::Notice(format!("The file is too large to open in the editor ({:.1} MB)", size as f64 / (1024. * 1024.)).into())
+            }
             Opened::Binary => TabContent::Notice("The file is not text".into()),
             Opened::Error(error) => TabContent::Notice(format!("Cannot open the file: {error}").into()),
         }
@@ -257,16 +257,14 @@ impl EditorArea {
         let path = tab.path.clone();
         let Some(repository) = jolt_git::Repository::discover(&path) else { return };
         let task = cx.background_spawn(async move { repository.blame(&path).map(|lines| (lines, repository.last_revision(&path))) });
-        cx.spawn(async move |_, cx| {
-            match task.await {
-                Ok((lines, last_revision)) => {
-                    editor.update(cx, |editor, cx| {
-                        let annotation = crate::annotate::annotation(&lines, last_revision.as_deref(), cx.theme(), &chrono::Local::now());
-                        editor.set_annotation(Some(annotation), cx);
-                    });
-                }
-                Err(error) => log::error!("cannot annotate: {error}"),
+        cx.spawn(async move |_, cx| match task.await {
+            Ok((lines, last_revision)) => {
+                editor.update(cx, |editor, cx| {
+                    let annotation = crate::annotate::annotation(&lines, last_revision.as_deref(), cx.theme(), &chrono::Local::now());
+                    editor.set_annotation(Some(annotation), cx);
+                });
             }
+            Err(error) => log::error!("cannot annotate: {error}"),
         })
         .detach();
     }
@@ -298,12 +296,16 @@ impl EditorArea {
                     item.icon = if line_numbers { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
                 // IntelliJ's defaults, until Jolt draws breakpoints, indent guides and sticky lines.
-                "XDebugger.Show.Breakpoints.Over.Line.Numbers" | "EditorGutterToggleGlobalIndentLines" | "EditorGutterToggleGlobalStickyLines" => {
-                    item.icon = MenuIcon::Checked
-                }
+                "XDebugger.Show.Breakpoints.Over.Line.Numbers"
+                | "EditorGutterToggleGlobalIndentLines"
+                | "EditorGutterToggleGlobalStickyLines" => item.icon = MenuIcon::Checked,
                 // Breadcrumbs is disabled (`ToggleBreadcrumbsSettingsAction`), its choices with it.
-                "ConfigureSoftWraps" | "EditorBreadcrumbsSettings" | "ShowGutterIconsSettings" | "EditorBreadcrumbsShowAbove"
-                | "EditorBreadcrumbsShowBelow" | "EditorBreadcrumbsHideBoth" => {}
+                "ConfigureSoftWraps"
+                | "EditorBreadcrumbsSettings"
+                | "ShowGutterIconsSettings"
+                | "EditorBreadcrumbsShowAbove"
+                | "EditorBreadcrumbsShowBelow"
+                | "EditorBreadcrumbsHideBoth" => {}
                 _ => return false,
             }
             true
@@ -322,7 +324,9 @@ impl EditorArea {
 
     /// Whether the editor of `path` shows its annotation.
     pub(crate) fn is_annotated(&self, path: &Path, cx: &App) -> bool {
-        self.tabs.iter().any(|tab| tab.path == path && matches!(&tab.content, TabContent::Editor(editor) if editor.read(cx).has_annotation()))
+        self.tabs
+            .iter()
+            .any(|tab| tab.path == path && matches!(&tab.content, TabContent::Editor(editor) if editor.read(cx).has_annotation()))
     }
 
     /// The open file's path relative to the project root, for the status bar breadcrumbs.
@@ -465,13 +469,7 @@ impl EditorArea {
 
     fn render_notice(&self, text: SharedString, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(editor::empty_text_foreground(theme))
-            .child(text)
+        div().size_full().flex().items_center().justify_center().text_color(editor::empty_text_foreground(theme)).child(text)
     }
 
     /// The hints painted on an empty editor area (`EditorEmptyTextPainter` with `UIUtil.TextPainter`):
@@ -577,9 +575,8 @@ impl EmptyTextStyle {
         for (action, shortcut) in &self.lines {
             // The text before the shortcut keeps the space that separates them.
             let text = if shortcut.is_empty() { action.to_string() } else { format!("{action} ") };
-            let origin = |dx: i32, dy: i32| {
-                point(bounds.origin.x + px((x + dx) as f32), bounds.origin.y + metrics.top_for_baseline(baseline + dy))
-            };
+            let origin =
+                |dx: i32, dy: i32| point(bounds.origin.x + px((x + dx) as f32), bounds.origin.y + metrics.top_for_baseline(baseline + dy));
             if let Some(shadow) = self.shadow {
                 shape(text.clone(), shadow, window).paint(origin(1, 1), line_height, TextAlign::Left, None, window, cx).ok();
             }

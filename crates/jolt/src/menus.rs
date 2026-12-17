@@ -40,11 +40,8 @@ pub fn init(cx: &mut App) {
     collect_ids(&system.registry.menu(MAIN_MENU), &mut ids);
     // The app menu's own items, which macOS puts outside the main menu.
     ids.insert("ShowSettings".to_owned());
-    let mut bindings = vec![
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("alt-cmd-h", HideOthers, None),
-    ];
+    let mut bindings =
+        vec![KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None)];
     for id in ids {
         for shortcut in system.keymap.shortcuts(&id) {
             let first = &shortcut.first;
@@ -59,9 +56,7 @@ pub fn init(cx: &mut App) {
     }
     // Editor actions, bound where an editor has focus so that plain keys such as arrows stay free
     // elsewhere.
-    let editor_context = Some(std::rc::Rc::new(
-        gpui::KeyBindingContextPredicate::parse("Editor").expect("a valid context predicate"),
-    ));
+    let editor_context = Some(std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse("Editor").expect("a valid context predicate")));
     for id in jolt_editor::ACTIONS {
         for shortcut in system.keymap.shortcuts(id) {
             let action = Box::new(PerformAction { id: (*id).into() });

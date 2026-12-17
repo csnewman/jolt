@@ -105,10 +105,7 @@ impl FontMetrics {
 pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
     let text_system = window.text_system();
     let id = text_system.resolve_font(font);
-    px(text
-        .chars()
-        .map(|ch| text_system.advance(id, size, ch).map_or(0., |advance| (f32::from(advance.width) + 0.5).floor()))
-        .sum())
+    px(text.chars().map(|ch| text_system.advance(id, size, ch).map_or(0., |advance| (f32::from(advance.width) + 0.5).floor())).sum())
 }
 
 /// `GlyphVector.getPixelBounds` with integer metrics: the text's ink, each glyph where the rounded

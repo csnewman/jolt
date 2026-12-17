@@ -226,12 +226,7 @@ impl MinusculeMatcher {
     /// `matchingDegree(name, valueStartCaseMatch, fragments)`: the degree of `fragments`, which
     /// [`MinusculeMatcher::matching_fragments`] returned for `name` (the Git branches popup
     /// computes both, `GitBranchesTreeModelUtil`). `None` gives `i32::MIN`.
-    pub fn matching_degree_with_fragments(
-        &self,
-        name: &str,
-        value_start_case_match: bool,
-        fragments: Option<&[Range<usize>]>,
-    ) -> i32 {
+    pub fn matching_degree_with_fragments(&self, name: &str, value_start_case_match: bool, fragments: Option<&[Range<usize>]>) -> i32 {
         let units = utf16(name);
         let fragments = fragments.map(|fragments| to_unit_ranges(name, fragments));
         // `MatcherWithFallback.matchingDegree`: the degree as the matcher that gave the fragments
@@ -286,9 +281,7 @@ fn to_char_ranges(name: &[u16], fragments: Vec<Range<usize>>) -> Vec<Range<usize
     let inside_pair = |offset: usize| name.get(offset).is_some_and(|&unit| is_low_surrogate(unit));
     fragments
         .into_iter()
-        .map(|fragment| {
-            chars_before[fragment.start] - usize::from(inside_pair(fragment.start))..chars_before[fragment.end]
-        })
+        .map(|fragment| chars_before[fragment.start] - usize::from(inside_pair(fragment.start))..chars_before[fragment.end])
         .collect()
 }
 
@@ -438,12 +431,7 @@ impl MinusculeMatcherImpl {
     /// `matchWildcards`: after a wildcard (`*` or a space), finds the first non-wildcard pattern
     /// character in `name` from `name_index`, and matches a fragment there. `None` for
     /// `name_index` is IntelliJ's -1, no match.
-    fn match_wildcards(
-        &self,
-        name: &[u16],
-        pattern_index: usize,
-        name_index: Option<usize>,
-    ) -> Option<Vec<Range<usize>>> {
+    fn match_wildcards(&self, name: &[u16], pattern_index: usize, name_index: Option<usize>) -> Option<Vec<Range<usize>>> {
         let name_index = name_index?;
         if !self.is_wildcard_at(pattern_index) {
             return if pattern_index == self.pattern.len() {
@@ -506,9 +494,7 @@ impl MinusculeMatcherImpl {
             // Match the remaining pattern only if no fragment as long or longer was seen. After
             // one, matching the remaining pattern letters with the remaining name failed, and
             // with less of the name left it fails again.
-            if fragment_length > max_found_length
-                || index + fragment_length == name.len() && self.is_trailing_space_pattern()
-            {
+            if fragment_length > max_found_length || index + fragment_length == name.len() && self.is_trailing_space_pattern() {
                 if !self.is_middle_match(name, pattern_index, index) {
                     max_found_length = fragment_length;
                 }
@@ -517,11 +503,7 @@ impl MinusculeMatcherImpl {
                 }
             }
             let next = self.find_next_pattern_char_occurrence(name, index + 1, pattern_index);
-            name_index = if allow_special_chars {
-                next
-            } else {
-                self.check_for_special_chars(name, index + 1, next, pattern_index)
-            };
+            name_index = if allow_special_chars { next } else { self.check_for_special_chars(name, index + 1, next, pattern_index) };
         }
         None
     }
@@ -538,13 +520,7 @@ impl MinusculeMatcherImpl {
 
     /// `checkForSpecialChars`: `end`, unless matching there skips a hard separator or a dot that
     /// the pattern doesn't allow skipping.
-    fn check_for_special_chars(
-        &self,
-        name: &[u16],
-        start: usize,
-        end: Option<usize>,
-        pattern_index: usize,
-    ) -> Option<usize> {
+    fn check_for_special_chars(&self, name: &[u16], start: usize, end: Option<usize>, pattern_index: usize) -> Option<usize> {
         let end = end?;
         // Pattern humps may match in words separated by the hard separators, lowercase letters
         // may not.
@@ -553,10 +529,7 @@ impl MinusculeMatcherImpl {
         }
         // If the user has typed a dot, don't skip other dots between humps, but one pattern dot
         // may match several name dots.
-        if self.has_dots
-            && !self.is_pattern_char_before(pattern_index, DOT)
-            && index_of(name, DOT, start, end, false).is_some()
-        {
+        if self.has_dots && !self.is_pattern_char_before(pattern_index, DOT) && index_of(name, DOT, start, end, false).is_some() {
             return None;
         }
         Some(end)
@@ -575,8 +548,7 @@ impl MinusculeMatcherImpl {
 
     /// `charEquals`.
     fn char_equals(&self, pattern_char: u16, pattern_index: usize, c: u16, ignore_case: bool) -> bool {
-        pattern_char == c
-            || ignore_case && (self.to_lower_case[pattern_index] == c || self.to_upper_case[pattern_index] == c)
+        pattern_char == c || ignore_case && (self.to_lower_case[pattern_index] == c || self.to_upper_case[pattern_index] == c)
     }
 
     /// `matchFragment`.
@@ -612,9 +584,7 @@ impl MinusculeMatcherImpl {
 
     /// `isSkippingDigitBetweenPatternDigits`.
     fn is_skipping_digit_between_pattern_digits(&self, pattern_index: usize, name_char: u16) -> bool {
-        is_digit(self.pattern[pattern_index].into())
-            && is_digit(self.pattern[pattern_index - 1].into())
-            && is_digit(name_char.into())
+        is_digit(self.pattern[pattern_index].into()) && is_digit(self.pattern[pattern_index - 1].into()) && is_digit(name_char.into())
     }
 
     /// `matchInsideFragment`: given the longest fragment the pattern matches at `name_index`,
@@ -629,9 +599,8 @@ impl MinusculeMatcherImpl {
         // Exact middle matches have to be at least of length 3, to prevent too many irrelevant
         // matches.
         let min_fragment = if self.is_middle_match(name, pattern_index, name_index) { 3 } else { 1 };
-        self.improve_camel_humps(name, pattern_index, name_index, fragment_length, min_fragment).or_else(|| {
-            self.find_longest_matching_prefix(name, pattern_index, name_index, fragment_length, min_fragment)
-        })
+        self.improve_camel_humps(name, pattern_index, name_index, fragment_length, min_fragment)
+            .or_else(|| self.find_longest_matching_prefix(name, pattern_index, name_index, fragment_length, min_fragment))
     }
 
     /// `isMiddleMatch`: whether the pattern character after `*` matches inside a word.
@@ -663,10 +632,8 @@ impl MinusculeMatcherImpl {
             let ranges = if self.is_wildcard_at(pattern_index + i) {
                 self.match_wildcards(name, pattern_index + i, Some(name_index + i))
             } else {
-                let next_occurrence =
-                    self.find_next_pattern_char_occurrence(name, name_index + i + 1, pattern_index + i);
-                let next_occurrence =
-                    self.check_for_special_chars(name, name_index + i, next_occurrence, pattern_index + i);
+                let next_occurrence = self.find_next_pattern_char_occurrence(name, name_index + i + 1, pattern_index + i);
+                let next_occurrence = self.check_for_special_chars(name, name_index + i, next_occurrence, pattern_index + i);
                 next_occurrence.and_then(|next| self.match_skipping_words(name, pattern_index + i, Some(next), false))
             };
             if let Some(ranges) = ranges {
@@ -698,22 +665,12 @@ impl MinusculeMatcherImpl {
     }
 
     /// `isUppercasePatternVsLowercaseNameChar`.
-    fn is_uppercase_pattern_vs_lowercase_name_char(
-        &self,
-        name: &[u16],
-        pattern_index: usize,
-        name_index: usize,
-    ) -> bool {
+    fn is_uppercase_pattern_vs_lowercase_name_char(&self, name: &[u16], pattern_index: usize, name_index: usize) -> bool {
         self.is_upper_case[pattern_index] && self.pattern[pattern_index] != name[name_index]
     }
 
     /// `findUppercaseMatchFurther`.
-    fn find_uppercase_match_further(
-        &self,
-        name: &[u16],
-        pattern_index: usize,
-        name_index: usize,
-    ) -> Option<Vec<Range<usize>>> {
+    fn find_uppercase_match_further(&self, name: &[u16], pattern_index: usize, name_index: usize) -> Option<Vec<Range<usize>>> {
         let next_word_start = self.index_of_word_start(name, pattern_index, name_index);
         self.match_wildcards(name, pattern_index, next_word_start)
     }
@@ -762,9 +719,7 @@ impl MinusculeMatcherImpl {
     fn index_of_word_start(&self, name: &[u16], pattern_index: usize, start_from: usize) -> Option<usize> {
         let p = self.pattern[pattern_index];
         if start_from >= name.len()
-            || self.mixed_case
-                && self.is_lower_case[pattern_index]
-                && !(pattern_index > 0 && self.is_word_separator[pattern_index - 1])
+            || self.mixed_case && self.is_lower_case[pattern_index] && !(pattern_index > 0 && self.is_word_separator[pattern_index - 1])
         {
             return None;
         }
@@ -1111,9 +1066,7 @@ fn is_kana_break(cur: u32, prev: u32) -> bool {
         return false;
     }
     let is_kana = |script| script == UnicodeScript::Katakana || script == UnicodeScript::Hiragana;
-    (is_kana(cur_script) || is_kana(prev_script))
-        && prev_script != UnicodeScript::Common
-        && cur_script != UnicodeScript::Common
+    (is_kana(cur_script) || is_kana(prev_script)) && prev_script != UnicodeScript::Common && cur_script != UnicodeScript::Common
 }
 
 /// `CodePoint.kt`'s `UnicodeScript`: the scripts `isKanaBreak` tells apart.
@@ -1819,10 +1772,7 @@ mod tests {
     fn matching_fragments() {
         let sample = "NoClassDefFoundException";
         //            0 2    7  10   15    21
-        assert_eq!(
-            case_insensitive_matcher("ncldfou*ion").matching_fragments(sample),
-            Some(vec![0..1, 2..4, 7..8, 10..13, 21..24])
-        );
+        assert_eq!(case_insensitive_matcher("ncldfou*ion").matching_fragments(sample), Some(vec![0..1, 2..4, 7..8, 10..13, 21..24]));
 
         let sample = "doGet(HttpServletRequest, HttpServletResponse):void";
         //            0                     22
@@ -2015,10 +1965,7 @@ mod tests {
         let name = "origin/feature-x";
         let fragments = matcher.matching_fragments(name);
         assert_eq!(fragments, Some(vec![7..11]));
-        assert_eq!(
-            matcher.matching_degree_with_fragments(name, false, fragments.as_deref()),
-            matcher.matching_degree(name)
-        );
+        assert_eq!(matcher.matching_degree_with_fragments(name, false, fragments.as_deref()), matcher.matching_degree(name));
         assert!(!matcher.is_start_match(name));
         assert!(!matcher.matches("origin/main"));
     }
@@ -2032,9 +1979,6 @@ mod tests {
         assert_eq!(fragments, vec![2..6]);
         assert_eq!(byte_ranges(name, &fragments), vec![5..9]);
         assert_eq!(&name[5..9], "feat");
-        assert_eq!(
-            matcher.matching_degree_with_fragments(name, false, Some(&fragments)),
-            matcher.matching_degree(name)
-        );
+        assert_eq!(matcher.matching_degree_with_fragments(name, false, Some(&fragments)), matcher.matching_degree(name));
     }
 }

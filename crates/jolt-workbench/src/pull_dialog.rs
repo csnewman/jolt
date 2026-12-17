@@ -11,7 +11,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled, Window, canvas, div, px, size};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled,
+    Window, canvas, div, px, size,
+};
 use jolt_git::{RefKind, Repository};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::validation_popup::ValidationTooltip;

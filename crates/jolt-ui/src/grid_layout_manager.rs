@@ -539,16 +539,9 @@ impl<'a> DimensionInfo<'a> {
         let mut spans_after_elimination: Vec<usize> = components.iter().map(|c| c.span).collect();
         let mut eliminated = Vec::new();
         eliminate(&mut cells, &mut spans_after_elimination, Some(&mut eliminated));
-        let mut info = Self {
-            cell_count,
-            gap,
-            components,
-            stretches: vec![1; cell_count],
-            spans_after_elimination,
-            cell_size_policies: Vec::new(),
-        };
-        info.cell_size_policies =
-            (0..cell_count).map(|cell| info.get_cell_size_policy_impl(cell, &eliminated)).collect();
+        let mut info =
+            Self { cell_count, gap, components, stretches: vec![1; cell_count], spans_after_elimination, cell_size_policies: Vec::new() };
+        info.cell_size_policies = (0..cell_count).map(|cell| info.get_cell_size_policy_impl(cell, &eliminated)).collect();
         info
     }
 
@@ -604,16 +597,8 @@ impl<'a> DimensionInfo<'a> {
         }
 
         (if can_shrink { GridConstraints::SIZEPOLICY_CAN_SHRINK } else { 0 })
-            | (if can_grow || (count_of_belonging_components > 0 && weak_can_grow) {
-                GridConstraints::SIZEPOLICY_CAN_GROW
-            } else {
-                0
-            })
-            | (if want_grow || (count_of_belonging_components > 0 && weak_want_grow) {
-                GridConstraints::SIZEPOLICY_WANT_GROW
-            } else {
-                0
-            })
+            | (if can_grow || (count_of_belonging_components > 0 && weak_can_grow) { GridConstraints::SIZEPOLICY_CAN_GROW } else { 0 })
+            | (if want_grow || (count_of_belonging_components > 0 && weak_want_grow) { GridConstraints::SIZEPOLICY_WANT_GROW } else { 0 })
     }
 
     /// `getCellSizePolicyFromInheriting`: the policies, combined, that the nested grids over the cell
@@ -693,15 +678,11 @@ impl<'a> GridAxis<'a> {
             let cell = axis.cell(&item.constraints);
             let span = axis.span(&item.constraints);
             assert!(cell < cell_count, "wrong {cell_name}: {cell}");
-            assert!(
-                span >= 1 && cell + span <= cell_count,
-                "wrong {span_name}: {span}; {cell_name}={cell} count={cell_count}"
-            );
+            assert!(span >= 1 && cell + span <= cell_count, "wrong {span_name}: {span}; {cell_name}={cell} count={cell_count}");
         }
         let own_gap = axis.gap(layout);
         let gap = if own_gap != -1 { own_gap } else { inherited_gap };
-        let components =
-            items.iter().filter(|item| item.visible).map(|item| ComponentInfo::new(item, axis, gap)).collect();
+        let components = items.iter().filter(|item| item.visible).map(|item| ComponentInfo::new(item, axis, gap)).collect();
         Self {
             axis,
             min_cell_size: layout.min_cell_size,
@@ -813,12 +794,8 @@ impl<'a> GridAxis<'a> {
             .zip(&components)
             .map(|(c, &(_, length))| {
                 c.grid.as_ref().map(|grid| {
-                    let parent = c.constraints.use_parent_layout.then_some(ParentCells {
-                        xs: &xs,
-                        widths: &widths,
-                        cell: c.cell,
-                        span: c.span,
-                    });
+                    let parent =
+                        c.constraints.use_parent_layout.then_some(ParentCells { xs: &xs, widths: &widths, cell: c.cell, span: c.span });
                     grid.layout_container(length, parent.as_ref())
                 })
             })
@@ -933,9 +910,8 @@ impl<'a> GridAxis<'a> {
         if check_prefs {
             // Below the preferred size.
             let prefs = self.get_min_or_pref_sizes(false);
-            let found = mark_cells(allowed_cells, &mut higher_priority_cells, |cell| {
-                !is_cell_empty(info, cell) && prefs[cell] > widths[cell]
-            });
+            let found =
+                mark_cells(allowed_cells, &mut higher_priority_cells, |cell| !is_cell_empty(info, cell) && prefs[cell] > widths[cell]);
             if found > 0 {
                 return higher_priority_cells;
             }
@@ -1285,8 +1261,7 @@ mod tests {
         // <empty>
         // button 2
         let layout = grid(3, 1, 0, 0);
-        let button1 =
-            gc(0, 0, 1, 1, ANCHOR_CENTER, FILL_BOTH, SIZEPOLICY_CAN_GROW, SIZEPOLICY_CAN_SHRINK, None, None, None, 0);
+        let button1 = gc(0, 0, 1, 1, ANCHOR_CENTER, FILL_BOTH, SIZEPOLICY_CAN_GROW, SIZEPOLICY_CAN_SHRINK, None, None, None, 0);
         let h_size_policy = SIZEPOLICY_CAN_GROW | SIZEPOLICY_CAN_SHRINK;
         let button2 = gc(2, 0, 1, 1, ANCHOR_CENTER, FILL_BOTH, h_size_policy, SIZEPOLICY_FIXED, None, None, None, 0);
         let items = [Item::new(button1, size(9, 7), size(50, 10)), Item::new(button2, size(15, 6), size(50, 10))];
@@ -1302,13 +1277,9 @@ mod tests {
     #[test]
     fn layout3_test1() {
         let layout = grid(2, 1, 0, 0);
-        let constraints = |row| {
-            gc(row, 0, 1, 1, ANCHOR_CENTER, FILL_BOTH, SIZEPOLICY_WANT_GROW, SIZEPOLICY_FIXED, None, None, None, 0)
-        };
-        let items = [
-            Item::new(constraints(0), DEFAULTS_MINIMUM, size(100, 40)),
-            Item::new(constraints(1), DEFAULTS_MINIMUM, size(100, 100)),
-        ];
+        let constraints = |row| gc(row, 0, 1, 1, ANCHOR_CENTER, FILL_BOTH, SIZEPOLICY_WANT_GROW, SIZEPOLICY_FIXED, None, None, None, 0);
+        let items =
+            [Item::new(constraints(0), DEFAULTS_MINIMUM, size(100, 40)), Item::new(constraints(1), DEFAULTS_MINIMUM, size(100, 100))];
 
         assert_eq!(layout.preferred_size(&items, NO_INSETS).height, 140);
     }
@@ -1363,10 +1334,7 @@ mod tests {
         ];
 
         let preferred_size = layout.preferred_size(&items, NO_INSETS);
-        assert_eq!(
-            column_policies(&layout, &items),
-            [SIZEPOLICY_CAN_SHRINK, SIZEPOLICY_WANT_GROW, SIZEPOLICY_CAN_SHRINK]
-        );
+        assert_eq!(column_policies(&layout, &items), [SIZEPOLICY_CAN_SHRINK, SIZEPOLICY_WANT_GROW, SIZEPOLICY_CAN_SHRINK]);
         assert_eq!(preferred_size, size(100, 60));
 
         let result = layout.layout(&items, NO_INSETS, size(400, 100));
@@ -1387,10 +1355,7 @@ mod tests {
         ];
 
         let preferred_size = layout.preferred_size(&items, NO_INSETS);
-        assert_eq!(
-            column_policies(&layout, &items),
-            [SIZEPOLICY_FIXED, SIZEPOLICY_WANT_GROW | SIZEPOLICY_CAN_SHRINK, SIZEPOLICY_FIXED]
-        );
+        assert_eq!(column_policies(&layout, &items), [SIZEPOLICY_FIXED, SIZEPOLICY_WANT_GROW | SIZEPOLICY_CAN_SHRINK, SIZEPOLICY_FIXED]);
         assert_eq!(preferred_size, size(110, 60));
 
         let result = layout.layout(&items, NO_INSETS, size(400, 100));
@@ -1404,9 +1369,8 @@ mod tests {
     fn layout6_test1() {
         // control(min size 10) control(same) control(same)
         let layout = grid(2, 3, 0, 0);
-        let items: Vec<Item> = (0..3)
-            .map(|column| Item::new(fixed_down(0, column, 1, SIZEPOLICY_WANT_GROW), TEXT_FIELD_SIZE, size(10, 30)))
-            .collect();
+        let items: Vec<Item> =
+            (0..3).map(|column| Item::new(fixed_down(0, column, 1, SIZEPOLICY_WANT_GROW), TEXT_FIELD_SIZE, size(10, 30))).collect();
 
         assert_eq!(layout.preferred_size(&items, NO_INSETS).width, 30);
         for width in 31..100 {
@@ -1443,20 +1407,10 @@ mod tests {
             gc(row, column, 1, col_span, anchor, fill, h_size_policy, v_size_policy, None, preferred_size, None, 0)
         };
         let items = [
-            Item::new(
-                constraints(0, 0, 1, SIZEPOLICY_CAN_SHRINK + SIZEPOLICY_CAN_GROW, None),
-                size(10, 10),
-                size(100, 10),
-            ),
+            Item::new(constraints(0, 0, 1, SIZEPOLICY_CAN_SHRINK + SIZEPOLICY_CAN_GROW, None), size(10, 10), size(100, 10)),
             Item::new(constraints(0, 1, 1, SIZEPOLICY_CAN_SHRINK, None), size(10, 10), size(100, 10)),
             Item::new(
-                constraints(
-                    1,
-                    0,
-                    2,
-                    SIZEPOLICY_CAN_SHRINK + SIZEPOLICY_CAN_GROW + SIZEPOLICY_WANT_GROW,
-                    Some(size(150, -1)),
-                ),
+                constraints(1, 0, 2, SIZEPOLICY_CAN_SHRINK + SIZEPOLICY_CAN_GROW + SIZEPOLICY_WANT_GROW, Some(size(150, -1))),
                 LABEL_SIZE,
                 LABEL_SIZE,
             ),
@@ -1590,8 +1544,7 @@ mod tests {
         // ----
         // btn2
         let layout = grid(3, 1, 0, 7);
-        let spacer =
-            gc(1, 0, 1, 1, ANCHOR_CENTER, FILL_HORIZONTAL, SIZEPOLICY_FIXED, SIZEPOLICY_WANT_GROW, None, None, None, 0);
+        let spacer = gc(1, 0, 1, 1, ANCHOR_CENTER, FILL_HORIZONTAL, SIZEPOLICY_FIXED, SIZEPOLICY_WANT_GROW, None, None, None, 0);
         let items = [
             Item::new(across(0, 0, 1, SIZEPOLICY_CAN_GROW), DEFAULTS_MINIMUM, size(100, 40)),
             Item::spacer(spacer),
@@ -1701,8 +1654,7 @@ mod tests {
     fn indent_test_simple() {
         let layout = grid(1, 1, 0, 0);
         let h_size_policy = SIZEPOLICY_WANT_GROW | SIZEPOLICY_CAN_SHRINK;
-        let constraints =
-            gc(0, 0, 1, 1, ANCHOR_CENTER, FILL_BOTH, h_size_policy, SIZEPOLICY_FIXED, None, None, None, 1);
+        let constraints = gc(0, 0, 1, 1, ANCHOR_CENTER, FILL_BOTH, h_size_policy, SIZEPOLICY_FIXED, None, None, None, 1);
         let items = [Item::new(constraints, size(5, 20), size(10, 20))];
 
         assert_eq!(layout.minimum_size(&items, NO_INSETS).width, 15);
@@ -1723,10 +1675,8 @@ mod tests {
     fn pref_size_test1() {
         // control(min size 110, pref size 120) control(min size 215, pref size 225)
         let layout = grid(1, 2, 0, 0);
-        let items = [
-            Item::new(shrink_and_grow(0), size(110, 10), size(120, 10)),
-            Item::new(shrink_and_grow(1), size(215, 10), size(225, 10)),
-        ];
+        let items =
+            [Item::new(shrink_and_grow(0), size(110, 10), size(120, 10)), Item::new(shrink_and_grow(1), size(215, 10), size(225, 10))];
 
         let preferred_size = layout.preferred_size(&items, NO_INSETS);
         assert_eq!(preferred_size.width, 345);
@@ -1745,10 +1695,8 @@ mod tests {
         let mut layout = GridLayoutManager::new(1, 3);
         layout.h_gap = 0;
         layout.v_gap = 0;
-        let items = [
-            Item::new(shrink_and_grow(0), TEXT_FIELD_SIZE, size(100, 10)),
-            Item::new(shrink_and_grow(1), TEXT_FIELD_SIZE, size(200, 10)),
-        ];
+        let items =
+            [Item::new(shrink_and_grow(0), TEXT_FIELD_SIZE, size(100, 10)), Item::new(shrink_and_grow(1), TEXT_FIELD_SIZE, size(200, 10))];
 
         let preferred_size = layout.preferred_size(&items, NO_INSETS);
         assert_eq!(preferred_size.width, 300 + 20);
@@ -1851,8 +1799,7 @@ mod tests {
         assert_eq!(result.heights, [100, 100]);
 
         // Add a component.
-        let constraints =
-            gc(0, 1, 1, 2, ANCHOR_CENTER, FILL_BOTH, SIZEPOLICY_CAN_GROW, SIZEPOLICY_FIXED, None, None, None, 0);
+        let constraints = gc(0, 1, 1, 2, ANCHOR_CENTER, FILL_BOTH, SIZEPOLICY_CAN_GROW, SIZEPOLICY_FIXED, None, None, None, 0);
         items.push(Item::new(constraints, DEFAULTS_MINIMUM, size(100, 40)));
         let preferred_size = layout.preferred_size(&items, NO_INSETS);
         assert_eq!(preferred_size, size(100, 40));
@@ -1937,11 +1884,7 @@ mod tests {
         let items = [
             Item::new(label(0), LABEL_SIZE, size(15, 20)),
             Item::new(label(1), LABEL_SIZE, size(15, 20)),
-            Item::new(
-                gc(1, 0, 1, 2, ANCHOR_CENTER, FILL_BOTH, policy, policy, None, None, None, 0),
-                text_area.0,
-                text_area.1,
-            ),
+            Item::new(gc(1, 0, 1, 2, ANCHOR_CENTER, FILL_BOTH, policy, policy, None, None, None, 0), text_area.0, text_area.1),
         ];
 
         let initial_preferred_size = layout.preferred_size(&items, NO_INSETS);
@@ -2064,11 +2007,7 @@ mod tests {
         let insets = Insets::new(1, 2, 3, 4);
         let items = [
             component(plain(0, 0, ANCHOR_EAST, FILL_NONE, 0, 0), (20, 10), (40, 10)),
-            component(
-                GridConstraints::new(0, 1, 1, 2, ANCHOR_WEST, FILL_HORIZONTAL, 4, 0).with_indent(2),
-                (20, 10),
-                (60, 12),
-            ),
+            component(GridConstraints::new(0, 1, 1, 2, ANCHOR_WEST, FILL_HORIZONTAL, 4, 0).with_indent(2), (20, 10), (60, 12)),
             component(plain(1, 2, ANCHOR_CENTER, FILL_BOTH, 4, 4), (500, 500), (500, 500)).with_visible(false),
             Item::grid(GridConstraints::new(1, 0, 1, 2, ANCHOR_CENTER, FILL_BOTH, 3, 3), nested),
         ];
@@ -2109,10 +2048,7 @@ mod tests {
             component(plain(0, 0, ANCHOR_CENTER, FILL_BOTH, 3, 0), (10, 10), (20, 10)),
             component(plain(0, 1, ANCHOR_CENTER, FILL_BOTH, 3, 0), (10, 10), (20, 10)),
             component(GridConstraints::new(1, 0, 1, 2, ANCHOR_CENTER, FILL_BOTH, 3, 0), (10, 10), (20, 10)),
-            Item::grid(
-                GridConstraints::new(0, 2, 2, 1, ANCHOR_CENTER, FILL_BOTH, 3, 3).with_use_parent_layout(true),
-                nested,
-            ),
+            Item::grid(GridConstraints::new(0, 2, 2, 1, ANCHOR_CENTER, FILL_BOTH, 3, 3).with_use_parent_layout(true), nested),
         ];
 
         assert_eq!(layout.minimum_size(&items, NO_INSETS), size(83, 49));
@@ -2151,10 +2087,7 @@ mod tests {
         let layout = GridLayoutManager::new(3, 2);
         let items = [
             component(plain(0, 0, ANCHOR_WEST, FILL_NONE, 0, 0), (10, 10), (30, 10)),
-            Item::grid(
-                GridConstraints::new(1, 0, 1, 2, ANCHOR_CENTER, FILL_BOTH, 3, 3).with_use_parent_layout(true),
-                nested,
-            ),
+            Item::grid(GridConstraints::new(1, 0, 1, 2, ANCHOR_CENTER, FILL_BOTH, 3, 3).with_use_parent_layout(true), nested),
             component(plain(2, 1, ANCHOR_SOUTHEAST, FILL_NONE, 0, 0), (10, 10), (10, 10)),
         ];
 

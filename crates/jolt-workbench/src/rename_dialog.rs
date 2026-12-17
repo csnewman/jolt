@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, IntoElement, ParentElement, Render, SharedString,
-    Size, Styled, Window, div, px, size,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, IntoElement, ParentElement, Render, SharedString, Size,
+    Styled, Window, div, px, size,
 };
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::{self, CheckBox};
@@ -69,7 +69,8 @@ impl RenameDialog {
             combo
         });
         scope.update(cx, |combo, cx| {
-            let icons = combo.items().iter().map(|item| (item == "All Changed Files").then(|| "expui/fileTypes/changedFiles.svg".into())).collect();
+            let icons =
+                combo.items().iter().map(|item| (item == "All Changed Files").then(|| "expui/fileTypes/changedFiles.svg".into())).collect();
             combo.set_icons(icons, cx);
         });
         Self {

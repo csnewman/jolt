@@ -15,6 +15,7 @@ use gpui::{
     Pixels, Point, Render, Size, Styled, Window, canvas, div, px, size,
 };
 use jolt_git::{Repository, ref_name};
+use jolt_ui::ActiveTheme;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
@@ -25,7 +26,6 @@ use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::validation_popup::ValidationTooltip;
-use jolt_ui::ActiveTheme;
 
 /// `GitRemote.ORIGIN`.
 const ORIGIN: &str = "origin";
@@ -93,7 +93,9 @@ impl RemotesDialog {
                     // `MyCellRenderer`: the name or the URL, its border cleared.
                     move |row, column, state, _, cx| {
                         let remotes = remotes.borrow();
-                        let text = remotes.get(row).map_or_else(String::new, |remote| if column == 0 { remote.name.clone() } else { remote.url.clone() });
+                        let text = remotes
+                            .get(row)
+                            .map_or_else(String::new, |remote| if column == 0 { remote.name.clone() } else { remote.url.clone() });
                         ColoredCell::new(Table::row_height(cx)).append(Fragment::new(text, state.foreground)).into_any_element()
                     },
                     cx,
@@ -255,7 +257,10 @@ impl RemotesDialog {
             // `doFetch`: the remote with that name and URL, once the repository is read again.
             let fetched = fetch.and_then(|(name, url)| {
                 let remotes = repository.remotes_with_urls().unwrap_or_default();
-                remotes.iter().any(|(remote, urls)| *remote == name && urls.contains(&url)).then(|| (name.clone(), repository.fetch(&name, tags)))
+                remotes
+                    .iter()
+                    .any(|(remote, urls)| *remote == name && urls.contains(&url))
+                    .then(|| (name.clone(), repository.fetch(&name, tags)))
             });
             (result, fetched)
         });
@@ -559,7 +564,13 @@ impl DefineRemoteDialog {
         false
     }
 
-    fn field(&self, field: &Entity<TextField>, origin: &Rc<StdCell<Point<Pixels>>>, outline: Option<Outline>, width: f32) -> impl IntoElement {
+    fn field(
+        &self,
+        field: &Entity<TextField>,
+        origin: &Rc<StdCell<Point<Pixels>>>,
+        outline: Option<Outline>,
+        width: f32,
+    ) -> impl IntoElement {
         let origin = origin.clone();
         div()
             .relative()

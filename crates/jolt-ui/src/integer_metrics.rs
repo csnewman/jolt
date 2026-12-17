@@ -19,8 +19,8 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
 use gpui::{
-    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, LineLayout, MissingGlyphSink, Pixels,
-    PlatformTextSystem, RenderGlyphParams, ShapedGlyphs, Size, TextRenderingMode, px,
+    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, LineLayout, MissingGlyphSink, Pixels, PlatformTextSystem,
+    RenderGlyphParams, ShapedGlyphs, Size, TextRenderingMode, px,
 };
 
 use crate::fonts::{fractional_ui_font_features, image_text_mark, ui_font_features};
@@ -134,11 +134,7 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
         self.inner.glyph_raster_bounds(&self.smoothing(params))
     }
 
-    fn rasterize_glyph(
-        &self,
-        params: &RenderGlyphParams,
-        raster_bounds: Bounds<DevicePixels>,
-    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+    fn rasterize_glyph(&self, params: &RenderGlyphParams, raster_bounds: Bounds<DevicePixels>) -> Result<(Size<DevicePixels>, Vec<u8>)> {
         self.inner.rasterize_glyph(&self.smoothing(params), raster_bounds)
     }
 
@@ -160,9 +156,8 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
         if ui_ranges.is_empty() {
             return layout;
         }
-        let metrics_at = |index: usize| {
-            ui_ranges.iter().find(|&&(start, end, _)| (start..end).contains(&index)).map(|&(_, _, metrics)| metrics)
-        };
+        let metrics_at =
+            |index: usize| ui_ranges.iter().find(|&&(start, end, _)| (start..end).contains(&index)).map(|&(_, _, metrics)| metrics);
         advance_layout(layout, |font_id, glyph_id, index| {
             metrics_at(index).map(|metrics| self.advance(font_id, glyph_id, font_size, metrics))
         })
@@ -182,8 +177,7 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
 /// line's width follows.
 fn advance_layout(mut layout: LineLayout, advance: impl Fn(FontId, GlyphId, usize) -> Option<f32>) -> LineLayout {
     // The exact positions, in paint order, to keep the advances of the glyphs left as they are.
-    let exact: Vec<f32> =
-        layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| f32::from(glyph.position.x))).collect();
+    let exact: Vec<f32> = layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| f32::from(glyph.position.x))).collect();
     let mut x = 0.;
     let mut k = 0;
     for run in &mut layout.runs {

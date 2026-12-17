@@ -20,9 +20,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point, px,
-    rgba,
+    AnyElement, App, Bounds, Context, Div, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point, px, rgba,
 };
 
 use crate::button::Button;
@@ -88,7 +87,12 @@ pub struct Notification {
 }
 
 impl Notification {
-    pub fn new(group_id: impl Into<SharedString>, title: impl Into<SharedString>, content: impl Into<SharedString>, kind: NotificationType) -> Self {
+    pub fn new(
+        group_id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        content: impl Into<SharedString>,
+        kind: NotificationType,
+    ) -> Self {
         Self {
             group_id: group_id.into(),
             display_id: None,
@@ -493,13 +497,11 @@ fn gradient_rect(bounds: (f32, f32, f32, f32), p0: (f32, f32), from: Hsla, p1: (
     let span = width * direction.0.abs() + height * direction.1.abs();
     let start = (width / 2. - direction.0 * span / 2., height / 2. - direction.1 * span / 2.);
     let at = |p: (f32, f32)| ((p.0 - start.0) * direction.0 + (p.1 - start.1) * direction.1) / span;
-    div()
-        .absolute()
-        .left(px(x))
-        .top(px(y))
-        .w(px(width))
-        .h(px(height))
-        .bg(linear_gradient(angle, linear_color_stop(from, at(p0)), linear_color_stop(to, at(p1))))
+    div().absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height)).bg(linear_gradient(
+        angle,
+        linear_color_stop(from, at(p0)),
+        linear_color_stop(to, at(p1)),
+    ))
 }
 
 /// `ShadowJava2DPainter.paintShadow` around a card in a `width` by `height` component.
@@ -754,12 +756,7 @@ impl NotificationBalloons {
             .bg(fill)
             // The ring (`paintBorder`'s stroke half a pixel in), under the children.
             .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(px(arc))
-                    .border_1()
-                    .border_color(theme.color_or("Notification.borderColor", 0x33353B)),
+                div().absolute().size_full().rounded(px(arc)).border_1().border_color(theme.color_or("Notification.borderColor", 0x33353B)),
             );
         // The type's icon (`iconComponent`).
         card = card.child(
@@ -770,7 +767,8 @@ impl NotificationBalloons {
                 .child(crate::icon(notification.kind.icon())),
         );
         if geometry.title_height > 0. {
-            let title_font = if notification.has_content() { gpui::Font { weight: gpui::FontWeight::SEMIBOLD, ..font.clone() } } else { font.clone() };
+            let title_font =
+                if notification.has_content() { gpui::Font { weight: gpui::FontWeight::SEMIBOLD, ..font.clone() } } else { font.clone() };
             let baseline = metrics.label_baseline(0, geometry.title_height as i32);
             card = card.child(
                 div()
@@ -795,7 +793,8 @@ impl NotificationBalloons {
             );
         }
         if let Some(content) = &geometry.content {
-            let mut text = div().absolute().left(px(center_x)).top(px(content.y)).w(px(center_width)).h(px(content.height)).overflow_hidden();
+            let mut text =
+                div().absolute().left(px(center_x)).top(px(content.y)).w(px(center_width)).h(px(content.height)).overflow_hidden();
             for line in &content.lines {
                 for piece in &line.pieces {
                     let baseline = (line.top + line.ascent) as i32;
@@ -899,17 +898,21 @@ impl NotificationBalloons {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.remove(id, cx)))
             .children(shadow(width, height, theme))
             .child(card)
-            .child(
-                canvas(move |element_bounds, _, _| bounds.set(element_bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
+            .child(canvas(move |element_bounds, _, _| bounds.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
             .into_any_element()
     }
 
     /// The close and "more" buttons at the top right, over a mask that hides the title under them
     /// (`NotificationCenterPanel.paintChildren`).
-    fn render_buttons(&self, geometry: &Geometry, center_x: f32, card_width: f32, fill: Hsla, id: u64, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn render_buttons(
+        &self,
+        geometry: &Geometry,
+        center_x: f32,
+        card_width: f32,
+        fill: Hsla,
+        id: u64,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = cx.theme();
         let mut elements = Vec::new();
         let center_width = card_width - center_x;
@@ -920,11 +923,19 @@ impl NotificationBalloons {
         };
         let mask_x = center_x + center_width - ALL_ACTIONS_OFFSET - 5.;
         let mask_y = BORDER_TOP + geometry.config.top;
-        elements.push(div().absolute().left(px(mask_x)).top(px(mask_y)).w(px(ALL_ACTIONS_OFFSET)).h(px(mask_height)).bg(fill).into_any_element());
+        elements.push(
+            div().absolute().left(px(mask_x)).top(px(mask_y)).w(px(ALL_ACTIONS_OFFSET)).h(px(mask_height)).bg(fill).into_any_element(),
+        );
         let faded = Hsla { a: fill.a * 0.2, ..fill };
         elements.push(
-            gradient_rect((mask_x - BEFORE_GEAR_SPACE, mask_y, BEFORE_GEAR_SPACE, mask_height), (0., 0.), faded, (BEFORE_GEAR_SPACE, 0.), fill)
-                .into_any_element(),
+            gradient_rect(
+                (mask_x - BEFORE_GEAR_SPACE, mask_y, BEFORE_GEAR_SPACE, mask_height),
+                (0., 0.),
+                faded,
+                (BEFORE_GEAR_SPACE, 0.),
+                fill,
+            )
+            .into_any_element(),
         );
         let hover = theme.color_opt("Notification.iconHoverBackground").unwrap_or_else(|| rgba(0xFFFFFF17).into());
         let button = |name: &'static str, icon: &'static str, (x, y, w, h): (f32, f32, f32, f32)| {
@@ -965,7 +976,12 @@ impl NotificationBalloons {
     }
 
     /// Runs an action, then expires the notification when the action does.
-    fn action_handler(&self, id: u64, action: NotificationAction, cx: &Context<Self>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    fn action_handler(
+        &self,
+        id: u64,
+        action: NotificationAction,
+        cx: &Context<Self>,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
         let this = cx.weak_entity();
         move |_, window, cx| {
             (action.run)(window, cx);
@@ -976,8 +992,19 @@ impl NotificationBalloons {
     }
 
     /// The "More" link's popup of the actions it holds (`DropDownAction`).
-    fn show_more_actions(&mut self, id: u64, actions: Vec<NotificationAction>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = actions.iter().enumerate().map(|(index, action)| ListEntry::Item(ListItem::new(index.to_string(), action.text.clone()))).collect();
+    fn show_more_actions(
+        &mut self,
+        id: u64,
+        actions: Vec<NotificationAction>,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| ListEntry::Item(ListItem::new(index.to_string(), action.text.clone())))
+            .collect();
         ContextMenu::show_list(
             self,
             |this| &mut this.menu,

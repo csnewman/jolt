@@ -27,7 +27,12 @@ const FILLER_WIDTH: f32 = 8.;
 
 /// The annotation of a file whose lines come from `lines`, `last_revision` being the file's last
 /// commit (`getCurrentRevision`), whose lines show in the last commit's color.
-pub(crate) fn annotation(lines: &[Option<BlameLine>], last_revision: Option<&str>, theme: &jolt_ui::Theme, now: &DateTime<Local>) -> GutterAnnotation {
+pub(crate) fn annotation(
+    lines: &[Option<BlameLine>],
+    last_revision: Option<&str>,
+    theme: &jolt_ui::Theme,
+    now: &DateTime<Local>,
+) -> GutterAnnotation {
     let color = |key: &str, fallback: u32| theme.scheme_color(key).unwrap_or_else(|| gpui::rgb(fallback).into());
     let normal = color("ANNOTATIONS_COLOR", 0x8D9199);
     let last = color("ANNOTATIONS_LAST_COMMIT_COLOR", 0xCED0D6);
@@ -165,14 +170,16 @@ mod tests {
 
     #[test]
     fn colors_revisions_by_their_order() {
-        let line = |hash: &str, time: i64| Some(BlameLine {
-            hash: hash.into(),
-            author: "A".into(),
-            author_mail: String::new(),
-            author_time: time,
-            committer_time: time,
-            summary: String::new(),
-        });
+        let line = |hash: &str, time: i64| {
+            Some(BlameLine {
+                hash: hash.into(),
+                author: "A".into(),
+                author_mail: String::new(),
+                author_time: time,
+                committer_time: time,
+                summary: String::new(),
+            })
+        };
         let lines = [line("old", 1), line("new", 2), line("old", 1)];
         let palette: Vec<[u8; 3]> = (0..21).map(|i| [i as u8, 0, 0]).collect();
         let colors = order_colors(&lines, &palette).unwrap();

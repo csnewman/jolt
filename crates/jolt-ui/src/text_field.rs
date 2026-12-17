@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render,
-    ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, px, size,
+    App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Styled,
+    TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, px, size,
 };
 
 use crate::{ActiveTheme, FontMetrics, PerformAction};
@@ -403,10 +403,7 @@ impl Render for TextField {
                         }
                         if focused {
                             let caret_x = if text.is_empty() { px(0.) } else { shaped.x_for_index(caret_byte) };
-                            window.paint_quad(fill(
-                                Bounds::new(point(x + caret_x, top), size(px(1.), metrics.line_height())),
-                                style.caret,
-                            ));
+                            window.paint_quad(fill(Bounds::new(point(x + caret_x, top), size(px(1.), metrics.line_height())), style.caret));
                         }
                         let text_bounds = Bounds::new(point(bounds.origin.x + align, bounds.origin.y), bounds.size);
                         let layout = if text.is_empty() { None } else { Some((text_bounds, shaped)) };

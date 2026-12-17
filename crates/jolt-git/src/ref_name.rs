@@ -26,7 +26,8 @@ pub fn clean_up_on_typing(name: &str) -> String {
             i += 1;
         } else if c == '@' && next == Some('{') {
             i += 2;
-        } else if c == '/' && next == Some('/') || c == '.' && (next == Some('.') || next == Some('/')) || c == '.' && previous == Some('/') {
+        } else if c == '/' && next == Some('/') || c == '.' && (next == Some('.') || next == Some('/')) || c == '.' && previous == Some('/')
+        {
             i += 1;
         } else {
             kept.push(c);

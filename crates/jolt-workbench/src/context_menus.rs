@@ -60,7 +60,8 @@ impl FileContext {
         let is_directory = path.is_dir();
         let vcs = Repository::discover(path).map(|repository| {
             let relative = path.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
-            let records = repository.status_of(if relative.as_os_str().is_empty() { Path::new(".") } else { &relative }).unwrap_or_default();
+            let records =
+                repository.status_of(if relative.as_os_str().is_empty() { Path::new(".") } else { &relative }).unwrap_or_default();
             let untracked = !is_directory && records.iter().any(|record| record.is_untracked());
             let statuses = records.iter().filter_map(|record| record.unstaged_status().or(record.staged_status())).collect();
             VcsContext {
@@ -287,7 +288,10 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         // `ScheduleForAdditionAction` with `GitAdd.isStatusForAddition`.
         "Git.Add" => {
             item.enabled = vcs.untracked
-                || vcs.statuses.iter().any(|status| matches!(status, FileStatus::Modified | FileStatus::Conflict | FileStatus::Added | FileStatus::Deleted));
+                || vcs
+                    .statuses
+                    .iter()
+                    .any(|status| matches!(status, FileStatus::Modified | FileStatus::Conflict | FileStatus::Added | FileStatus::Deleted));
         }
         "Git.RemoveFromVcs" => return vcs.tracked,
         // `AnnotateToggleAction`: a tracked file's annotation, a toggle.
@@ -311,7 +315,9 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
             return changed;
         }
         // `GitStageShowVersionAction` and the staging comparisons, with the staging area.
-        "Git.Stage.Show.Staged" | "Git.Stage.Compare.Local.Staged" | "Git.Stage.Compare.Three.Versions" => return vcs.staging && file && vcs.tracked,
+        "Git.Stage.Show.Staged" | "Git.Stage.Compare.Local.Staged" | "Git.Stage.Compare.Three.Versions" => {
+            return vcs.staging && file && vcs.tracked;
+        }
         "Git.ResolveConflicts" | "Git.RevertResolved" => return vcs.conflicted,
         // `GitCreateNewBranchAction`: not in a repository without commits.
         "Git.CreateNewBranch" => item.enabled = vcs.repository.head().is_some(),
@@ -377,7 +383,9 @@ pub(crate) enum ChangesNode {
     /// The changelist, "Changes".
     Changelist,
     UnversionedGroup,
-    Change { deleted: bool },
+    Change {
+        deleted: bool,
+    },
     Unversioned,
 }
 
@@ -574,8 +582,19 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
             true
         }
         "Vcs.UpdateProject" | "CheckinProject" | "Git.Commit.Stage" | "GitCheckoutFromInputAction" => present_branches_popup(item, context),
-        "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" | "Git.Merge.Commit" | "Git.CreateNewBranch"
-        | "Git.Stash" | "Vcs.Push" | "Git.Pull" | "Git.Merge" | "Git.Tag" | "Git.Reset" | "Git.Configure.Remotes" => present_git(item, context),
+        "Git.Merge.Abort"
+        | "Git.CherryPick.Abort"
+        | "Git.Revert.Abort"
+        | "Git.Rebase.Abort"
+        | "Git.Merge.Commit"
+        | "Git.CreateNewBranch"
+        | "Git.Stash"
+        | "Vcs.Push"
+        | "Git.Pull"
+        | "Git.Merge"
+        | "Git.Tag"
+        | "Git.Reset"
+        | "Git.Configure.Remotes" => present_git(item, context),
         "Git.Rebase" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => present_git(item, context),
         // The operations' other actions show only during their operation, disabled until ported.
         "Git.CherryPick.Continue" => present_git(item, context),
@@ -632,12 +651,26 @@ pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jol
         .filter_map(|entry| match entry {
             MenuEntry::Separator => Some(ListEntry::Separator),
             MenuEntry::Item(item) => match item.id.as_ref() {
-                "CopyAbsolutePath" | "CopyFileName" | "CopyContentRootPath" => {
-                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true, column: None, selected_icon: None, submenu: false }))
-                }
-                "CopyPathFromRepositoryRootProvider" if context.vcs.is_some() => {
-                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true, column: None, selected_icon: None, submenu: false }))
-                }
+                "CopyAbsolutePath" | "CopyFileName" | "CopyContentRootPath" => Some(ListEntry::Item(ListItem {
+                    id: item.id,
+                    text: item.text,
+                    shortcut: item.shortcut,
+                    icon: None,
+                    enabled: true,
+                    column: None,
+                    selected_icon: None,
+                    submenu: false,
+                })),
+                "CopyPathFromRepositoryRootProvider" if context.vcs.is_some() => Some(ListEntry::Item(ListItem {
+                    id: item.id,
+                    text: item.text,
+                    shortcut: item.shortcut,
+                    icon: None,
+                    enabled: true,
+                    column: None,
+                    selected_icon: None,
+                    submenu: false,
+                })),
                 _ => None,
             },
         })
@@ -684,9 +717,7 @@ pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool) 
             }
         }
         if !is_directory && crate::project_view::is_ignored(file_name) {
-            return error(format!(
-                "Trying to create a directory with an ignored name ('{token}'); the result will not be visible"
-            ));
+            return error(format!("Trying to create a directory with an ignored name ('{token}'); the result will not be visible"));
         }
     }
     // `checkForWarnings`.

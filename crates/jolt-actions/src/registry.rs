@@ -102,11 +102,7 @@ impl ActionRegistry {
         let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
         let document = roxmltree::Document::parse_with_options(xml, options)?;
         let root = document.root_element();
-        let module_bundle = root
-            .children()
-            .find(|node| node.has_tag_name("resource-bundle"))
-            .and_then(|node| node.text())
-            .map(str::trim);
+        let module_bundle = root.children().find(|node| node.has_tag_name("resource-bundle")).and_then(|node| node.text()).map(str::trim);
         for actions in root.descendants().filter(|node| node.has_tag_name("actions")) {
             let bundle = actions.attribute("resource-bundle").or(module_bundle).unwrap_or(DEFAULT_BUNDLE);
             let context = Context { bundles, bundle };
@@ -295,9 +291,7 @@ impl ActionRegistry {
 
     fn process_keyboard_shortcut(&mut self, action_id: &str, element: Node) {
         let Some(keymap) = element.attribute("keymap") else { return };
-        let shortcut = element
-            .attribute("first-keystroke")
-            .and_then(|first| Shortcut::parse(first, element.attribute("second-keystroke")));
+        let shortcut = element.attribute("first-keystroke").and_then(|first| Shortcut::parse(first, element.attribute("second-keystroke")));
         self.keymap_operations.push(KeymapOperation {
             keymap: keymap.to_owned(),
             action_id: action_id.to_owned(),
@@ -316,11 +310,7 @@ struct Context<'a> {
 impl Context<'_> {
     /// `computeActionText`: `<type>.<id>.text` from the bundle, else the `text` attribute.
     fn text(&self, element_type: &str, id: &str, text: Option<&str>) -> Option<String> {
-        self.bundles
-            .get(self.bundle, &format!("{element_type}.{id}.text"))
-            .or(text)
-            .filter(|text| !text.is_empty())
-            .map(str::to_owned)
+        self.bundles.get(self.bundle, &format!("{element_type}.{id}.text")).or(text).filter(|text| !text.is_empty()).map(str::to_owned)
     }
 
     fn description(&self, element_type: &str, id: &str, description: Option<&str>) -> Option<String> {

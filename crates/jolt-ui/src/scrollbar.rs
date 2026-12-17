@@ -22,9 +22,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, BorderStyle, Context, DispatchPhase, Entity, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px, quad, size,
+    App, AppContext as _, BorderStyle, Bounds, Context, DispatchPhase, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement as _,
+    Styled, Window, canvas, div, point, px, quad, size,
 };
 use jolt_theme::Color;
 
@@ -146,11 +146,7 @@ enum Which {
 }
 
 impl Scrollbar {
-    pub fn new(
-        axis: Axis,
-        scheme_colors: bool,
-        scroll_to: impl Fn(Pixels, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn new(axis: Axis, scheme_colors: bool, scroll_to: impl Fn(Pixels, &mut Window, &mut App) + 'static) -> Self {
         Self {
             axis,
             range: Rc::new(Cell::new(ScrollRange::default())),
@@ -237,11 +233,8 @@ impl Scrollbar {
         let animator = self.animator(which);
         animator.epoch += 1;
         let epoch = animator.epoch;
-        let (at_start, at_end) = if forward {
-            (animator.frame == 0, animator.frame == MAX_FRAME)
-        } else {
-            (animator.frame == MAX_FRAME, animator.frame == 0)
-        };
+        let (at_start, at_end) =
+            if forward { (animator.frame == 0, animator.frame == MAX_FRAME) } else { (animator.frame == MAX_FRAME, animator.frame == 0) };
         if at_end {
             return;
         }
@@ -341,10 +334,11 @@ impl Scrollbar {
                         let Some(thumb) = geometry.thumb else { return false };
                         let mouse = this.along(paging.mouse);
                         let start = this.along(thumb.origin);
-                        let end = start + f32::from(match this.axis {
-                            Axis::Vertical => thumb.size.height,
-                            Axis::Horizontal => thumb.size.width,
-                        });
+                        let end = start
+                            + f32::from(match this.axis {
+                                Axis::Vertical => thumb.size.height,
+                                Axis::Horizontal => thumb.size.width,
+                            });
                         let past = if paging.reversed { mouse < start } else { mouse > end };
                         if past {
                             let range = this.range.get();
@@ -386,10 +380,7 @@ impl Scrollbar {
     fn colors(&self, theme: &Theme, style: Style) -> Colors {
         let color = |key: &str, light: u32, dark: u32| -> Hsla {
             let from_scheme = if self.scheme_colors { theme.editor_scheme().color(key) } else { None };
-            from_scheme
-                .map(hsla)
-                .or_else(|| theme.color_opt(key))
-                .unwrap_or_else(|| hsla(argb(if theme.is_dark() { dark } else { light })))
+            from_scheme.map(hsla).or_else(|| theme.color_opt(key)).unwrap_or_else(|| hsla(argb(if theme.is_dark() { dark } else { light })))
         };
         match style {
             Style::Overlay => Colors {
@@ -726,18 +717,7 @@ pub fn scroll_pane(
             bars.0.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             bars.1.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
         })
-        .child(
-            div()
-                .id(id)
-                .absolute()
-                .top_0()
-                .left_0()
-                .right(right)
-                .bottom(bottom)
-                .overflow_scroll()
-                .track_scroll(&handle)
-                .child(content),
-        )
+        .child(div().id(id).absolute().top_0().left_0().right(right).bottom(bottom).overflow_scroll().track_scroll(&handle).child(content))
         .child(
             canvas(
                 |_, _, _| {},
@@ -755,8 +735,24 @@ pub fn scroll_pane(
             .right(right)
             .bottom(bottom),
         )
-        .child(div().absolute().top_0().right_0().w(THICKNESS).bottom(if horizontal_shows { THICKNESS } else { px(0.) }).child(vertical.clone()))
-        .child(div().absolute().left_0().bottom_0().h(THICKNESS).right(if vertical_shows { THICKNESS } else { px(0.) }).child(horizontal.clone()))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(THICKNESS)
+                .bottom(if horizontal_shows { THICKNESS } else { px(0.) })
+                .child(vertical.clone()),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .h(THICKNESS)
+                .right(if vertical_shows { THICKNESS } else { px(0.) })
+                .child(horizontal.clone()),
+        )
 }
 
 /// A vertically scrolled pane (`JBScrollPane`): `content`, scrolled by `handle` and filling a

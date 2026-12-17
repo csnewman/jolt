@@ -75,13 +75,10 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new(PROJECT, "Project", toolwindows::PROJECT, Left).visible(),
         ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).empty_text("No changes").top_toolbar(),
         ToolWindowInfo::new("Structure", "Structure", toolwindows::STRUCTURE, Left).split(),
-        ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right)
-            .empty_text("No notifications"),
+        ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).empty_text("No notifications"),
         ToolWindowInfo::new("Version Control", "Git", toolwindows::VCS, Bottom).empty_text("No commits"),
-        ToolWindowInfo::new("Problems View", "Problems", toolwindows::PROBLEMS, Bottom)
-            .empty_text("No problems found"),
+        ToolWindowInfo::new("Problems View", "Problems", toolwindows::PROBLEMS, Bottom).empty_text("No problems found"),
         ToolWindowInfo::new("Terminal", "Terminal", toolwindows::TERMINAL, Bottom),
-        ToolWindowInfo::new("Services", "Services", toolwindows::SERVICES, Bottom)
-            .empty_text("No services configured"),
+        ToolWindowInfo::new("Services", "Services", toolwindows::SERVICES, Bottom).empty_text("No services configured"),
     ]
 }

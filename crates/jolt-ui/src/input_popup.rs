@@ -17,9 +17,9 @@ use gpui::{
 };
 
 use crate::popup_menu::popup_frame;
-use crate::title_panel::TitlePanel;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::text_metrics::java_string_width;
+use crate::title_panel::TitlePanel;
 use crate::{ActiveTheme, FontMetrics, PerformAction};
 
 /// The field's height in the New UI, its columns (`setColumns(30)`) and its left inset.
@@ -221,9 +221,12 @@ impl Render for InputPopup {
             .relative()
             .child(
                 div().absolute().left(px(x)).top(px(y)).child(
-                    frame.w(px(size.width)).h(px(size.height)).font(font.clone()).text_size(font_size).child(
-                        div().ml(px(-border)).mt(px(-border)).w(px(size.width)).child(title).child(field),
-                    ),
+                    frame
+                        .w(px(size.width))
+                        .h(px(size.height))
+                        .font(font.clone())
+                        .text_size(font_size)
+                        .child(div().ml(px(-border)).mt(px(-border)).w(px(size.width)).child(title).child(field)),
                 ),
             )
             .children(hint)

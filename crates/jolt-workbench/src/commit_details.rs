@@ -171,7 +171,15 @@ pub fn render(details: &Details, refs: &RefsState, width: f32, window: &Window, 
 /// view shorter than the viewport to fill it): `viewport` tall at least, its rows sharing the
 /// rest. Without `refs_set`, the references were never set (`setRefs`), so their panels stay
 /// visible, empty.
-pub fn render_in(details: &Details, refs: &RefsState, width: f32, viewport: Option<f32>, refs_set: bool, window: &Window, cx: &App) -> (AnyElement, f32) {
+pub fn render_in(
+    details: &Details,
+    refs: &RefsState,
+    width: f32,
+    viewport: Option<f32>,
+    refs_set: bool,
+    window: &Window,
+    cx: &App,
+) -> (AnyElement, f32) {
     let theme = cx.theme();
     let size = theme.ui_font_size;
     let foreground = theme.color_chain(&["EditorPane.foreground", "Label.foreground"], 0xD1D3D9);
@@ -294,12 +302,15 @@ pub fn render_in(details: &Details, refs: &RefsState, width: f32, viewport: Opti
             if !colors.is_empty() {
                 let icon_size = label_height;
                 panel = panel.child(
-                    canvas(|_, _, _| {}, move |bounds, _, window, cx| paint_label_icon(bounds.origin, icon_size, &colors, background, window, cx))
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(icon_width - ICON_TEXT_GAP))
-                        .h(px(label_height)),
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| paint_label_icon(bounds.origin, icon_size, &colors, background, window, cx),
+                    )
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(icon_width - ICON_TEXT_GAP))
+                    .h(px(label_height)),
                 );
             }
             let baseline = metrics.label_baseline(y as i32, label_height as i32);
@@ -373,7 +384,8 @@ fn containing_row(
     let (containing, show_all) = branches_text(details.containing.as_deref(), width - SIDE_BORDER, &measure);
     let element = div()
         .pl(px(SIDE_BORDER))
-        .pb(px(EXTERNAL_BORDER)).h(px(label_height + EXTERNAL_BORDER))
+        .pb(px(EXTERNAL_BORDER))
+        .h(px(label_height + EXTERNAL_BORDER))
         .child(
             div().relative().h(px(label_height)).child(
                 div()

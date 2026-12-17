@@ -86,8 +86,8 @@ fn key_name(name: &str) -> Option<&'static str> {
     }
     if let Some(number) = name.strip_prefix('F').and_then(|n| n.parse::<usize>().ok()) {
         const F_KEYS: [&str; 24] = [
-            "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
-            "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24",
+            "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19",
+            "f20", "f21", "f22", "f23", "f24",
         ];
         return F_KEYS.get(number.checked_sub(1)?).copied();
     }
@@ -140,10 +140,7 @@ impl Shortcut {
     }
 
     fn swap_control_and_meta(&self) -> Self {
-        Shortcut {
-            first: self.first.swap_control_and_meta(),
-            second: self.second.as_ref().map(KeyStroke::swap_control_and_meta),
-        }
+        Shortcut { first: self.first.swap_control_and_meta(), second: self.second.as_ref().map(KeyStroke::swap_control_and_meta) }
     }
 }
 
@@ -180,9 +177,8 @@ impl Keymap {
             let Some(id) = action.attribute("id") else { continue };
             let shortcuts = keymap.shortcuts.entry(id.to_owned()).or_default();
             for shortcut in action.children().filter(|node| node.has_tag_name("keyboard-shortcut")) {
-                let parsed = shortcut
-                    .attribute("first-keystroke")
-                    .and_then(|first| Shortcut::parse(first, shortcut.attribute("second-keystroke")));
+                let parsed =
+                    shortcut.attribute("first-keystroke").and_then(|first| Shortcut::parse(first, shortcut.attribute("second-keystroke")));
                 if let Some(parsed) = parsed {
                     shortcuts.push(parsed);
                 }

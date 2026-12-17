@@ -206,11 +206,7 @@ fn parse_border(value: &str, allow_class: bool) -> Option<Value> {
 }
 
 fn parse_int_or_float(value: &str) -> Option<Value> {
-    if value.contains('.') {
-        value.parse::<f64>().ok().map(Value::Float)
-    } else {
-        value.parse::<i32>().ok().map(Value::Int)
-    }
+    if value.contains('.') { value.parse::<f64>().ok().map(Value::Float) } else { value.parse::<i32>().ok().map(Value::Int) }
 }
 
 #[cfg(test)]
@@ -219,22 +215,10 @@ mod tests {
 
     #[test]
     fn parses_by_key_suffix() {
-        assert_eq!(
-            parse_string_value("-6,8,-6,8", "EditorTabs.tabInsets"),
-            Some(Value::Insets(Insets::new(-6, 8, -6, 8)))
-        );
-        assert_eq!(
-            parse_string_value("40,30", "TitlePane.Button.preferredSize.compact"),
-            Some(Value::Size(Size::new(40, 30)))
-        );
-        assert_eq!(
-            parse_string_value("#3574F0", "Foo.background"),
-            Some(Value::Color(Color::rgb(0x35, 0x74, 0xF0)))
-        );
-        assert_eq!(
-            parse_string_value("blue-60", "Foo.background"),
-            Some(Value::String("blue-60".into()))
-        );
+        assert_eq!(parse_string_value("-6,8,-6,8", "EditorTabs.tabInsets"), Some(Value::Insets(Insets::new(-6, 8, -6, 8))));
+        assert_eq!(parse_string_value("40,30", "TitlePane.Button.preferredSize.compact"), Some(Value::Size(Size::new(40, 30))));
+        assert_eq!(parse_string_value("#3574F0", "Foo.background"), Some(Value::Color(Color::rgb(0x35, 0x74, 0xF0))));
+        assert_eq!(parse_string_value("blue-60", "Foo.background"), Some(Value::String("blue-60".into())));
     }
 
     #[test]
@@ -245,10 +229,7 @@ mod tests {
         );
         assert_eq!(
             parse_ui_theme_value("Foo.border", Value::String("1,0,0,0,#FF0000".into())),
-            Some(Value::Border(Border::Line {
-                color: Color::rgb(0xFF, 0, 0),
-                widths: Insets::new(1, 0, 0, 0)
-            }))
+            Some(Value::Border(Border::Line { color: Color::rgb(0xFF, 0, 0), widths: Insets::new(1, 0, 0, 0) }))
         );
     }
 }

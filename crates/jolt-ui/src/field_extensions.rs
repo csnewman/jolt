@@ -151,7 +151,10 @@ pub fn layout(width: f32, height: f32, insets: f32, margins: Edges<Pixels>, exte
 /// The holder's element: its icon at its place, swapped for the hovered icon under the mouse, and
 /// its action on a click.
 pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, holder: Holder) -> Option<gpui::AnyElement> {
-    use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _};
+    use gpui::{
+        InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
+        prelude::FluentBuilder as _,
+    };
     let icon = extension.icon.clone()?;
     let hovered = extension.hovered_icon.clone().unwrap_or_else(|| icon.clone());
     let id: gpui::ElementId = id.into();

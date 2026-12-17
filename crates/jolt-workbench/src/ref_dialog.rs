@@ -8,11 +8,14 @@
 //! message above a field that fills the panel (`label(message, LabelPosition.TOP)`,
 //! `align(AlignX.FILL)`).
 
-use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
+use gpui::{
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Render, SharedString, Size, Styled,
+    Window, div, px, size,
+};
 use jolt_editor::EditorTextField;
+use jolt_ui::ActiveTheme;
 use jolt_ui::form_layout::{Cell, Padding, Row, layout_dialog};
 use jolt_ui::text_metrics::java_string_width;
-use jolt_ui::ActiveTheme;
 
 pub(crate) struct RefDialog {
     message: SharedString,

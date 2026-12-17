@@ -12,9 +12,9 @@
 
 use gpui::{AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div, prelude::*, px};
 
+use crate::ActiveTheme as _;
 use crate::field_extensions::{self, Extension};
 use crate::text_metrics::FontMetrics;
-use crate::ActiveTheme as _;
 
 /// The component's border insets (`DarculaTextBorder.getBorderInsets`): the box is drawn this far in.
 pub const BORDER_INSET: f32 = 3.;
@@ -114,13 +114,7 @@ impl RenderOnce for SearchFieldWithExtension {
         let holder = layout.holders[0];
         let margins = margins();
         let editor = self.editor.clone().map(|editor| {
-            div()
-                .absolute()
-                .left(px(layout.text_left))
-                .right(px(layout.text_right))
-                .top(margins.top)
-                .bottom(margins.bottom)
-                .child(editor)
+            div().absolute().left(px(layout.text_left)).right(px(layout.text_right)).top(margins.top).bottom(margins.bottom).child(editor)
         });
         // The layout ran for a field 0 wide: an extension after the text sits that far from the
         // right edge.
@@ -146,20 +140,22 @@ impl RenderOnce for SearchFieldWithExtension {
                         .children(field_extensions::render_holder("search-icon", &search, holder))
                         .children(editor)
                         .children(clear_holder)
-                        .when(text.is_empty(), |field| field.child(
-                            div()
-                                .absolute()
-                                // The empty text (`TextComponentEmptyText`, a `StatusText`) as
-                                // `TextField::set_empty_text` lays it out: a pixel into the text
-                                // area, and inside the margin less the colored component's ipad, a
-                                // pixel lower.
-                                .left(px(layout.text_left + 1.))
-                                .top(metrics.top_for_baseline(1 + metrics.colored_component_baseline(FIELD_HEIGHT as i32 - 2)))
-                                .line_height(metrics.line_height())
-                                .whitespace_nowrap()
-                                .text_color(info)
-                                .child(self.placeholder),
-                        )),
+                        .when(text.is_empty(), |field| {
+                            field.child(
+                                div()
+                                    .absolute()
+                                    // The empty text (`TextComponentEmptyText`, a `StatusText`) as
+                                    // `TextField::set_empty_text` lays it out: a pixel into the text
+                                    // area, and inside the margin less the colored component's ipad, a
+                                    // pixel lower.
+                                    .left(px(layout.text_left + 1.))
+                                    .top(metrics.top_for_baseline(1 + metrics.colored_component_baseline(FIELD_HEIGHT as i32 - 2)))
+                                    .line_height(metrics.line_height())
+                                    .whitespace_nowrap()
+                                    .text_color(info)
+                                    .child(self.placeholder),
+                            )
+                        }),
                 )
                 .child(div().flex_none().h_full().flex().items_center().children(self.extension)),
         )

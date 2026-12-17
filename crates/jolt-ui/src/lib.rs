@@ -11,10 +11,15 @@ pub mod checkbox;
 pub mod colored_text;
 pub mod combo_box;
 pub mod content_tab;
+pub mod current_theme;
+pub mod dialog;
+pub mod field_extensions;
+pub mod fonts;
 pub mod form;
 pub mod form_layout;
 pub mod grid_layout_manager;
 pub mod gui_form;
+mod icon;
 pub mod input_popup;
 pub mod integer_metrics;
 pub mod islands_tab;
@@ -24,31 +29,26 @@ pub mod list_popup;
 pub mod name_matcher;
 pub mod notification_balloon;
 pub mod popup_menu;
-pub mod current_theme;
-pub mod dialog;
-pub mod field_extensions;
-pub mod fonts;
-mod icon;
 pub mod scrollbar;
 pub mod search_field;
 pub mod splitter;
-pub mod strings;
 pub mod status_text;
+pub mod strings;
 pub mod table;
 pub mod text_field;
+pub mod text_icon;
 pub mod text_metrics;
 pub mod title_panel;
 pub mod titled_separator;
-pub mod toolbar_decorator;
-pub mod text_icon;
 pub mod tool_window_balloon;
+pub mod toolbar_decorator;
 pub mod tree;
 // Kept close to gpui's source, whose own lints allow these.
+mod theme;
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub mod uniform_list;
 pub mod validation_popup;
 pub mod wrapped_text;
-mod theme;
 
 pub use action_button::ActionButton;
 
@@ -101,20 +101,9 @@ pub fn toolbar_separator_sized(height: gpui::Pixels, theme: &Theme) -> impl Into
 }
 
 fn separator_line(height: gpui::Pixels, line: gpui::Pixels, theme: &Theme) -> impl IntoElement {
-    div()
-        .w(gpui::px(7.))
-        .h(height)
-        .flex_none()
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .left(gpui::px(3.))
-                .top(gpui::px(2.))
-                .w(gpui::px(1.))
-                .h(line)
-                .bg(current_theme::action_button::separator(theme)),
-        )
+    div().w(gpui::px(7.)).h(height).flex_none().relative().child(
+        div().absolute().left(gpui::px(3.)).top(gpui::px(2.)).w(gpui::px(1.)).h(line).bg(current_theme::action_button::separator(theme)),
+    )
 }
 
 /// A one pixel line, `vertical` or horizontal.

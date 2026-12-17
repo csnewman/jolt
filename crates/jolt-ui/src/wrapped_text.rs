@@ -103,8 +103,11 @@ pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window:
     let mut x = 0.;
     let finish = |pieces: &mut Vec<Piece>, x: &mut f32, lines: &mut Vec<Line>| {
         let top = lines.last().map_or(0., |line| line.top + line.height);
-        let fonts: Vec<&Font> =
-            if pieces.is_empty() { runs.first().map(|run| &run.font).into_iter().collect() } else { pieces.iter().map(|piece| &piece.font).collect() };
+        let fonts: Vec<&Font> = if pieces.is_empty() {
+            runs.first().map(|run| &run.font).into_iter().collect()
+        } else {
+            pieces.iter().map(|piece| &piece.font).collect()
+        };
         let (mut ascent, mut descent) = (0i32, 0i32);
         for font in fonts {
             let metrics = FontMetrics::new(&font.family, size, font.weight, cx);
@@ -166,7 +169,25 @@ fn is_space(c: char) -> bool {
 
 /// Dashes (dash punctuation and the soft hyphen), which a word may end with.
 fn is_dash(c: char) -> bool {
-    !is_glue(c) && matches!(c, '-' | '\u{00AD}' | '\u{058A}' | '\u{05BE}' | '\u{1400}' | '\u{1806}' | '\u{2010}'..='\u{2015}' | '\u{2E17}' | '\u{2E1A}' | '\u{2E3A}' | '\u{2E3B}' | '\u{2E40}' | '\u{301C}' | '\u{3030}' | '\u{30A0}' | '\u{FE31}' | '\u{FE32}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}')
+    !is_glue(c)
+        && matches!(
+            c,
+            '-' | '\u{00AD}' | '\u{058A}' | '\u{05BE}' | '\u{1400}' | '\u{1806}' | '\u{2010}'
+                ..='\u{2015}'
+                    | '\u{2E17}'
+                    | '\u{2E1A}'
+                    | '\u{2E3A}'
+                    | '\u{2E3B}'
+                    | '\u{2E40}'
+                    | '\u{301C}'
+                    | '\u{3030}'
+                    | '\u{30A0}'
+                    | '\u{FE31}'
+                    | '\u{FE32}'
+                    | '\u{FE58}'
+                    | '\u{FE63}'
+                    | '\u{FF0D}'
+        )
 }
 
 /// Punctuation that sticks to the end of a word: closing brackets and quotes, and the marks that
@@ -174,9 +195,43 @@ fn is_dash(c: char) -> bool {
 fn is_post_word(c: char) -> bool {
     matches!(
         c,
-        '"' | '!' | '%' | '.' | ',' | ':' | ';' | '?' | ')' | ']' | '}' | '\u{00A2}' | '\u{00B0}' | '\u{00BB}' | '\u{2019}' | '\u{201D}' | '\u{203A}'
-            | '\u{066A}' | '\u{2030}'..='\u{2034}' | '\u{2103}' | '\u{2105}' | '\u{2109}' | '\u{3001}' | '\u{3002}' | '\u{3009}' | '\u{300B}'
-            | '\u{300D}' | '\u{300F}' | '\u{3011}' | '\u{FF01}' | '\u{FF05}' | '\u{FF09}' | '\u{FF0C}' | '\u{FF0E}' | '\u{FF1A}' | '\u{FF1B}' | '\u{FF1F}'
+        '"' | '!'
+            | '%'
+            | '.'
+            | ','
+            | ':'
+            | ';'
+            | '?'
+            | ')'
+            | ']'
+            | '}'
+            | '\u{00A2}'
+            | '\u{00B0}'
+            | '\u{00BB}'
+            | '\u{2019}'
+            | '\u{201D}'
+            | '\u{203A}'
+            | '\u{066A}'
+            | '\u{2030}'
+            ..='\u{2034}'
+                | '\u{2103}'
+                | '\u{2105}'
+                | '\u{2109}'
+                | '\u{3001}'
+                | '\u{3002}'
+                | '\u{3009}'
+                | '\u{300B}'
+                | '\u{300D}'
+                | '\u{300F}'
+                | '\u{3011}'
+                | '\u{FF01}'
+                | '\u{FF05}'
+                | '\u{FF09}'
+                | '\u{FF0C}'
+                | '\u{FF0E}'
+                | '\u{FF1A}'
+                | '\u{FF1B}'
+                | '\u{FF1F}'
     )
 }
 
@@ -185,8 +240,19 @@ fn is_post_word(c: char) -> bool {
 fn is_pre_word(c: char) -> bool {
     matches!(
         c,
-        '(' | '[' | '{' | '"' | '\'' | '$' | '\u{00A3}' | '\u{00A4}' | '\u{00A5}' | '\u{00AB}' | '\u{2018}' | '\u{201C}' | '\u{2039}' | '\u{20A0}'..='\u{20C0}'
-            | '\u{3008}' | '\u{300A}' | '\u{300C}' | '\u{300E}' | '\u{3010}' | '\u{FF08}'
+        '(' | '['
+            | '{'
+            | '"'
+            | '\''
+            | '$'
+            | '\u{00A3}'
+            | '\u{00A4}'
+            | '\u{00A5}'
+            | '\u{00AB}'
+            | '\u{2018}'
+            | '\u{201C}'
+            | '\u{2039}'
+            | '\u{20A0}'..='\u{20C0}' | '\u{3008}' | '\u{300A}' | '\u{300C}' | '\u{300E}' | '\u{3010}' | '\u{FF08}'
     )
 }
 

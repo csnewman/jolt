@@ -28,19 +28,39 @@ pub(crate) enum BranchAction {
     CheckoutAndUpdate(String),
     /// A branch that isn't checked out fast-forwarded to the branch it tracks (`updateBranches`):
     /// its remote and the remote branch's name there.
-    UpdateBranch { branch: String, remote: String, remote_branch: String },
+    UpdateBranch {
+        branch: String,
+        remote: String,
+        remote_branch: String,
+    },
     /// A remote branch checked out into a new local branch tracking it.
     CheckoutRemote(String),
     /// The branch checked out and rebased onto the current one (`rebaseOnCurrent`).
-    CheckoutAndRebase { branch: String, current: String },
+    CheckoutAndRebase {
+        branch: String,
+        current: String,
+    },
     /// The current branch rebased onto the branch.
-    RebaseOnto { current: String, onto: String },
+    RebaseOnto {
+        current: String,
+        onto: String,
+    },
     /// The branch merged into the current one.
-    Merge { branch: String, current: String },
+    Merge {
+        branch: String,
+        current: String,
+    },
     Delete(String),
     /// A remote branch deleted from its remote, and the local branches tracking it if asked.
-    DeleteRemote { branch: String, tracking: Vec<String> },
-    Rename { old: String, new: String, unset_upstream: bool },
+    DeleteRemote {
+        branch: String,
+        tracking: Vec<String>,
+    },
+    Rename {
+        old: String,
+        new: String,
+        unset_upstream: bool,
+    },
 }
 
 fn code(text: &str) -> String {
@@ -57,7 +77,9 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
             let refs = repository.refs().unwrap_or_default();
             let local = refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == *name);
             let tracked = local.and_then(|r| r.upstream.clone()).filter(|(remote, upstream)| {
-                let others = refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name != *name && r.upstream.as_ref().is_some_and(|(_, other)| other == upstream));
+                let others = refs.iter().any(|r| {
+                    r.kind == RefKind::LocalBranch && r.name != *name && r.upstream.as_ref().is_some_and(|(_, other)| other == upstream)
+                });
                 let short = upstream.strip_prefix(&format!("{remote}/")).unwrap_or(upstream);
                 !others && !crate::push_dialog::is_branch_protected(short, &crate::update_process::git_options(cx).protected_branches)
             });
@@ -73,7 +95,8 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
     cx.spawn(async move |cx| {
         let outcome = task.await;
         cx.update(|cx| {
-            cx.update_window(window, |_, window, cx| report(&repository, &action, outcome, tip, tracked, workbench.clone(), window, cx)).ok();
+            cx.update_window(window, |_, window, cx| report(&repository, &action, outcome, tip, tracked, workbench.clone(), window, cx))
+                .ok();
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });
     })
@@ -82,7 +105,11 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
 
 /// What an operation did: its message for success, or the error.
 enum Outcome {
-    Done { up_to_date: bool, unmerged: bool, new_branch: Option<String> },
+    Done {
+        up_to_date: bool,
+        unmerged: bool,
+        new_branch: Option<String>,
+    },
     /// The remote branch deleted, and the local ones deleted with it.
     DeletedRemote(Vec<String>),
     Failed(String),
@@ -224,7 +251,8 @@ fn report(
         // `GitMergeOperation.notifySuccess`: for a local branch that isn't protected, a way to
         // delete it (`GitMergeRefAction.deleteOnMerge`: `PROPOSE`).
         BranchAction::Merge { branch, current } => {
-            let message = if up_to_date { "Already up to date".to_owned() } else { format!("Merged {} to {}", code(branch), code(current)) };
+            let message =
+                if up_to_date { "Already up to date".to_owned() } else { format!("Merged {} to {}", code(branch), code(current)) };
             let local = repository.refs().ok().is_some_and(|refs| refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == *branch));
             let protected = crate::push_dialog::is_branch_protected(branch, &crate::update_process::git_options(cx).protected_branches);
             if local && !protected {
@@ -286,7 +314,8 @@ fn report(
 }
 
 fn rebase_notification(window: &gpui::Window, message: String, cx: &mut App) {
-    let mut notification = Notification::new(crate::git_operations::VCS_NOTIFICATIONS, "Rebase successful", message, NotificationType::Information);
+    let mut notification =
+        Notification::new(crate::git_operations::VCS_NOTIFICATIONS, "Rebase successful", message, NotificationType::Information);
     notification.display_id = Some("git.rebase.successful".into());
     notify(window, notification, cx);
 }
@@ -301,8 +330,10 @@ fn restore(repository: Repository, name: String, tip: String, window: AnyWindowH
         let result = task.await;
         cx.update(|cx| {
             if let Err(error) = result {
-                cx.update_window(window, |_, window, cx| notify_error(window, "git.restore.branch.failed", &format!("Could not Restore {name}"), &error.html(), cx))
-                    .ok();
+                cx.update_window(window, |_, window, cx| {
+                    notify_error(window, "git.restore.branch.failed", &format!("Could not Restore {name}"), &error.html(), cx)
+                })
+                .ok();
             }
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });
@@ -312,7 +343,13 @@ fn restore(repository: Repository, name: String, tip: String, window: AnyWindowH
 
 /// `GitBrancher.deleteRemoteBranch`: asked first (`confirmRemoteBranchDeletion`), with the
 /// choice to delete the local branches tracking it as well, then deleted.
-pub(crate) fn delete_remote(repository: Repository, branch: String, window: &mut gpui::Window, workbench: WeakEntity<Workbench>, cx: &mut App) {
+pub(crate) fn delete_remote(
+    repository: Repository,
+    branch: String,
+    window: &mut gpui::Window,
+    workbench: WeakEntity<Workbench>,
+    cx: &mut App,
+) {
     let refs = repository.refs().unwrap_or_default();
     let current = repository.current_branch();
     // `getCommonTrackingBranches`, less the current branch.

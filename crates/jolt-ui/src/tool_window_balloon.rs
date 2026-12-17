@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Hsla, IntoElement, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Styled, Window, canvas, div,
-    point, px,
+    App, Context, Hsla, IntoElement, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Styled, Window, canvas, div, point,
+    px,
 };
 
 use crate::java2d::{self, Paint, Segment, Stroke};
@@ -240,7 +240,14 @@ fn shape(x: f32, y: f32, width: f32, height: f32, py: Option<f32>) -> Vec<Segmen
                 Segment::Line(p(rw - ARC, 0.).0, p(rw - ARC, 0.).1),
                 Segment::Cubic([p(rw - ARC + k, 0.).0, y, p(rw, ARC - k).0, p(rw, ARC - k).1, p(rw, ARC).0, p(rw, ARC).1]),
                 Segment::Line(p(rw, rh - ARC).0, p(rw, rh - ARC).1),
-                Segment::Cubic([p(rw, rh - ARC + k).0, p(rw, rh - ARC + k).1, p(rw - ARC + k, rh).0, p(rw - ARC + k, rh).1, p(rw - ARC, rh).0, p(rw - ARC, rh).1]),
+                Segment::Cubic([
+                    p(rw, rh - ARC + k).0,
+                    p(rw, rh - ARC + k).1,
+                    p(rw - ARC + k, rh).0,
+                    p(rw - ARC + k, rh).1,
+                    p(rw - ARC, rh).0,
+                    p(rw - ARC, rh).1,
+                ]),
                 Segment::Line(p(ARC, rh).0, p(ARC, rh).1),
                 Segment::Cubic([p(ARC - k, rh).0, p(ARC - k, rh).1, x, p(0., rh - ARC + k).1, x, p(0., rh - ARC).1]),
                 Segment::Line(x, p(0., ARC).1),
@@ -387,7 +394,8 @@ impl Render for ToolWindowBalloon {
 
         let text_x = POINTER_LENGTH + BORDER_LEFT + PADDING_X;
         let text_y = BORDER_TOP + PADDING_Y;
-        let mut content = div().absolute().left(px(SHADOW_SIZE + text_x)).top(px(SHADOW_SIZE + text_y)).w(px(text_width)).h(px(text_height));
+        let mut content =
+            div().absolute().left(px(SHADOW_SIZE + text_x)).top(px(SHADOW_SIZE + text_y)).w(px(text_width)).h(px(text_height));
         for row in &rows {
             content = row.render(content, &metrics, size, &code_style, cx);
         }
@@ -418,24 +426,17 @@ impl Render for ToolWindowBalloon {
                     );
                     window.paint_image(shadow_bounds, shadow_bounds, Default::default(), shadow.clone(), 0, false).ok();
                 }
-                let segments = shape(f32::from(bounds.origin.x) + SHADOW_SIZE, f32::from(bounds.origin.y) + SHADOW_SIZE, width, height, pointer);
+                let segments =
+                    shape(f32::from(bounds.origin.x) + SHADOW_SIZE, f32::from(bounds.origin.y) + SHADOW_SIZE, width, height, pointer);
                 java2d::paint_path(&segments, paint, bounds, window, cx);
             },
         )
         .absolute()
         .size_full();
 
-        gpui::deferred(
-            gpui::anchored().position(origin).child(
-                div()
-                    .relative()
-                    .w(px(component_width))
-                    .h(px(component_height))
-                    .opacity(shown.opacity)
-                    .child(shape_layer)
-                    .child(content),
-            ),
-        )
+        gpui::deferred(gpui::anchored().position(origin).child(
+            div().relative().w(px(component_width)).h(px(component_height)).opacity(shown.opacity).child(shape_layer).child(content),
+        ))
         .with_priority(1)
         .into_any_element()
     }
@@ -479,7 +480,8 @@ impl CodeStyle {
         };
         let background = gpui::Rgba { r: channel(base.r, over.r), g: channel(base.g, over.g), b: channel(base.b, over.b), a: 1. }.into();
         // `fallbackToEditorForeground`: the scheme's text color.
-        let foreground = theme.scheme_attributes("TEXT").and_then(|text| text.foreground).map(crate::hsla).unwrap_or_else(|| gpui::rgb(0xBCBEC4).into());
+        let foreground =
+            theme.scheme_attributes("TEXT").and_then(|text| text.foreground).map(crate::hsla).unwrap_or_else(|| gpui::rgb(0xBCBEC4).into());
         Self { font, size, metrics, background, foreground }
     }
 
@@ -511,7 +513,9 @@ impl Row {
 
     fn width(&self, measure: &impl Fn(&str) -> f32) -> f32 {
         match self {
-            Row::Text { lines, .. } => lines.iter().map(|line| line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text))).fold(0., f32::max),
+            Row::Text { lines, .. } => {
+                lines.iter().map(|line| line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text))).fold(0., f32::max)
+            }
             Row::Mixed { width, .. } => *width,
         }
     }

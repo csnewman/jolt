@@ -7,9 +7,9 @@
 //! belongs to. Escape cancels; Enter performs the default option.
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement, Render, SharedString, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions, actions, div, point, px, size,
+    App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement,
+    Render, SharedString, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, div, point, px,
+    size,
 };
 
 use crate::button::Button;
@@ -148,7 +148,8 @@ fn wrap(message: &str, width: f32, window: &Window, cx: &App) -> Vec<SharedStrin
             }
             let mut rest = word;
             while measure(rest) > width {
-                let fits = rest.char_indices().map(|(index, c)| index + c.len_utf8()).take_while(|&end| measure(&rest[..end]) <= width).last();
+                let fits =
+                    rest.char_indices().map(|(index, c)| index + c.len_utf8()).take_while(|&end| measure(&rest[..end]) <= width).last();
                 let end = fits.unwrap_or_else(|| rest.chars().next().map_or(rest.len(), char::len_utf8));
                 lines.push(rest[..end].to_owned().into());
                 rest = &rest[end..];
@@ -191,10 +192,8 @@ impl AlertDialog {
         let message = message_metrics(cx);
         // The check box's text wraps in the column past its box (its `<html>` text).
         let check_box_text_x = crate::checkbox::ICON_SIZE + crate::checkbox::TEXT_GAP;
-        let do_not_ask = options
-            .do_not_ask
-            .as_ref()
-            .map(|text| wrap(text, message_width + crate::checkbox::INSETS.1 - check_box_text_x, parent, cx));
+        let do_not_ask =
+            options.do_not_ask.as_ref().map(|text| wrap(text, message_width + crate::checkbox::INSETS.1 - check_box_text_x, parent, cx));
         let below_text = match &do_not_ask {
             Some(lines) => CHECK_BOX_TOP + crate::checkbox::CheckBox::height(lines.len(), cx) + CHECK_BOX_BUTTONS_GAP,
             None => BUTTONS_TOP,
@@ -288,13 +287,15 @@ impl Render for AlertDialog {
             let first = lines.first().cloned().unwrap_or_default();
             let rest: Vec<SharedString> = lines.iter().skip(1).cloned().collect();
             div().absolute().left(px(left)).top(px(check_box_top)).child(
-                crate::checkbox::CheckBox::new("alert-do-not-ask", first, self.checked).more_lines(rest).on_toggle(move |checked, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.checked = checked;
-                        cx.notify();
-                    })
-                    .ok();
-                }),
+                crate::checkbox::CheckBox::new("alert-do-not-ask", first, self.checked).more_lines(rest).on_toggle(
+                    move |checked, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.checked = checked;
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                ),
             )
         });
         // `AlertDialog`'s layout: the help button under the icon, centered on the buttons' row.
@@ -356,19 +357,15 @@ impl Render for AlertDialog {
             .child(div().absolute().left(px(LEFT)).top(px(TOP)).child(crate::icon(self.icon.path()).size(px(ICON_SIZE))))
             .child(line(self.title.clone(), TOP, title, FontWeight::BOLD))
             .children(
-                self.lines
-                    .iter()
-                    .enumerate()
-                    .map(|(index, text)| line(text.clone(), message_top + index as f32 * message.height as f32, message, FontWeight::NORMAL)),
+                self.lines.iter().enumerate().map(|(index, text)| {
+                    line(text.clone(), message_top + index as f32 * message.height as f32, message, FontWeight::NORMAL)
+                }),
             )
             .children(check_box)
             .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
             .children(help)
             // The window's border, over the content's outer pixels as the system draws it.
             .children(border.map(|border| div().absolute().inset_0().rounded(px(radius)).border_1().border_color(border)))
-            .children(inner.map(|inner| {
-                div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)
-            }))
+            .children(inner.map(|inner| div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)))
     }
 }
-

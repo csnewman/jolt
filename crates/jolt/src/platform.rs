@@ -9,12 +9,11 @@ use std::sync::Arc;
 use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
-    Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem,
-    ClipboardReadError, CursorStyle, ForegroundExecutor, GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu,
-    PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformInfo, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode, ScreenCaptureSource, SystemNotification,
-    SystemNotificationResponse, Task, ThermalState, WindowAppearance, WindowButtonLayout, WindowParams,
-    WindowingRequest,
+    Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, ClipboardReadError,
+    CursorStyle, ForegroundExecutor, GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay,
+    PlatformGestures, PlatformInfo, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode,
+    ScreenCaptureSource, SystemNotification, SystemNotificationResponse, Task, ThermalState, WindowAppearance, WindowButtonLayout,
+    WindowParams, WindowingRequest,
 };
 use smallvec::SmallVec;
 
@@ -111,11 +110,11 @@ impl Platform for JoltPlatform {
         self.inner.is_screen_capture_supported()
     }
 
-    fn screen_capture_sources( &self, ) -> oneshot::Receiver<anyhow::Result<Vec<Rc<dyn ScreenCaptureSource>>>> {
+    fn screen_capture_sources(&self) -> oneshot::Receiver<anyhow::Result<Vec<Rc<dyn ScreenCaptureSource>>>> {
         self.inner.screen_capture_sources()
     }
 
-    fn open_window( &self, handle: AnyWindowHandle, options: WindowParams, ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+    fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         self.inner.open_window(handle, options)
     }
 
@@ -151,11 +150,11 @@ impl Platform for JoltPlatform {
         self.inner.register_url_scheme(url)
     }
 
-    fn prompt_for_paths( &self, options: PathPromptOptions, ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+    fn prompt_for_paths(&self, options: PathPromptOptions) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         self.inner.prompt_for_paths(options)
     }
 
-    fn prompt_for_new_path( &self, directory: &Path, suggested_name: Option<&str>, ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
+    fn prompt_for_new_path(&self, directory: &Path, suggested_name: Option<&str>) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         self.inner.prompt_for_new_path(directory, suggested_name)
     }
 
@@ -219,7 +218,7 @@ impl Platform for JoltPlatform {
         self.inner.add_recent_document(path)
     }
 
-    fn update_jump_list( &self, menus: Vec<MenuItem>, entries: Vec<SmallVec<[PathBuf; 2]>>, ) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
+    fn update_jump_list(&self, menus: Vec<MenuItem>, entries: Vec<SmallVec<[PathBuf; 2]>>) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
         self.inner.update_jump_list(menus, entries)
     }
 
@@ -271,7 +270,7 @@ impl Platform for JoltPlatform {
         self.inner.dismiss_system_notification(tag)
     }
 
-    fn on_system_notification_response( &self, callback: Box<dyn FnMut(SystemNotificationResponse)>, ) {
+    fn on_system_notification_response(&self, callback: Box<dyn FnMut(SystemNotificationResponse)>) {
         self.inner.on_system_notification_response(callback)
     }
 
@@ -344,7 +343,7 @@ impl Platform for JoltPlatform {
     }
 
     #[cfg(target_os = "macos")]
-    fn write_credentials_if_not_exists( &self, url: &str, username: &str, password: &[u8], ) -> Task<Result<bool>> {
+    fn write_credentials_if_not_exists(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<bool>> {
         self.inner.write_credentials_if_not_exists(url, username, password)
     }
 

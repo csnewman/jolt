@@ -14,8 +14,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
-    actions, canvas, div, px,
+    KeyBinding, MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, actions,
+    canvas, div, px,
 };
 
 use crate::colored_text::ColoredCell;
@@ -250,7 +250,9 @@ impl Table {
             // Each column but the first starts with a separator, a pixel in from the top and
             // bottom of the cell.
             if index > 0 {
-                cells.push(div().absolute().left(px(x)).top(px(1.)).w(px(1.)).h(px((cell_height - 2) as f32)).bg(separator).into_any_element());
+                cells.push(
+                    div().absolute().left(px(x)).top(px(1.)).w(px(1.)).h(px((cell_height - 2) as f32)).bg(separator).into_any_element(),
+                );
             }
             cells.push(
                 div()
@@ -316,7 +318,10 @@ impl Table {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)),
+            )
             .into_any_element()
     }
 }

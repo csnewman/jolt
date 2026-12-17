@@ -223,9 +223,7 @@ fn step1b(word: Vec<char>) -> Vec<char> {
 fn step1b2(word: Vec<char>) -> Vec<char> {
     if ends_with(&word, "at") || ends_with(&word, "bl") || ends_with(&word, "iz") {
         with(word, "e")
-    } else if ends_with_double_consonant(&word)
-        && !(ends_with(&word, "l") || ends_with(&word, "s") || ends_with(&word, "z"))
-    {
+    } else if ends_with_double_consonant(&word) && !(ends_with(&word, "l") || ends_with(&word, "s") || ends_with(&word, "z")) {
         without(&word, 1)
     } else if measure(&word) == 1 && ends_with_cvc(&word) {
         with(word, "e")
@@ -283,15 +281,8 @@ fn step2(word: Vec<char>) -> Vec<char> {
 }
 
 fn step3(word: Vec<char>) -> Vec<char> {
-    const RULES: &[Rule] = &[
-        ("icate", 3, ""),
-        ("ative", 5, ""),
-        ("alize", 3, ""),
-        ("iciti", 3, ""),
-        ("ical", 2, ""),
-        ("ful", 3, ""),
-        ("ness", 4, ""),
-    ];
+    const RULES: &[Rule] =
+        &[("icate", 3, ""), ("ative", 5, ""), ("alize", 3, ""), ("iciti", 3, ""), ("ical", 2, ""), ("ful", 3, ""), ("ness", 4, "")];
     apply(word, RULES, 0)
 }
 

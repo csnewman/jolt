@@ -111,10 +111,8 @@ pub fn paint_path(segments: &[Segment], paint: Paint, clip: Bounds<Pixels>, wind
     let stroke = path_data(segments, scale, (left, top), paint.normalize);
     let svg = svg_document(&fill, &stroke, width, height, paint, scale);
     let Some(image) = rasterize(svg, width, height, cx) else { return };
-    let bounds = Bounds::new(
-        gpui::point(px(left / scale), px(top / scale)),
-        gpui::size(px(width as f32 / scale), px(height as f32 / scale)),
-    );
+    let bounds =
+        Bounds::new(gpui::point(px(left / scale), px(top / scale)), gpui::size(px(width as f32 / scale), px(height as f32 / scale)));
     window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
 }
 
@@ -140,7 +138,8 @@ pub fn fill_even_odd(segments: &[Segment], color: Hsla, clip: Bounds<Pixels>, wi
         rgba.a.clamp(0., 1.)
     );
     let Some(image) = rasterize(svg, width, height, cx) else { return };
-    let bounds = Bounds::new(gpui::point(px(left / scale), px(top / scale)), gpui::size(px(width as f32 / scale), px(height as f32 / scale)));
+    let bounds =
+        Bounds::new(gpui::point(px(left / scale), px(top / scale)), gpui::size(px(width as f32 / scale), px(height as f32 / scale)));
     window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
 }
 

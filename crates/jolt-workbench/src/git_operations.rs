@@ -119,7 +119,11 @@ pub(crate) fn fetch_notification(root: &Path, remotes: &[String], results: &[Fet
         return notification;
     }
     let suggest = should_suggest_auto_fetch(root, auto_fetch);
-    let message = if suggest { "Tip: Enable automatic fetch to stay up to date with remote changes".to_owned() } else { fetch_message(remotes, results) };
+    let message = if suggest {
+        "Tip: Enable automatic fetch to stay up to date with remote changes".to_owned()
+    } else {
+        fetch_message(remotes, results)
+    };
     let mut notification = Notification::new(VCS_NOTIFICATIONS, "Fetch successful", message, NotificationType::Information);
     notification.display_id = Some(FETCH_RESULT.into());
     if suggest {
@@ -208,7 +212,12 @@ fn strip_refs_prefix(name: &str) -> &str {
 
 /// `GitPushOperation.push` for one repository: the source's result among the refs git reports
 /// (`convertFromNative`), its commits counted when it pushed some, or the error.
-pub(crate) fn push_repo_result(repository: &jolt_git::Repository, output: &jolt_git::PushOutput, source: &str, target: &str) -> PushRepoResult {
+pub(crate) fn push_repo_result(
+    repository: &jolt_git::Repository,
+    output: &jolt_git::PushOutput,
+    source: &str,
+    target: &str,
+) -> PushRepoResult {
     let (source_name, target_name) = (strip_refs_prefix(source).to_owned(), strip_refs_prefix(target).to_owned());
     let Some(result) = output.results.iter().find(|result| result.from == source).or_else(|| output.results.first()) else {
         return PushRepoResult {
@@ -231,7 +240,8 @@ pub(crate) fn push_repo_result(repository: &jolt_git::Repository, output: &jolt_
         PushRefType::Rejected | PushRefType::Deleted => PushResultType::RejectedOther,
     };
     // `collectNumberOfPushedCommits`: only for a plain success, from its range.
-    let commits = (kind == PushResultType::Success).then(|| result.range.as_deref().and_then(|range| repository.count_commits(range))).flatten();
+    let commits =
+        (kind == PushResultType::Success).then(|| result.range.as_deref().and_then(|range| repository.count_commits(range))).flatten();
     PushRepoResult { kind, commits, source: source_name, target: target_name, fetch_first: result.is_fetch_first(), error: None }
 }
 
@@ -277,7 +287,11 @@ fn push_description(result: &PushRepoResult, update: Option<crate::update_proces
 /// important group, sticky. The notification has no title of its own: its content starts with the
 /// title in bold on a line of its own (`emulateTitle`).
 /// A success after updates the branch took commits in says how many (`single.repo.success.description`).
-pub(crate) fn push_notification(result: &PushRepoResult, update: Option<crate::update_process::UpdateResult>, received: Option<usize>) -> Notification {
+pub(crate) fn push_notification(
+    result: &PushRepoResult,
+    update: Option<crate::update_process::UpdateResult>,
+    received: Option<usize>,
+) -> Notification {
     use PushResultType::*;
     let (title, description, kind, group) = match result.kind {
         Error => ("Push failed".to_owned(), push_description(result, update), NotificationType::Error, "Vcs Important Notifications"),

@@ -29,8 +29,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window,
-    WindowHandle, div, point, px, size,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window, WindowHandle,
+    div, point, px, size,
 };
 use jolt_git::{RefKind, Repository};
 use jolt_ui::action_toolbar::ActionToolbar;
@@ -270,7 +270,12 @@ impl PopupSettings {
     fn load(root: &std::path::Path) -> Self {
         let saved = jolt_settings::ProjectProperties::get(root, SETTINGS_KEY);
         let flag = |key: &str| saved.as_ref().and_then(|value| value.get(key)).and_then(|value| value.as_bool()).unwrap_or(true);
-        Self { filter_actions: flag("filterActions"), grouping: flag("grouping"), show_recent: flag("showRecent"), show_tags: flag("showTags") }
+        Self {
+            filter_actions: flag("filterActions"),
+            grouping: flag("grouping"),
+            show_recent: flag("showRecent"),
+            show_tags: flag("showTags"),
+        }
     }
 
     fn save(self, root: &std::path::Path) {
@@ -329,7 +334,12 @@ impl Model {
     }
 
     fn settings(&self) -> PopupSettings {
-        PopupSettings { filter_actions: self.filter_actions, grouping: self.grouping, show_recent: self.show_recent, show_tags: self.show_tags }
+        PopupSettings {
+            filter_actions: self.filter_actions,
+            grouping: self.grouping,
+            show_recent: self.show_recent,
+            show_tags: self.show_tags,
+        }
     }
 }
 
@@ -398,9 +408,8 @@ impl Model {
     fn sorted(&self, kind: RefKind, names: &[String], cx: &App) -> Vec<String> {
         let mut sorted = names.to_vec();
         sorted.sort_by(|a, b| {
-            let key = |name: &str| {
-                (!self.refs.is_current(kind, name), !is_favorite(kind, name, cx), !(self.grouping && name.contains('/')))
-            };
+            let key =
+                |name: &str| (!self.refs.is_current(kind, name), !is_favorite(kind, name, cx), !(self.grouping && name.contains('/')));
             key(a).cmp(&key(b)).then_with(|| jolt_ui::strings::natural_compare(a, b))
         });
         sorted
@@ -516,7 +525,12 @@ impl Model {
             Some(_) => top_action.map(Node::Action).or_else(|| {
                 recent_top
                     .map(|name| Node::Ref(RefType::Recent, name))
-                    .or_else(|| local_top.map(|name| { let (ty, name) = local_node(&name); Node::Ref(ty, name) }))
+                    .or_else(|| {
+                        local_top.map(|name| {
+                            let (ty, name) = local_node(&name);
+                            Node::Ref(ty, name)
+                        })
+                    })
                     .or_else(|| remote_top.map(|name| Node::Ref(RefType::Remote, name)))
                     .or_else(|| tags_top.map(|name| Node::Ref(RefType::Tags, name)))
             }),
@@ -697,7 +711,8 @@ impl BranchesPopup {
         cx: &mut App,
     ) {
         let (top, list) = crate::context_menus::branches_popup_actions(context, cx);
-        let mut model = Model { actions: action_rows(top, list), refs, filter_actions: true, grouping: true, show_recent: true, show_tags: true };
+        let mut model =
+            Model { actions: action_rows(top, list), refs, filter_actions: true, grouping: true, show_recent: true, show_tags: true };
         model.apply(PopupSettings::load(repository.root()));
         let built = model.build(None, cx);
         let rows = model.visible_rows(&built);
@@ -713,7 +728,8 @@ impl BranchesPopup {
         let bounds = window.bounds();
         // `showCenteredInCurrentWindow`, at whole pixels, unless placed.
         let origin = bounds.origin
-            + position.unwrap_or_else(|| point(((bounds.size.width - px(width)) / 2.).floor(), ((bounds.size.height - px(height)) / 2.).floor()));
+            + position
+                .unwrap_or_else(|| point(((bounds.size.width - px(width)) / 2.).floor(), ((bounds.size.height - px(height)) / 2.).floor()));
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(height))))),
             titlebar: None,
@@ -757,7 +773,9 @@ impl BranchesPopup {
         };
         let renderer = {
             let shared = shared.clone();
-            move |row: &TreeRow<Node>, state: CellState, window: &mut Window, cx: &mut App| render_row(&shared.borrow(), row, state, window, cx)
+            move |row: &TreeRow<Node>, state: CellState, window: &mut Window, cx: &mut App| {
+                render_row(&shared.borrow(), row, state, window, cx)
+            }
         };
         let tree = cx.new(|cx| {
             let mut tree = Tree::new(layout, renderer, cx).popup(true).smart_expander(true).selection_always_focused(true);
@@ -838,7 +856,10 @@ impl BranchesPopup {
             .iter()
             .flatten()
             .map(|action| {
-                let text = ColoredCell::text_x(false) + width(&action.text) + jolt_ui::colored_text::TEXT_BORDER + jolt_ui::colored_text::IPAD_LEFT;
+                let text = ColoredCell::text_x(false)
+                    + width(&action.text)
+                    + jolt_ui::colored_text::TEXT_BORDER
+                    + jolt_ui::colored_text::IPAD_LEFT;
                 let shortcut = action.shortcut.as_ref().map_or(0., |shortcut| SECONDARY_GAP + width(shortcut) + SELECTION_INNER_RIGHT);
                 layout.renderer_x(1) + text + shortcut + CELL_RIGHT
             })
@@ -1183,11 +1204,16 @@ impl BranchesPopup {
             }
             "GitUpdateSelectedBranchAction" => refs.upstreams.get(name).and_then(|upstream| {
                 let (remote, remote_branch) = upstream.split_once('/')?;
-                Some(BranchAction::UpdateBranch { branch: name.to_owned(), remote: remote.to_owned(), remote_branch: remote_branch.to_owned() })
+                Some(BranchAction::UpdateBranch {
+                    branch: name.to_owned(),
+                    remote: remote.to_owned(),
+                    remote_branch: remote_branch.to_owned(),
+                })
             }),
             "GitDeleteRefAction" if kind == RefKind::RemoteBranch => {
                 let (repository, branch, workbench) = (self.repository.clone(), name.to_owned(), self.workbench.clone());
-                cx.update_window(self.owner, move |_, window, cx| branch_actions::delete_remote(repository, branch, window, workbench, cx)).ok();
+                cx.update_window(self.owner, move |_, window, cx| branch_actions::delete_remote(repository, branch, window, workbench, cx))
+                    .ok();
                 return;
             }
             _ => None,
@@ -1210,7 +1236,14 @@ impl BranchesPopup {
                         } else {
                             name.clone()
                         };
-                        this.new_branch_from(repository, format!("{name}^0"), format!("Create Branch from {name}").into(), initial, window, cx)
+                        this.new_branch_from(
+                            repository,
+                            format!("{name}^0"),
+                            format!("Create Branch from {name}").into(),
+                            initial,
+                            window,
+                            cx,
+                        )
                     }
                     "GitPushBranchAction" => this.push_branch(Some(name.clone()), window, cx),
                     "Git.Rename.Local.Branch" => this.rename_branch(repository, name.clone(), upstream.is_some(), window, cx),
@@ -1335,12 +1368,17 @@ impl BranchesPopup {
             return;
         }
         let settings = self.shared.borrow().model.settings();
-        let list = cx.new(|cx| ListPopup::new(None, settings_entries(settings), gpui::Point::default(), cx).with_style(ListStyle { own_window: true, ..Default::default() }));
+        let list = cx.new(|cx| {
+            ListPopup::new(None, settings_entries(settings), gpui::Point::default(), cx)
+                .with_style(ListStyle { own_window: true, ..Default::default() })
+        });
         let list_size = list.read(cx).size_for_window(window, cx);
         let bounds = window.bounds();
         let toolbar_x = f32::from(bounds.size.width) - SEARCH_RIGHT - (TOOLBAR_LEFT + 2. * jolt_ui::action_toolbar::BUTTON_WIDTH);
         let button_x = toolbar_x + TOOLBAR_LEFT + jolt_ui::action_toolbar::BUTTON_WIDTH;
-        let button_bottom = DRAG_AREA_HEIGHT + 2. * DRAG_AREA_BORDER + ((search_field::HEIGHT - jolt_ui::action_toolbar::BUTTON_HEIGHT) / 2.).floor()
+        let button_bottom = DRAG_AREA_HEIGHT
+            + 2. * DRAG_AREA_BORDER
+            + ((search_field::HEIGHT - jolt_ui::action_toolbar::BUTTON_HEIGHT) / 2.).floor()
             + jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let origin = bounds.origin + point(px(button_x + 2.), px(button_bottom));
         let options = gpui::WindowOptions {
@@ -1448,7 +1486,10 @@ impl Render for BranchesPopup {
             .insets_x(TOOLBAR_LEFT, 0.)
             .height(search_field::HEIGHT)
             .button(ActionButton::new("branches-fetch", "expui/vcs/fetch.svg").on_click(cx.listener(|this, _, _, cx| this.fetch(cx))))
-            .button(ActionButton::new("branches-settings", "expui/general/settings.svg").on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))));
+            .button(
+                ActionButton::new("branches-settings", "expui/general/settings.svg")
+                    .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
+            );
         let toolbar_width = toolbar.preferred_width();
         div()
             .track_focus(&self.focus_handle)
@@ -1651,24 +1692,30 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
     };
     let inactive = theme.color_or("Component.infoForeground", 0x73767C);
     let secondary_color = if state.selected { foreground } else { gpui::rgb(SECONDARY_FOREGROUND).into() };
-    let (main_icon, text, disabled, secondary, counters, arrow): (Option<&str>, String, bool, Option<String>, Option<(usize, usize)>, bool) =
-        match &row.id {
-            Node::Action(id) => {
-                let Some(action) = model.action(id) else { return div().into_any_element() };
-                (None, action.text.to_string(), !action.enabled, action.shortcut.as_ref().map(ToString::to_string), None, false)
-            }
-            Node::Group(ty) => (None, ty.text().to_owned(), false, None, None, false),
-            Node::Folder(_, path) => (Some("expui/nodes/folder.svg"), path.last().cloned().unwrap_or_default(), false, None, None, false),
-            Node::Ref(ty, name) => {
-                let kind = ty.kind();
-                let text = if model.grouping { name.rsplit('/').next().unwrap_or(name).to_owned() } else { name.clone() };
-                let local = kind == RefKind::LocalBranch;
-                let tracked = local.then(|| model.refs.upstreams.get(name).cloned()).flatten();
-                let counters = local.then(|| model.refs.in_out.get(name).copied()).flatten();
-                (Some(ref_icon(kind, name, &model.refs, state.selected, cx)), text, false, tracked, counters, true)
-            }
-            Node::Separator(_) => return div().into_any_element(),
-        };
+    let (main_icon, text, disabled, secondary, counters, arrow): (
+        Option<&str>,
+        String,
+        bool,
+        Option<String>,
+        Option<(usize, usize)>,
+        bool,
+    ) = match &row.id {
+        Node::Action(id) => {
+            let Some(action) = model.action(id) else { return div().into_any_element() };
+            (None, action.text.to_string(), !action.enabled, action.shortcut.as_ref().map(ToString::to_string), None, false)
+        }
+        Node::Group(ty) => (None, ty.text().to_owned(), false, None, None, false),
+        Node::Folder(_, path) => (Some("expui/nodes/folder.svg"), path.last().cloned().unwrap_or_default(), false, None, None, false),
+        Node::Ref(ty, name) => {
+            let kind = ty.kind();
+            let text = if model.grouping { name.rsplit('/').next().unwrap_or(name).to_owned() } else { name.clone() };
+            let local = kind == RefKind::LocalBranch;
+            let tracked = local.then(|| model.refs.upstreams.get(name).cloned()).flatten();
+            let counters = local.then(|| model.refs.in_out.get(name).copied()).flatten();
+            (Some(ref_icon(kind, name, &model.refs, state.selected, cx)), text, false, tracked, counters, true)
+        }
+        Node::Separator(_) => return div().into_any_element(),
+    };
     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
     let height = state.row_height;
     // The text, its matches highlighted (`SpeedSearchUtil.applySpeedSearchHighlightingFiltered`).
@@ -1739,28 +1786,22 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
                         .child(div().absolute().top(px(panel_top)).w_full().h(px(panel_height as f32)).child(cell)),
                 )
                 .children(counters)
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .pl(px(SECONDARY_GAP))
-                        .pr(px(secondary_right))
-                        .when_some(secondary, |label, secondary| {
-                            label.child(
-                                div()
-                                    .absolute()
-                                    .right(px(secondary_right))
-                                    .top(label_top)
-                                    .line_height(metrics.line_height())
-                                    .whitespace_nowrap()
-                                    .text_color(if disabled { inactive } else { secondary_color })
-                                    .font(font.clone())
-                                    .child(secondary),
-                            )
-                        }),
-                ),
+                .child(div().relative().flex_1().min_w_0().h_full().pl(px(SECONDARY_GAP)).pr(px(secondary_right)).when_some(
+                    secondary,
+                    |label, secondary| {
+                        label.child(
+                            div()
+                                .absolute()
+                                .right(px(secondary_right))
+                                .top(label_top)
+                                .line_height(metrics.line_height())
+                                .whitespace_nowrap()
+                                .text_color(if disabled { inactive } else { secondary_color })
+                                .font(font.clone())
+                                .child(secondary),
+                        )
+                    },
+                )),
         )
         .when(arrow, |row| {
             row.child(div().flex_none().pl(px(ARROW_GAP)).h_full().flex().items_center().child(icon("expui/general/chevronRight.svg")))

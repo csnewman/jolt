@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Global, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, prelude::FluentBuilder as _, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity,
-    Window, div, px,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
@@ -79,13 +79,7 @@ pub struct SearchBar {
 impl EventEmitter<SearchBarEvent> for SearchBar {}
 
 impl SearchBar {
-    pub fn new(
-        editor: WeakEntity<Editor>,
-        replace_mode: bool,
-        text: &str,
-        options: SearchOptions,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(editor: WeakEntity<Editor>, replace_mode: bool, text: &str, options: SearchOptions, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             let mut field = TextField::new(cx);
             field.set_text(text, cx);
@@ -399,25 +393,18 @@ impl Render for SearchBar {
             // The Islands box (`SearchReplaceWrapper.paintComponent`): filled with arc 12 plus
             // the stroke, then a one pixel outline.
             .child(placed(6., 0., width - 12., height).rounded(px(7.)).bg(colors.box_fill))
-            .child(
-                placed(6., 0., width - 12., height)
-                    .rounded(px(6.5))
-                    .border_1()
-                    .border_color(colors.box_border),
-            );
+            .child(placed(6., 0., width - 12., height).rounded(px(6.5)).border_1().border_color(colors.box_border));
 
         // The mode toggle: a chevron, right in find mode and down in replace mode.
         let mode_icon = if self.replace_mode { "expui/general/chevronDown.svg" } else { "expui/general/chevronRight.svg" };
-        bar = bar.child(toolbar_button("mode", 12., 10., mode_icon, true, &colors).on_click(cx.listener(
-            |this, _, window, cx| {
-                let replace = !this.replace_mode;
-                this.set_mode(replace, window, cx);
-                if let Some(editor) = this.editor.upgrade() {
-                    let delta = if replace { ROW } else { -ROW };
-                    editor.update(cx, |editor, cx| editor.header_resized(px(delta), cx));
-                }
-            },
-        )));
+        bar = bar.child(toolbar_button("mode", 12., 10., mode_icon, true, &colors).on_click(cx.listener(|this, _, window, cx| {
+            let replace = !this.replace_mode;
+            this.set_mode(replace, window, cx);
+            if let Some(editor) = this.editor.upgrade() {
+                let delta = if replace { ROW } else { -ROW };
+                editor.update(cx, |editor, cx| editor.header_resized(px(delta), cx));
+            }
+        })));
 
         // The fields, each clipped to its bounds as Swing clips a component's painting.
         let rows: &[(usize, f32)] = if self.replace_mode { &[(0, TOP), (1, TOP + ROW)] } else { &[(0, TOP)] };
@@ -487,11 +474,12 @@ impl Render for SearchBar {
                 }
             } else {
                 field_box = field_box.child(
-                    field_button("preserve-case", x, 6., "expui/inline/preserveCase.svg", self.preserve_case, &colors)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    field_button("preserve-case", x, 6., "expui/inline/preserveCase.svg", self.preserve_case, &colors).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.preserve_case = !this.preserve_case;
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 );
             }
             bar = bar.child(field_box);
@@ -508,19 +496,21 @@ impl Render for SearchBar {
         let room = toolbar_width - 7. - 26.;
         let status_text_width = text_width(&status, small_size, window, cx);
         let baseline = metrics.string_y(22);
-        right = right.when(label_x + label_width <= room, |right| right.child(
-            div()
-                .absolute()
-                .left(px(label_x + swing_center(0., label_width, status_text_width)))
-                .top(px(6.) + metrics.top_for_baseline(baseline))
-                .h(metrics.line_height())
-                .line_height(metrics.line_height())
-                .font(jolt_ui::fonts::ui_font(&family))
-                .text_size(small_size)
-                .text_color(if status_error { colors.status_error } else { colors.status })
-                .whitespace_nowrap()
-                .child(status),
-        ));
+        right = right.when(label_x + label_width <= room, |right| {
+            right.child(
+                div()
+                    .absolute()
+                    .left(px(label_x + swing_center(0., label_width, status_text_width)))
+                    .top(px(6.) + metrics.top_for_baseline(baseline))
+                    .h(metrics.line_height())
+                    .line_height(metrics.line_height())
+                    .font(jolt_ui::fonts::ui_font(&family))
+                    .text_size(small_size)
+                    .text_color(if status_error { colors.status_error } else { colors.status })
+                    .whitespace_nowrap()
+                    .child(status),
+            )
+        });
         let has_matches = self.editor.upgrade().and_then(|e| e.read(cx).search_position()).is_some_and(|(_, n)| n > 0);
         let mut x = label_x + label_width;
         for (id, path, enabled, forward) in [
@@ -593,15 +583,20 @@ fn keep_focus(_: &gpui::MouseDownEvent, window: &mut Window, _: &mut App) {
 
 /// A toolbar button (`ActionButton` in an `ActionToolbarImpl`): 26x24 with insets (1, 2, 1, 2),
 /// whose hover look (`IdeaActionButtonLook`) is a rounded rectangle inside the insets.
-fn toolbar_button(id: impl Into<gpui::ElementId>, x: f32, y: f32, path: &'static str, enabled: bool, colors: &Colors) -> gpui::Stateful<gpui::Div> {
+fn toolbar_button(
+    id: impl Into<gpui::ElementId>,
+    x: f32,
+    y: f32,
+    path: &'static str,
+    enabled: bool,
+    colors: &Colors,
+) -> gpui::Stateful<gpui::Div> {
     let id = id.into();
     let group: SharedString = format!("toolbar-button-{id}").into();
     let (hover, pressed) = (colors.hover, colors.pressed);
     let mut look = placed(2., 1., 22., 22.).rounded(px(4.)).id("look");
     if enabled {
-        look = look
-            .group_hover(group.clone(), move |style| style.bg(hover))
-            .group_active(group.clone(), move |style| style.bg(pressed));
+        look = look.group_hover(group.clone(), move |style| style.bg(hover)).group_active(group.clone(), move |style| style.bg(pressed));
     }
     placed(x, y, 26., 24.)
         .id(id)
@@ -613,16 +608,18 @@ fn toolbar_button(id: impl Into<gpui::ElementId>, x: f32, y: f32, path: &'static
 
 /// A button inside a search field (`SearchTextArea.MyActionButton` with
 /// `FieldInplaceActionButtonLook`): 22x22, hovered or selected as a rounded rectangle.
-fn field_button(id: impl Into<gpui::ElementId>, x: f32, y: f32, path: &'static str, selected: bool, colors: &Colors) -> gpui::Stateful<gpui::Div> {
+fn field_button(
+    id: impl Into<gpui::ElementId>,
+    x: f32,
+    y: f32,
+    path: &'static str,
+    selected: bool,
+    colors: &Colors,
+) -> gpui::Stateful<gpui::Div> {
     let (hover, pressed) = (colors.hover, colors.pressed);
     let (selected_bg, selected_hover) = (colors.option_selected, colors.option_selected_hover);
-    let mut button = placed(x, y, 22., 22.)
-        .id(id)
-        .rounded(px(4.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(MouseButton::Left, keep_focus);
+    let mut button =
+        placed(x, y, 22., 22.).id(id).rounded(px(4.)).flex().items_center().justify_center().on_mouse_down(MouseButton::Left, keep_focus);
     button = if selected {
         button.bg(selected_bg).hover(move |style| style.bg(selected_hover)).active(move |style| style.bg(selected_hover))
     } else {

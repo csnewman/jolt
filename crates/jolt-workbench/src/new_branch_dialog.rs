@@ -13,13 +13,16 @@
 use std::cell::Cell as StdCell;
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Pixels, Point, Render, Size, Styled, Window, canvas, div, px, size};
+use gpui::{
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Pixels, Point, Render, Size, Styled,
+    Window, canvas, div, px, size,
+};
 use jolt_editor::{EditorTextField, Outline};
 use jolt_git::ref_name;
+use jolt_ui::ActiveTheme;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::form_layout::{Cell, Padding, Row, SMALL_GAP, layout, layout_dialog};
 use jolt_ui::text_metrics::java_string_width;
-use jolt_ui::ActiveTheme;
 use jolt_ui::validation_popup::ValidationTooltip;
 
 const NAME_LABEL: &str = "Branch Name:";
@@ -207,13 +210,14 @@ impl NewBranchDialog {
         if let Mode::Rename { has_upstream } = self.mode {
             // `row("")` holds only the unset upstream option, where the branch has an upstream.
             let options = if has_upstream {
-                let unset = CheckBox::new("new-branch-unset-upstream", UNSET_UPSTREAM, self.unset_upstream).on_toggle(move |checked, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.unset_upstream = checked;
-                        cx.notify();
-                    })
-                    .ok();
-                });
+                let unset =
+                    CheckBox::new("new-branch-unset-upstream", UNSET_UPSTREAM, self.unset_upstream).on_toggle(move |checked, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.unset_upstream = checked;
+                            cx.notify();
+                        })
+                        .ok();
+                    });
                 vec![Cell::checkbox(unset, CheckBox::width(UNSET_UPSTREAM, window, cx))]
             } else {
                 Vec::new()
@@ -232,20 +236,24 @@ impl NewBranchDialog {
         });
         // `HasConflictingLocalBranchPredicate`: overwriting needs a branch to overwrite.
         let conflict = self.conflicting_local(&self.name(cx));
-        let overwrite = CheckBox::new("new-branch-overwrite", OVERWRITE, self.overwrite).enabled(conflict).on_toggle(move |checked, _, cx| {
-            this.update(cx, |this, cx| {
-                this.overwrite = checked;
-                cx.notify();
-            })
-            .ok();
-        });
+        let overwrite =
+            CheckBox::new("new-branch-overwrite", OVERWRITE, self.overwrite).enabled(conflict).on_toggle(move |checked, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.overwrite = checked;
+                    cx.notify();
+                })
+                .ok();
+            });
         vec![
             Row::labeled(NAME_LABEL, vec![field_cell]),
             // `row("")`: under the field, the label's column empty.
-            Row::labeled("", vec![
-                Cell::checkbox(checkout, CheckBox::width(CHECKOUT, window, cx)),
-                Cell::checkbox(overwrite, CheckBox::width(OVERWRITE, window, cx)),
-            ]),
+            Row::labeled(
+                "",
+                vec![
+                    Cell::checkbox(checkout, CheckBox::width(CHECKOUT, window, cx)),
+                    Cell::checkbox(overwrite, CheckBox::width(OVERWRITE, window, cx)),
+                ],
+            ),
         ]
     }
 

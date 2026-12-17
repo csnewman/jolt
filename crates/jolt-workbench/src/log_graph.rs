@@ -114,11 +114,7 @@ pub fn layout(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) 
     let position = |row: usize, element: Element| elements[row].iter().position(|e| *e == element).unwrap_or(0);
     // Where an edge is in a row next to its end: the node itself, or the edge passing through.
     let end_position = |row: usize, edge: (usize, usize)| {
-        if edge.0 == row || edge.1 == row {
-            position(row, Element::Node(row))
-        } else {
-            position(row, Element::Edge(edge.0, edge.1))
-        }
+        if edge.0 == row || edge.1 == row { position(row, Element::Node(row)) } else { position(row, Element::Edge(edge.0, edge.1)) }
     };
 
     (0..count)

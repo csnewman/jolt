@@ -12,13 +12,13 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, size};
 use jolt_git::Repository;
+use jolt_ui::Insets;
 use jolt_ui::button::Button;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form::BorderedField;
 use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item, Layout};
 use jolt_ui::gui_form::{bounds, label, label_item, label_size, nested_bounds, place};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
-use jolt_ui::Insets;
 
 const ROOT_LABEL: &str = "Git Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
@@ -149,9 +149,10 @@ impl Render for ResetDialog {
         let b = |index: usize| bounds(&layout, index);
         let this = cx.weak_entity();
         // `GitReferenceValidator`: Validate while the commit has text.
-        let validate = Button::new("reset-validate", VALIDATE).enabled(!self.commit_text(cx).trim().is_empty()).on_click(move |_, _, cx| {
-            this.update(cx, |dialog, cx| dialog.validate_commit(cx)).ok();
-        });
+        let validate =
+            Button::new("reset-validate", VALIDATE).enabled(!self.commit_text(cx).trim().is_empty()).on_click(move |_, _, cx| {
+                this.update(cx, |dialog, cx| dialog.validate_commit(cx)).ok();
+            });
         let commit_bounds = nested_bounds(&layout, 8, 0);
         div()
             .relative()

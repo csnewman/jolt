@@ -24,7 +24,12 @@ const SEPARATOR: &str = "   ";
 /// A changes tree cell with its inclusion check box: checked when the node's files are all
 /// included, empty when none are, the third state between. The box takes the press
 /// (`CheckboxTreeHelper`), so the row keeps its selection, and toggles on release.
-pub(crate) fn inclusion_cell(included: Option<bool>, cell: ColoredCell, row_height: f32, on_toggle: impl Fn(&mut App) + 'static) -> AnyElement {
+pub(crate) fn inclusion_cell(
+    included: Option<bool>,
+    cell: ColoredCell,
+    row_height: f32,
+    on_toggle: impl Fn(&mut App) + 'static,
+) -> AnyElement {
     let checkbox_icon = match included {
         Some(true) => "dark/checkBoxSelected.svg",
         Some(false) => "dark/checkBox.svg",

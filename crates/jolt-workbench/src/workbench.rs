@@ -20,25 +20,27 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use jolt_ui::current_theme::{islands, main_toolbar as main_toolbar_theme, status_bar as status_bar_theme, tool_window, window as window_theme};
-use jolt_ui::icons::{general, nodes};
 use jolt_ui::content_tab::ContentTab;
+use jolt_ui::current_theme::{
+    islands, main_toolbar as main_toolbar_theme, status_bar as status_bar_theme, tool_window, window as window_theme,
+};
+use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
-use crate::editor_area::EditorArea;
-use crate::island::{editor_island, island};
-use crate::project_view::file_icon;
-use crate::status_bar::{self, Crumb};
-use crate::main_toolbar::{self, MainToolbarModel};
 use crate::commit_view::CommitView;
-use crate::log_view::GitLogView;
 use crate::commit_view::{ShowChangesMenu, ShowStageMenu};
 use crate::context_menus::{self, ChangesContext, ChangesNode, FileContext, StageContext};
+use crate::editor_area::EditorArea;
+use crate::island::{editor_island, island};
+use crate::log_view::GitLogView;
+use crate::main_toolbar::{self, MainToolbarModel};
+use crate::project_view::file_icon;
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
+use crate::status_bar::{self, Crumb};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
@@ -99,11 +101,8 @@ impl Workbench {
             }
         })
         .detach();
-        let project_name: SharedString = root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.display().to_string())
-            .into();
+        let project_name: SharedString =
+            root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()).into();
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), cx));
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
@@ -318,7 +317,12 @@ impl Workbench {
                     let result = task.await;
                     cx.update_window(window_handle, |_, window, cx| {
                         let (success_id, error_id, failed_title, succeeded) = if rebase {
-                            ("git.rebase.abort.succeeded", "git.rebase.abort.failed", "Abort rebase failed".to_owned(), "Abort rebase succeeded".to_owned())
+                            (
+                                "git.rebase.abort.succeeded",
+                                "git.rebase.abort.failed",
+                                "Abort rebase failed".to_owned(),
+                                "Abort rebase succeeded".to_owned(),
+                            )
                         } else {
                             let ids = match command.as_str() {
                                 "merge" => ("git.merge.abort.success", "git.merge.abort.failed"),
@@ -462,8 +466,10 @@ impl Workbench {
                     let result = task.await;
                     cx.update(|cx| {
                         if let Err(error) = result {
-                            cx.update_window(handle, |_, window, cx| notify_error(window, "git.reset.failed", "Resetting HEAD\u{2026}", &error.html(), cx))
-                                .ok();
+                            cx.update_window(handle, |_, window, cx| {
+                                notify_error(window, "git.reset.failed", "Resetting HEAD\u{2026}", &error.html(), cx)
+                            })
+                            .ok();
                         }
                         workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
                     });
@@ -574,7 +580,14 @@ impl Workbench {
     }
 
     /// `GitRenameBranchAction`: the branch dialog in its rename mode, then the rename.
-    pub(crate) fn rename_branch(&mut self, repository: jolt_git::Repository, branch: String, has_upstream: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn rename_branch(
+        &mut self,
+        repository: jolt_git::Repository,
+        branch: String,
+        has_upstream: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let refs = repository.refs().unwrap_or_default();
         let mode = crate::new_branch_dialog::Mode::Rename { has_upstream };
         let content = cx.new(|cx| crate::new_branch_dialog::NewBranchDialog::new(&branch, &refs, mode, window, cx));
@@ -613,7 +626,11 @@ impl Workbench {
                     return;
                 }
                 let dialog = result.read(cx);
-                let action = crate::branch_actions::BranchAction::Rename { old: branch.clone(), new: dialog.name(cx), unset_upstream: dialog.unset_upstream() };
+                let action = crate::branch_actions::BranchAction::Rename {
+                    old: branch.clone(),
+                    new: dialog.name(cx),
+                    unset_upstream: dialog.unset_upstream(),
+                };
                 crate::branch_actions::run(repository.clone(), action, handle, workbench.clone(), cx);
             },
             cx,
@@ -708,12 +725,16 @@ impl Workbench {
         // `performCheckout`/`performCreate`'s questions.
         let (message, options, operations): (String, Vec<SharedString>, Vec<BranchOperation>) = match (checkout, reset) {
             (true, true) => (
-                format!("Local branch '{name}' has commits that do not exist in '{start_point}'. Rebase '{name}' onto '{start_point}', or drop local commits?"),
+                format!(
+                    "Local branch '{name}' has commits that do not exist in '{start_point}'. Rebase '{name}' onto '{start_point}', or drop local commits?"
+                ),
                 vec!["Rebase onto Remote".into(), "Drop Local Commits".into(), "Cancel".into()],
                 vec![BranchOperation::Rebase, BranchOperation::CheckoutNew { reset: true }],
             ),
             (true, false) => (
-                format!("Local branch '{name}' has commits that do not exist in '{start_point}'. Rebase '{name}' onto '{start_point}', or checkout '{name}'?"),
+                format!(
+                    "Local branch '{name}' has commits that do not exist in '{start_point}'. Rebase '{name}' onto '{start_point}', or checkout '{name}'?"
+                ),
                 vec!["Rebase onto Remote".into(), "Checkout Local Branch".into(), "Cancel".into()],
                 vec![BranchOperation::Rebase, BranchOperation::CheckoutExisting],
             ),
@@ -723,7 +744,9 @@ impl Workbench {
                 vec![BranchOperation::Create { force: true }],
             ),
             (false, false) => (
-                format!("Local branch '{name}' has commits that do not exist in '{start_point}'. Do you want to create a branch in other repositories?"),
+                format!(
+                    "Local branch '{name}' has commits that do not exist in '{start_point}'. Do you want to create a branch in other repositories?"
+                ),
                 vec!["Create".into(), "Cancel".into()],
                 vec![BranchOperation::Create { force: false }],
             ),
@@ -806,12 +829,14 @@ impl Workbench {
                         notification.display_id = Some("git.rebase.successful".into());
                         notify(window, notification, cx);
                     }
-                    (BranchOperation::Create { .. }, Err(error)) => {
-                        notify_error(window, "git.branch.operation.error", &format!("Could not create new branch {name}"), &error.html(), cx)
-                    }
-                    (BranchOperation::Rebase, Err(error)) => {
-                        notify_error(window, "git.rebase.failed", "Rebase failed", &error.html(), cx)
-                    }
+                    (BranchOperation::Create { .. }, Err(error)) => notify_error(
+                        window,
+                        "git.branch.operation.error",
+                        &format!("Could not create new branch {name}"),
+                        &error.html(),
+                        cx,
+                    ),
+                    (BranchOperation::Rebase, Err(error)) => notify_error(window, "git.rebase.failed", "Rebase failed", &error.html(), cx),
                     (_, Err(error)) => {
                         notify_error(window, "git.branch.operation.error", &format!("Could not checkout {start}"), &error.html(), cx)
                     }
@@ -876,7 +901,9 @@ impl Workbench {
                                 notification.display_id = Some("git.stash.successful".into());
                                 notify(window, notification, cx);
                             }
-                            Err(error) => notify_error(window, "git.stash.failed", &format!("Failed to stash '{root_name}'"), &error.html(), cx),
+                            Err(error) => {
+                                notify_error(window, "git.stash.failed", &format!("Failed to stash '{root_name}'"), &error.html(), cx)
+                            }
                         }
                         workbench
                             .update(cx, |this, cx| {
@@ -953,14 +980,8 @@ impl Workbench {
                     _ => return,
                 };
                 let Some(request) = content.read(cx).request(cx) else { return };
-                crate::push_operation::Push {
-                    repository,
-                    request: std::sync::Arc::new(request),
-                    force,
-                    window: handle,
-                    workbench,
-                }
-                .start(cx);
+                crate::push_operation::Push { repository, request: std::sync::Arc::new(request), force, window: handle, workbench }
+                    .start(cx);
             },
             cx,
         );
@@ -1243,11 +1264,9 @@ impl Workbench {
             "CloseAllUnmodifiedEditors" => editors.close_where(|_, path| !changed.iter().any(|changed| changed == path), window, cx),
             "CloseAllToTheLeft" => editors.close_where(|other, _| other < index, window, cx),
             "CloseAllToTheRight" => editors.close_where(|other, _| other > index, window, cx),
-            "CloseAllReadonly" => editors.close_where(
-                |_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()),
-                window,
-                cx,
-            ),
+            "CloseAllReadonly" => {
+                editors.close_where(|_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()), window, cx)
+            }
             "ReopenClosedTab" => editors.reopen_closed(window, cx),
             _ => {}
         });
@@ -1300,7 +1319,8 @@ impl Workbench {
                 "ChangesView.AddUnversioned" => {
                     if let Some(vcs) = &context.file.vcs {
                         let root = vcs.repository.root().to_path_buf();
-                        let paths: Vec<PathBuf> = context.files.iter().filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf)).collect();
+                        let paths: Vec<PathBuf> =
+                            context.files.iter().filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf)).collect();
                         if let Err(error) = vcs.repository.add(&paths) {
                             log::error!("cannot add files: {error}");
                         }
@@ -1386,7 +1406,11 @@ impl Workbench {
             "Git.Rebase" => self.rebase(window, cx),
             "Git.Rebase.Continue" | "Git.Rebase.Skip" => {
                 let Some(repository) = jolt_git::Repository::discover(&self.root) else { return true };
-                let step = if id == "Git.Rebase.Skip" { crate::rebase_process::RebaseStep::Skip } else { crate::rebase_process::RebaseStep::Continue };
+                let step = if id == "Git.Rebase.Skip" {
+                    crate::rebase_process::RebaseStep::Skip
+                } else {
+                    crate::rebase_process::RebaseStep::Continue
+                };
                 crate::rebase_process::run(repository, step, window.window_handle(), cx.weak_entity(), cx);
             }
             "GitCheckoutFromInputAction" => self.checkout_revision(window, cx),
@@ -1423,7 +1447,11 @@ impl Workbench {
             // `CreateFileAction` and `CreateDirectoryOrPackageAction`: a name, then the new file
             // (opened) or folder, in the selected folder or the selected file's.
             "NewFile" | "NewDir" => {
-                let directory = if context.is_directory { context.path.clone() } else { context.path.parent().map(Path::to_path_buf).unwrap_or_default() };
+                let directory = if context.is_directory {
+                    context.path.clone()
+                } else {
+                    context.path.parent().map(Path::to_path_buf).unwrap_or_default()
+                };
                 let file = id == "NewFile";
                 let check = directory.clone();
                 let title = if file { "New File" } else { "New Directory" };
@@ -1577,8 +1605,10 @@ impl Workbench {
                 }
                 let (old, name) = (result.read(cx).path().to_path_buf(), result.read(cx).new_name(cx));
                 let dialog = dialog_window.window_handle();
-                cx.update_window(handle, |_, window, cx| workbench.update(cx, |this, cx| this.rename(old, name, dialog, window, cx)).unwrap_or(true))
-                    .unwrap_or(true)
+                cx.update_window(handle, |_, window, cx| {
+                    workbench.update(cx, |this, cx| this.rename(old, name, dialog, window, cx)).unwrap_or(true)
+                })
+                .unwrap_or(true)
             })),
         };
         jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);
@@ -1811,8 +1841,7 @@ impl Workbench {
     }
 
     fn visible(&self, anchor: Anchor) -> Vec<&ToolWindowInfo> {
-        let mut visible: Vec<&ToolWindowInfo> =
-            self.tool_windows.iter().filter(|tw| tw.anchor == anchor && tw.visible).collect();
+        let mut visible: Vec<&ToolWindowInfo> = self.tool_windows.iter().filter(|tw| tw.anchor == anchor && tw.visible).collect();
         visible.sort_by_key(|tw| tw.split);
         visible
     }
@@ -1825,12 +1854,7 @@ impl Workbench {
         let top: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && !tw.split).collect();
         let top_split: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && tw.split).collect();
         // The bottom group stacks up from the bottom edge: the first tool window is lowest.
-        let bottom: Vec<_> = self
-            .tool_windows
-            .iter()
-            .filter(|tw| tw.anchor == Anchor::Bottom && tw.split == bottom_split)
-            .rev()
-            .collect();
+        let bottom: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == Anchor::Bottom && tw.split == bottom_split).rev().collect();
 
         let cell = tool_window::stripe::button_size(theme);
         let mut stripe = div()
@@ -1851,13 +1875,15 @@ impl Workbench {
             .children(top_split.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)));
         if left {
             // "More tool windows": lists those without a stripe button. None yet.
-            stripe = stripe.child(stripe_cell(theme, left).child(
-                ActionButton::new("stripe-more", general::MORE_HORIZONTAL_20)
-                    .size(stripe_button_size(theme, left))
-                    .icon_size(tool_window::stripe::icon_size(theme))
-                    .radius(tool_window::stripe::button_radius(theme))
-                    .hover_background(tool_window::stripe::button_hover_background(theme)),
-            ));
+            stripe = stripe.child(
+                stripe_cell(theme, left).child(
+                    ActionButton::new("stripe-more", general::MORE_HORIZONTAL_20)
+                        .size(stripe_button_size(theme, left))
+                        .icon_size(tool_window::stripe::icon_size(theme))
+                        .radius(tool_window::stripe::button_radius(theme))
+                        .hover_background(tool_window::stripe::button_hover_background(theme)),
+                ),
+            );
         }
         stripe.child(div().flex_1()).children(bottom.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
     }
@@ -1885,23 +1911,23 @@ impl Workbench {
                 .size_full(),
             )
             .child(
-            ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
-                .size(stripe_button_size(theme, left))
-                .icon_size(tool_window::stripe::icon_size(theme))
-                .radius(tool_window::stripe::button_radius(theme))
-                .hover_background(tool_window::stripe::button_hover_background(theme))
-                .selected(
-                    active,
-                    tool_window::stripe::button_selected_background(theme),
-                    tool_window::stripe::button_selected_foreground(theme),
-                )
-                .pushed(
-                    tw.visible,
-                    tool_window::stripe::button_pushed_background(theme),
-                    tool_window::stripe::button_pushed_border(theme),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.stripe_button_clicked(id, window, cx))),
-        )
+                ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
+                    .size(stripe_button_size(theme, left))
+                    .icon_size(tool_window::stripe::icon_size(theme))
+                    .radius(tool_window::stripe::button_radius(theme))
+                    .hover_background(tool_window::stripe::button_hover_background(theme))
+                    .selected(
+                        active,
+                        tool_window::stripe::button_selected_background(theme),
+                        tool_window::stripe::button_selected_foreground(theme),
+                    )
+                    .pushed(
+                        tw.visible,
+                        tool_window::stripe::button_pushed_background(theme),
+                        tool_window::stripe::button_pushed_border(theme),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.stripe_button_clicked(id, window, cx))),
+            )
     }
 
     /// A tool window: header with title and actions over its content.
@@ -1917,9 +1943,7 @@ impl Workbench {
         // `InternalDecoratorImpl.updateActiveAndHoverState`: the header's toolbar and the tab
         // toolbar show while the tool window is active or under the mouse, and always while it is
         // narrower than 120 pixels (`showsHeaderIconsAlways`).
-        let icons_visible = active
-            || self.hovered_tool_window == Some(id)
-            || self.decorator_width(tw.anchor, window, cx) < px(120.);
+        let icons_visible = active || self.hovered_tool_window == Some(id) || self.decorator_width(tw.anchor, window, cx) < px(120.);
 
         // `ToolWindowHeader`, a `BorderLayout`: the toolbar at the east keeps its preferred width
         // against the right edge, overflowing past the left one when the header is narrower; the
@@ -1974,18 +1998,16 @@ impl Workbench {
                     // its tab toolbar (`Vcs.Log.ToolWindow.TabActions`): open another log tab, and the
                     // drop-down of the other tab actions.
                     .when(id == "Version Control", |header| {
-                        header
-                            .child(ContentTab::new("vcs-tab-log", "Log").selected(true).active(active))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .when(!icons_visible, |d| d.hidden())
-                                    .self_start()
-                                    .mt(((header_height - button_size) / 2.).floor())
-                                    .flex()
-                                    .child(ActionButton::new("vcs-add-tab", general::ADD))
-                                    .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE)),
-                            )
+                        header.child(ContentTab::new("vcs-tab-log", "Log").selected(true).active(active)).child(
+                            div()
+                                .flex_none()
+                                .when(!icons_visible, |d| d.hidden())
+                                .self_start()
+                                .mt(((header_height - button_size) / 2.).floor())
+                                .flex()
+                                .child(ActionButton::new("vcs-add-tab", general::ADD))
+                                .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE)),
+                        )
                     }),
             )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
@@ -2009,9 +2031,10 @@ impl Workbench {
                             .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL))
                     })
                     .child(ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL))
-                    .child(ActionButton::new(SharedString::from(format!("{id}-hide")), general::HIDE).on_click(
-                        cx.listener(move |this, _: &ClickEvent, window, cx| this.hide_tool_window(id, window, cx)),
-                    )),
+                    .child(
+                        ActionButton::new(SharedString::from(format!("{id}-hide")), general::HIDE)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.hide_tool_window(id, window, cx))),
+                    ),
             );
 
         let content = if is_project {
@@ -2109,10 +2132,7 @@ impl Workbench {
         let islands: Vec<AnyElement> = visible
             .into_iter()
             .map(|tw| {
-                island(theme, tool_window::background(theme), self.render_tool_window(tw, window, cx))
-                    .flex_1()
-                    .min_h_0()
-                    .into_any_element()
+                island(theme, tool_window::background(theme), self.render_tool_window(tw, window, cx)).flex_1().min_h_0().into_any_element()
             })
             .collect();
         Some(column.children(islands))
@@ -2189,19 +2209,9 @@ fn divider(anchor: Anchor, gap: Pixels) -> impl IntoElement {
         .absolute()
         .on_drag(DraggedDivider(anchor), |_, _, _, cx| cx.new(|_| DividerDrag));
     if anchor == Anchor::Bottom {
-        div()
-            .h(px(0.))
-            .w_full()
-            .flex_none()
-            .relative()
-            .child(handle.left_0().top(-gap).h(gap * 2.).w_full().cursor_row_resize())
+        div().h(px(0.)).w_full().flex_none().relative().child(handle.left_0().top(-gap).h(gap * 2.).w_full().cursor_row_resize())
     } else {
-        div()
-            .w(px(0.))
-            .h_full()
-            .flex_none()
-            .relative()
-            .child(handle.top_0().left(-gap).w(gap * 2.).h_full().cursor_col_resize())
+        div().w(px(0.)).h_full().flex_none().relative().child(handle.top_0().left(-gap).w(gap * 2.).h_full().cursor_col_resize())
     }
 }
 
@@ -2209,14 +2219,7 @@ fn divider(anchor: Anchor, gap: Pixels) -> impl IntoElement {
 fn stripe_cell(theme: &Theme, left: bool) -> Div {
     let cell = tool_window::stripe::button_size(theme);
     let padding = tool_window::stripe::icon_padding(theme, left);
-    div()
-        .w(cell.width)
-        .h(cell.height)
-        .flex_none()
-        .pt(padding.top)
-        .pl(padding.left)
-        .pb(padding.bottom)
-        .pr(padding.right)
+    div().w(cell.width).h(cell.height).flex_none().pt(padding.top).pl(padding.left).pb(padding.bottom).pr(padding.right)
 }
 
 /// `StripeButtonSeparator`, between a stripe's buttons and those of its split half: 11 pixels high,
@@ -2229,13 +2232,7 @@ fn stripe_separator(theme: &Theme, left: bool) -> Div {
     let area = f32::from(cell.width - padding.left - padding.right);
     let x = f32::from(padding.left) + ((area - LINE_WIDTH) / 2.).floor();
     div().w(cell.width).h(px(HEIGHT)).flex_none().relative().child(
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px((HEIGHT / 2.).floor()))
-            .w(px(LINE_WIDTH))
-            .h(px(1.))
-            .bg(tool_window::stripe::separator(theme)),
+        div().absolute().left(px(x)).top(px((HEIGHT / 2.).floor())).w(px(LINE_WIDTH)).h(px(1.)).bg(tool_window::stripe::separator(theme)),
     )
 }
 
@@ -2272,9 +2269,8 @@ impl Render for Workbench {
         // background painted inside would cover the island's corners.
         // Stretched by its row: a full height plus the island's margins would overflow the row and
         // push the bottom corners under the status bar.
-        let editor = editor_island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone())
-            .flex_1()
-            .min_w_0();
+        let editor =
+            editor_island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone()).flex_1().min_w_0();
         let gap = islands::margin(cx.theme());
         let left_divider = left.is_some().then(|| divider(Anchor::Left, gap));
         let right_divider = right.is_some().then(|| divider(Anchor::Right, gap));
@@ -2288,10 +2284,13 @@ impl Render for Workbench {
             .bg(background)
             .on_drag_move(cx.listener(Self::drag_divider))
             // The mouse starts the balloons' timers (`BalloonImpl`'s AWT event listener).
-            .on_mouse_move(cx.listener(|this, _, window, cx| this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx))))
+            .on_mouse_move(
+                cx.listener(|this, _, window, cx| this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx))),
+            )
             .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                 this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx));
-                this.tool_window_balloon.update(cx, |balloon, cx| balloon.mouse_down(event.position, event.button, event.modifiers.shift, cx));
+                this.tool_window_balloon
+                    .update(cx, |balloon, cx| balloon.mouse_down(event.position, event.button, event.modifiers.shift, cx));
             }))
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 // `BalloonImpl`'s `hideOnAction`.
@@ -2517,8 +2516,12 @@ fn report_merge(
                 if matches!(result, Err(UpdateFailure::Conflicts)) {
                     // The Conflicts dialog isn't ported: the conflicts stay unresolved
                     // (`GitConflictResolver.notifyUnresolvedRemain`, untitled by default).
-                    let mut notification =
-                        Notification::new("Vcs Important Notifications", "", "There are pending unresolved conflicts.", NotificationType::Warning);
+                    let mut notification = Notification::new(
+                        "Vcs Important Notifications",
+                        "",
+                        "There are pending unresolved conflicts.",
+                        NotificationType::Warning,
+                    );
                     notification.display_id = Some("git.cannot.resolve.conflict".into());
                     notification.sticky = true;
                     notify(window, notification, cx);
@@ -2548,7 +2551,9 @@ fn report_merge(
                 cx,
             ),
             // `merge.action.operation.failed`.
-            Err(UpdateFailure::Error(error)) => notify(window, important(failed_id, format!("Git {operation} failed"), escape_html(&error)), cx),
+            Err(UpdateFailure::Error(error)) => {
+                notify(window, important(failed_id, format!("Git {operation} failed"), escape_html(&error)), cx)
+            }
         }
     })
     .ok();
@@ -2567,13 +2572,20 @@ fn run_merge(
     use crate::git_options::GitOption as _;
     use crate::merge_dialog::MergeOption;
     let save = if crate::update_process::git_options(cx).save_with_stash { "stash" } else { "shelve" };
-    let remote_ref = repository
-        .refs()
-        .unwrap_or_default()
-        .iter()
-        .find(|r| r.name == request.branch)
-        .map(|r| if r.kind == jolt_git::RefKind::RemoteBranch { format!("refs/remotes/{}", r.name) } else { format!("refs/heads/{}", r.name) })
-        .unwrap_or_else(|| request.branch.clone());
+    let remote_ref =
+        repository
+            .refs()
+            .unwrap_or_default()
+            .iter()
+            .find(|r| r.name == request.branch)
+            .map(|r| {
+                if r.kind == jolt_git::RefKind::RemoteBranch {
+                    format!("refs/remotes/{}", r.name)
+                } else {
+                    format!("refs/heads/{}", r.name)
+                }
+            })
+            .unwrap_or_else(|| request.branch.clone());
     let task = cx.background_spawn(async move {
         let mut args: Vec<String> = Vec::new();
         for option in &request.options {
@@ -2726,8 +2738,12 @@ pub(crate) fn notify_success_with_links(
 ) {
     // A blank message takes the title (`VcsNotifier.createNotification`).
     let (title, message) = if message.trim().is_empty() { ("", title) } else { (title, message) };
-    let mut notification =
-        Notification::new("Vcs Messages", title.to_owned(), message.to_owned(), jolt_ui::notification_balloon::NotificationType::Information);
+    let mut notification = Notification::new(
+        "Vcs Messages",
+        title.to_owned(),
+        message.to_owned(),
+        jolt_ui::notification_balloon::NotificationType::Information,
+    );
     notification.display_id = Some(display_id.to_owned().into());
     let Some(target) = window_notifications(window, cx) else { return };
     if !can_show(&notification, &target.root, cx) {
@@ -2755,7 +2771,6 @@ fn current_branch(root: &std::path::Path) -> Option<String> {
         None => Some(head.trim().chars().take(8).collect()),
     }
 }
-
 
 /// `ide.mainSplitter.min.size`: the least size of the editor area and of each tool window pane.
 const SPLITTER_MIN_SIZE: Pixels = px(30.);
@@ -2818,4 +2833,3 @@ mod splitter_tests {
         assert_eq!((left, right), (px(344.), px(0.)));
     }
 }
-

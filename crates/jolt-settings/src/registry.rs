@@ -18,7 +18,6 @@
 //! Pages of IntelliJ's own plugins (Java, Kotlin, Gradle, ...) are left out; pages Jolt has not
 //! ported yet are listed, so the dialog has IntelliJ's shape, and show an empty page.
 
-
 use jolt_actions::Bundles;
 use rust_embed::RustEmbed;
 
@@ -138,10 +137,34 @@ const PAGES: &[PageDecl] = &[
     page("preferences.pluginManager", ROOT, 55, IDE, "title.plugins"),
     // Version Control.
     page("project.propVCSSupport.Mappings", ROOT, 45, VCS, "version.control.main.configurable.name"),
-    page("project.propVCSSupport.Confirmation", "project.propVCSSupport.Mappings", 0, VCS, "configurable.VcsGeneralConfigurationConfigurable.display.name"),
-    page("project.propVCSSupport.DirectoryMappings", "project.propVCSSupport.Mappings", 0, VCS, "configurable.VcsDirectoryConfigurationPanel.display.name"),
-    page("project.propVCSSupport.Issue.Navigation", "project.propVCSSupport.Mappings", 0, VCS, "configurable.IssueNavigationConfigurationPanel.display.name"),
-    page("project.propVCSSupport.ChangelistConflict", "project.propVCSSupport.Mappings", 0, VCS, "configurable.ChangelistConflictConfigurable.display.name"),
+    page(
+        "project.propVCSSupport.Confirmation",
+        "project.propVCSSupport.Mappings",
+        0,
+        VCS,
+        "configurable.VcsGeneralConfigurationConfigurable.display.name",
+    ),
+    page(
+        "project.propVCSSupport.DirectoryMappings",
+        "project.propVCSSupport.Mappings",
+        0,
+        VCS,
+        "configurable.VcsDirectoryConfigurationPanel.display.name",
+    ),
+    page(
+        "project.propVCSSupport.Issue.Navigation",
+        "project.propVCSSupport.Mappings",
+        0,
+        VCS,
+        "configurable.IssueNavigationConfigurationPanel.display.name",
+    ),
+    page(
+        "project.propVCSSupport.ChangelistConflict",
+        "project.propVCSSupport.Mappings",
+        0,
+        VCS,
+        "configurable.ChangelistConflictConfigurable.display.name",
+    ),
     page("project.propVCSSupport.CommitDialog", "project.propVCSSupport.Mappings", 0, VCS, "commit.dialog.configurable"),
     page("Shelf.Project.Settings", "project.propVCSSupport.Mappings", 0, VCS, "shelf.tab"),
     page("file.status.colors", "project.propVCSSupport.Mappings", 0, APPLICATION, "title.file.status.colors"),
@@ -214,9 +237,7 @@ fn build_children(parent: &str, bundles: &Bundles) -> Vec<SettingsNode> {
         .map(|group| SettingsNode {
             id: group.id,
             name: text(bundles, options, &format!("configurable.group.{}.settings.display.name", group.id)),
-            description: bundles
-                .get(options, &format!("configurable.group.{}.settings.description", group.id))
-                .map(plain_text),
+            description: bundles.get(options, &format!("configurable.group.{}.settings.description", group.id)).map(plain_text),
             is_group: true,
             project_level: false,
             weight: group.weight,
@@ -326,9 +347,18 @@ mod tests {
         let vcs = tree.iter().find(|node| node.id == "project.propVCSSupport.Mappings").unwrap();
         assert_eq!(
             names(&vcs.children),
-            ["Changelists", "Commit", "Confirmation", "Directory Mappings", "File Status Colors", "Git", "Issue Navigation", "Log", "Shelf"]
+            [
+                "Changelists",
+                "Commit",
+                "Confirmation",
+                "Directory Mappings",
+                "File Status Colors",
+                "Git",
+                "Issue Navigation",
+                "Log",
+                "Shelf"
+            ]
         );
         assert!(editor.description.as_deref().unwrap().starts_with("Personalize source code appearance"));
     }
-
 }

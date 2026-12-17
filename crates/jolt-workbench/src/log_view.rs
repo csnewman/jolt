@@ -23,22 +23,23 @@ use std::path::{Path, PathBuf};
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, ScrollHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div,
+    point, px,
 };
 use jolt_git::{Commit, Ref, RefKind, Repository};
 use jolt_ui::current_theme::{tree, window as window_theme};
+use jolt_ui::icons::{general, nodes};
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::splitter::Splitter;
-use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
-use crate::log_graph::{self, Row as GraphRow};
 use crate::commit_details;
+use crate::log_graph::{self, Row as GraphRow};
 use crate::stage_tree::{self, NodeId};
 
 /// `VcsLogGraphTable`'s row height for the 13 pixel font, and the graph's unaligned lane width
@@ -163,7 +164,8 @@ impl GitLogView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let repository = Repository::discover(&root);
-        let module = repository.as_ref().and_then(|repository| root.strip_prefix(repository.root()).ok()).map(Path::to_path_buf).unwrap_or_default();
+        let module =
+            repository.as_ref().and_then(|repository| root.strip_prefix(repository.root()).ok()).map(Path::to_path_buf).unwrap_or_default();
         let view = cx.weak_entity();
         // The branches panel's tree, a pixel below its search field.
         let branches_layout = TreeLayout::with_insets(cx, 12., 5., 4.);
@@ -392,8 +394,13 @@ impl GitLogView {
         let keys = self
             .refs
             .iter()
-            .filter_map(|r| rows.get(r.target.as_str()).map(|&row| (row, commit_details::LabelKey { name: r.name.clone(), kind: r.kind, head: false, current: false })))
-            .chain(head_row.map(|row| (row, commit_details::LabelKey { name: "HEAD".into(), kind: RefKind::LocalBranch, head: true, current: false })));
+            .filter_map(|r| {
+                rows.get(r.target.as_str())
+                    .map(|&row| (row, commit_details::LabelKey { name: r.name.clone(), kind: r.kind, head: false, current: false }))
+            })
+            .chain(head_row.map(|row| {
+                (row, commit_details::LabelKey { name: "HEAD".into(), kind: RefKind::LocalBranch, head: true, current: false })
+            }));
         for (row, key) in keys {
             match best.get(&row) {
                 Some(current) if commit_details::layout_cmp(current, &key).is_le() => {}
@@ -406,12 +413,8 @@ impl GitLogView {
         heads.sort_by(|a, b| commit_details::layout_cmp(&best[a], &best[b]));
         let head_refs: HashMap<usize, String> = best.iter().map(|(row, key)| (*row, key.name.clone())).collect();
         self.graph = log_graph::layout(&parents, &heads, |row| head_refs.get(&row).cloned());
-        self.lanes = self
-            .graph
-            .iter()
-            .map(|row| row.edges.iter().map(|e| e.from.max(e.to)).max().unwrap_or(0).max(row.node) + 1)
-            .max()
-            .unwrap_or(1);
+        self.lanes =
+            self.graph.iter().map(|row| row.edges.iter().map(|e| e.from.max(e.to)).max().unwrap_or(0).max(row.node) + 1).max().unwrap_or(1);
         // The commits HEAD reaches.
         self.on_current_branch.clear();
         let mut stack: Vec<usize> = self.head.as_deref().and_then(|hash| rows.get(hash).copied()).into_iter().collect();
@@ -687,13 +690,11 @@ impl GitLogView {
             .flex_basis(px(text_filter_width))
             .min_w(px(2. * search_field::BORDER_INSET + 2. * search_field::CONTENT_INSET + options))
             .h(px(TOOLBAR_ROW_HEIGHT))
-            .child(
-                SearchFieldWithExtension::new("Text or hash").history(true).extension(div().flex().children(
-                    TEXT_FILTER_OPTIONS.iter().map(|(id, icon_path)| {
-                        div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(ActionButton::new(*id, *icon_path))
-                    }),
-                )),
-            );
+            .child(SearchFieldWithExtension::new("Text or hash").history(true).extension(div().flex().children(
+                TEXT_FILTER_OPTIONS.iter().map(|(id, icon_path)| {
+                    div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(ActionButton::new(*id, *icon_path))
+                }),
+            )));
 
         // The filters (`VcsLogPopupComponent`s): their name, 3 pixels, the arrow, 4 around.
         // The toolbar is as tall as its tallest item, a filter, and its insets.
@@ -705,7 +706,8 @@ impl GitLogView {
             let width = FILTER_INSET + text + FILTER_ARROW_GAP + 16. + FILTER_INSET;
             toolbar = toolbar.custom(width, move |_, cx| filter_component(name, cx));
         }
-        let main_width = 2. * jolt_ui::action_toolbar::INSET_X + toolbar_items_width(&["Branch", "User", "Date", "Paths"], &font, font_size, window)
+        let main_width = 2. * jolt_ui::action_toolbar::INSET_X
+            + toolbar_items_width(&["Branch", "User", "Date", "Paths"], &font, font_size, window)
             + jolt_ui::action_toolbar::BUTTON_WIDTH;
         // `VcsLogClassicFilterUi.createGraphComponent`: the graph options, a popup group
         // (`VcsLogGraphOptionsChooserGroup`, `VcsLogIcons.IntelliSort`). The separator and the
@@ -722,7 +724,7 @@ impl GitLogView {
             let jolt_ui::popup_menu::MenuIcon::Path(path) = item.icon.clone() else { continue };
             let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path)
                 .dropdown(item.submenu.is_some())
-                                // `VcsCherryPickAction`: with commits selected.
+                // `VcsCherryPickAction`: with commits selected.
                 .disabled(item.id == "Vcs.CherryPick" && self.selected.is_none());
             corner = corner.button(button);
         }
@@ -764,7 +766,8 @@ impl GitLogView {
         // `Font.BOLD` of the table font, as the cells draw it.
         let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
         let size = theme.ui_font_size;
-        let width = |text: &str, font: &gpui::Font| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), font, size, window));
+        let width =
+            |text: &str, font: &gpui::Font| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), font, size, window));
         let rows = || self.commits.iter().take(MAX_ROWS_TO_CALC_WIDTH);
         let author = rows()
             .map(|commit| (author_presentation(commit), if self.highlights_author(commit) { &bold } else { &font }))
@@ -772,10 +775,7 @@ impl GitLogView {
             .map(|(author, font)| width(&author, font))
             .fold(0., f32::max);
         let date = rows().map(|commit| width(&pretty_date(commit.author_time, now), &font)).fold(0., f32::max);
-        (
-            (author + CELL_PADDING).min(MAX_DYNAMIC_COLUMN_WIDTH),
-            (date + CELL_PADDING + ADDITIONAL_GAP).min(MAX_DYNAMIC_COLUMN_WIDTH),
-        )
+        ((author + CELL_PADDING).min(MAX_DYNAMIC_COLUMN_WIDTH), (date + CELL_PADDING + ADDITIONAL_GAP).min(MAX_DYNAMIC_COLUMN_WIDTH))
     }
 
     fn render_table(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -860,14 +860,17 @@ impl GitLogView {
                             .h_full()
                             .overflow_hidden()
                             .children(graph.map(|graph| {
-                                canvas(|_, _, _| {}, move |bounds, _, window, _| {
-                                    paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
-                                })
-                                    .absolute()
-                                    .left(px(ADDITIONAL_GAP))
-                                    .top_0()
-                                    .w(px(ELEMENT_WIDTH * 8.))
-                                    .h_full()
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, window, _| {
+                                        paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
+                                    },
+                                )
+                                .absolute()
+                                .left(px(ADDITIONAL_GAP))
+                                .top_0()
+                                .w(px(ELEMENT_WIDTH * 8.))
+                                .h_full()
                             }))
                             .child(
                                 div()
@@ -884,22 +887,17 @@ impl GitLogView {
                             .children(label.map(|label| render_label(label, row_background, window, cx))),
                     )
                     .child(
-                        div()
-                            .flex_none()
-                            .w(px(author_width))
-                            .h_full()
-                            .relative()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(CELL_INSET))
-                                    .top(metrics.top_for_baseline(baseline))
-                                    .line_height(metrics.line_height())
-                                    .whitespace_nowrap()
-                                    .text_color(row_foreground)
-                                    .when(is_me, |text| text.font_weight(FontWeight::SEMIBOLD))
-                                    .child(author),
-                            ),
+                        div().flex_none().w(px(author_width)).h_full().relative().child(
+                            div()
+                                .absolute()
+                                .left(px(CELL_INSET))
+                                .top(metrics.top_for_baseline(baseline))
+                                .line_height(metrics.line_height())
+                                .whitespace_nowrap()
+                                .text_color(row_foreground)
+                                .when(is_me, |text| text.font_weight(FontWeight::SEMIBOLD))
+                                .child(author),
+                        ),
                     )
                     .child(
                         div().flex_none().w(px(date_width)).h_full().relative().child(
@@ -967,10 +965,8 @@ impl GitLogView {
         // (`VcsLogCommitSelectionListenerForDetails.onEmptySelection`).
         let Some(details) = &self.details else {
             let owner = gpui::size(self.details_width.get(), self.details_height.get());
-            let empty = self
-                .selected
-                .is_none()
-                .then(|| jolt_ui::status_text::status_text("No commits selected".into(), owner, true, window, cx));
+            let empty =
+                self.selected.is_none().then(|| jolt_ui::status_text::status_text("No commits selected".into(), owner, true, window, cx));
             return div().relative().size_full().children(empty).child(measure).into_any_element();
         };
         // `CommitDetailsPanel`'s toolbar holds only internal actions and the signature statuses,
@@ -979,9 +975,13 @@ impl GitLogView {
         let (panel, height) = commit_details::render(details, &self.details_refs, width, window, cx);
         let overflows = self.details_scroll.max_offset().y > px(0.);
         let room = if overflows && self.details_scrollbar.read(cx).takes_space(cx) { f32::from(jolt_ui::scrollbar::THICKNESS) } else { 0. };
-        let (panel, _) = if room > 0. { commit_details::render(details, &self.details_refs, width - room, window, cx) } else { (panel, height) };
+        let (panel, _) =
+            if room > 0. { commit_details::render(details, &self.details_refs, width - room, window, cx) } else { (panel, height) };
         let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel);
-        jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx).size_full().child(measure).into_any_element()
+        jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx)
+            .size_full()
+            .child(measure)
+            .into_any_element()
     }
 
     fn render_details(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1019,14 +1019,7 @@ impl GitLogView {
                 changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
             }));
         let browser = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().pt(px(1.)).child(changes));
-        Splitter::new(
-            "log-details-splitter",
-            true,
-            DETAILS_PROPORTION,
-            browser,
-                self.render_commit_details(window, cx),
-        )
-        .into_any_element()
+        Splitter::new("log-details-splitter", true, DETAILS_PROPORTION, browser, self.render_commit_details(window, cx)).into_any_element()
     }
 }
 
@@ -1046,14 +1039,24 @@ impl Render for GitLogView {
         let details = self.render_details(window, cx);
         // The strip, then the branches (their panel's own line at the left, `SideBorder.LEFT`)
         // split from the log, whose table is split from the details.
-        let branches = div().size_full().flex().child(div().flex_none().w(px(1.)).h_full().bg(divider)).child(div().flex_1().min_w_0().child(branches));
+        let branches = div()
+            .size_full()
+            .flex()
+            .child(div().flex_none().w(px(1.)).h_full().bg(divider))
+            .child(div().flex_1().min_w_0().child(branches));
         let log = div().size_full().flex().flex_col().child(filters).child(table);
         let main = Splitter::new("log-changes-splitter", false, CHANGES_PROPORTION, log, details);
         div()
             .size_full()
             .flex()
             .child(strip)
-            .child(div().flex_1().min_w_0().h_full().child(Splitter::new("log-branches-splitter", false, BRANCHES_PROPORTION, branches, main)))
+            .child(div().flex_1().min_w_0().h_full().child(Splitter::new(
+                "log-branches-splitter",
+                false,
+                BRANCHES_PROPORTION,
+                branches,
+                main,
+            )))
             .into_any_element()
     }
 }
@@ -1090,10 +1093,13 @@ fn render_label(label: RefLabel, background: Hsla, window: &Window, cx: &App) ->
         .h_full()
         .bg(background)
         .child(
-            canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                let origin = point(bounds.origin.x + px(LEFT_PADDING), bounds.origin.y + px(icon_y));
-                paint_label_icon(origin, icon_size, &colors, background, window, cx);
-            })
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let origin = point(bounds.origin.x + px(LEFT_PADDING), bounds.origin.y + px(icon_y));
+                    paint_label_icon(origin, icon_size, &colors, background, window, cx);
+                },
+            )
             .absolute()
             .top_0()
             .left_0()
@@ -1124,7 +1130,14 @@ pub(crate) fn label_icon_width(size: f32, count: usize) -> f32 {
 
 /// `LabelIcon.paintTagsForNewUi`: the tags from the last color to the first, each one further
 /// right, a background colored tag cutting the outline between two, the front one with a dot.
-pub(crate) fn paint_label_icon(origin: gpui::Point<Pixels>, size: f32, colors: &[Hsla], background: Hsla, window: &mut Window, cx: &mut App) {
+pub(crate) fn paint_label_icon(
+    origin: gpui::Point<Pixels>,
+    size: f32,
+    colors: &[Hsla],
+    background: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let scale = size / 6.25;
     let count = colors.len();
     let width = label_icon_width(size, count);
@@ -1380,7 +1393,13 @@ fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
 fn toolbar_items_width(names: &[&str], font: &gpui::Font, size: Pixels, window: &Window) -> f32 {
     names
         .iter()
-        .map(|name| FILTER_INSET + f32::from(jolt_ui::text_metrics::java_string_width(name, font, size, window)) + FILTER_ARROW_GAP + 16. + FILTER_INSET)
+        .map(|name| {
+            FILTER_INSET
+                + f32::from(jolt_ui::text_metrics::java_string_width(name, font, size, window))
+                + FILTER_ARROW_GAP
+                + 16.
+                + FILTER_INSET
+        })
         .sum()
 }
 
@@ -1411,13 +1430,7 @@ fn filter_component(name: &'static str, cx: &App) -> AnyElement {
         .p(px(FILTER_INSET))
         .flex()
         .items_center()
-        .child(
-            div()
-                .h(px(metrics.height as f32))
-                .line_height(px(metrics.height as f32))
-                .whitespace_nowrap()
-                .child(name),
-        )
+        .child(div().h(px(metrics.height as f32)).line_height(px(metrics.height as f32)).whitespace_nowrap().child(name))
         .child(div().w(px(FILTER_ARROW_GAP)))
         .child(icon(general::CHEVRON_DOWN))
         .into_any_element()

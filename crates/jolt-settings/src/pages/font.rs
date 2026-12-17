@@ -14,9 +14,9 @@
 //! letter spacing and ligatures at the left, a preview in the chosen font at the right.
 
 use gpui::{
-    AnyElement, App, AppContext as _, BorrowAppContext as _, Context, InteractiveElement as _,
-    ScrollHandle, StatefulInteractiveElement as _, prelude::FluentBuilder as _, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
@@ -93,10 +93,7 @@ impl FontOptions {
         Self {
             family: theme.editor_font_family.clone(),
             size: f32::from(theme.editor_font_size),
-            line_spacing: theme
-                .editor_line_spacing
-                .or_else(|| theme.editor_scheme().line_spacing())
-                .unwrap_or(DEFAULT_LINE_SPACING),
+            line_spacing: theme.editor_line_spacing.or_else(|| theme.editor_scheme().line_spacing()).unwrap_or(DEFAULT_LINE_SPACING),
             ligatures: theme.editor_ligatures,
             weight: theme.editor_weight.0 as u16,
             bold_weight: theme.editor_bold_weight.0 as u16,
@@ -118,13 +115,7 @@ const PREFERRED_BOLD_WEIGHT_DIFF: i32 = 300;
 
 /// An element placed absolutely at `bounds`.
 fn placed(element: AnyElement, bounds: gpui::Bounds<f32>) -> gpui::Div {
-    div()
-        .absolute()
-        .left(px(bounds.origin.x))
-        .top(px(bounds.origin.y))
-        .w(px(bounds.size.width))
-        .h(px(bounds.size.height))
-        .child(element)
+    div().absolute().left(px(bounds.origin.x)).top(px(bounds.origin.y)).w(px(bounds.size.width)).h(px(bounds.size.height)).child(element)
 }
 
 /// A family's base subfamilies (`FontFamilyService.getSubFamilies`): the bundled family's
@@ -148,10 +139,8 @@ fn weight_index(subfamilies: &[(&'static str, u16)], weight: u16, bold: bool) ->
 
 /// A family's OpenType features with their labels, in the panel's order.
 fn features(family: &str, cx: &mut App) -> Vec<(String, SharedString)> {
-    let mut features: Vec<(String, SharedString)> = jolt_ui::fonts::bundled_features(family)
-        .into_iter()
-        .filter_map(|tag| feature_label(&tag, cx).map(|label| (tag, label)))
-        .collect();
+    let mut features: Vec<(String, SharedString)> =
+        jolt_ui::fonts::bundled_features(family).into_iter().filter_map(|tag| feature_label(&tag, cx).map(|label| (tag, label))).collect();
     features.sort_by_key(|(tag, _)| feature_sort_key(tag));
     features
 }
@@ -418,8 +407,11 @@ impl FontPage {
                 ],
             )
             .bottom_gap(SMALL_ROW_GAP),
-            Row::new(vec![Cell::checkbox(ligatures, checkbox_width).gap(SMALL_GAP).searchable(ligatures_label), Cell::icon(context_help())])
-                .bottom_gap(SMALL_ROW_GAP),
+            Row::new(vec![
+                Cell::checkbox(ligatures, checkbox_width).gap(SMALL_GAP).searchable(ligatures_label),
+                Cell::icon(context_help()),
+            ])
+            .bottom_gap(SMALL_ROW_GAP),
         ];
         layout(rows, None, window, cx)
     }
@@ -653,9 +645,7 @@ impl FontPage {
                 .text_size(size)
                 .text_color(text)
                 .whitespace_nowrap()
-                .children(parts.iter().map(|(part, is_bold)| {
-                    div().when(*is_bold, |part| part.font_weight(bold)).child(*part)
-                }))
+                .children(parts.iter().map(|(part, is_bold)| div().when(*is_bold, |part| part.font_weight(bold)).child(*part)))
         });
         let hint_color = theme.color_or("Label.infoForeground", 0x73767C);
         let hint_size = theme.ui_font_size - px(2.);
@@ -669,26 +659,15 @@ impl FontPage {
             .border_l_1()
             .border_r_1()
             .border_color(border)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top_0()
-                    .bottom(px(HINT_HEIGHT))
-                    .overflow_hidden()
-                    .bg(background)
-                    .children(lines),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(HINT_HEIGHT))
-                    .child(text_at("Enter any text to preview", 15., hint_metrics.string_y(HINT_HEIGHT as i32), hint_size, hint_color, cx)),
-            )
+            .child(div().absolute().left_0().right_0().top_0().bottom(px(HINT_HEIGHT)).overflow_hidden().bg(background).children(lines))
+            .child(div().absolute().left_0().right_0().bottom_0().h(px(HINT_HEIGHT)).child(text_at(
+                "Enter any text to preview",
+                15.,
+                hint_metrics.string_y(HINT_HEIGHT as i32),
+                hint_size,
+                hint_color,
+                cx,
+            )))
     }
 }
 

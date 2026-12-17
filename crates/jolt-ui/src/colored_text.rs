@@ -10,9 +10,7 @@
 //! text on the component's baseline.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
-};
+use gpui::{App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
 
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics, icon};
@@ -214,7 +212,8 @@ impl RenderOnce for ColoredCell {
         };
         let second_pass = (!highlights.is_empty()).then(|| pass(true));
         let first_pass = if second_pass.is_some() { pass(false) } else { self.fragments.clone() };
-        let place = |text: gpui::Div| text.absolute().left(px(text_x)).top(metrics.top_for_baseline(baseline)).line_height(metrics.line_height());
+        let place =
+            |text: gpui::Div| text.absolute().left(px(text_x)).top(metrics.top_for_baseline(baseline)).line_height(metrics.line_height());
         div()
             .relative()
             .size_full()
@@ -234,10 +233,22 @@ pub fn search_match(start: f32, end: f32, height: i32, scale: f32, cx: &App) -> 
     // The gradient runs from `SearchMatch.startBackground` to `endBackground`, which the themes
     // set alike.
     let color = theme.color_chain(&["SearchMatch.startBackground", "SearchMatch.startColor"], 0xFFEAA2);
-    let block = |x: f32, y: f32, w: f32, h: f32, color: Hsla| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(color).into_any_element();
+    let block = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
+        div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(color).into_any_element()
+    };
     if scale > 1. {
         // `RoundRectangle2D` with an arc of 5.
-        return vec![div().absolute().left(px(start)).top(px(2.)).w(px(end - start)).h(px((height - 4) as f32)).rounded(px(2.5)).bg(color).into_any_element()];
+        return vec![
+            div()
+                .absolute()
+                .left(px(start))
+                .top(px(2.))
+                .w(px(end - start))
+                .h(px((height - 4) as f32))
+                .rounded(px(2.5))
+                .bg(color)
+                .into_any_element(),
+        ];
     }
     let (start_x, end_x) = (start as i32 as f32, end as i32 as f32);
     let h = height as f32;

@@ -10,9 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, Bounds, ContentMask, Global, Hsla, IntoElement, Pixels, SharedString, Styled, Window, canvas, point, px,
-};
+use gpui::{AnyElement, App, Bounds, ContentMask, Global, Hsla, IntoElement, Pixels, SharedString, Styled, Window, canvas, point, px};
 
 use jolt_ui::ActiveTheme as _;
 
@@ -69,11 +67,7 @@ pub fn colors(background: Hsla, cx: &App) -> (Hsla, Hsla) {
         Hsla::from(gpui::Rgba { r: darker(rgba.r), g: darker(rgba.g), b: darker(rgba.b), a: 100. / 255. })
     });
     let border = theme.exact_color("Settings.Spotlight.borderColor").unwrap_or_else(|| {
-        if theme.is_dark() {
-            theme.color_or("ColorPalette.Orange4", 0xA36B4E)
-        } else {
-            theme.color_or("ColorPalette.Orange6", 0xE08855)
-        }
+        if theme.is_dark() { theme.color_or("ColorPalette.Orange4", 0xA36B4E) } else { theme.color_or("ColorPalette.Orange6", 0xE08855) }
     });
     (overlay, border)
 }

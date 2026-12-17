@@ -90,7 +90,9 @@ impl<T: GitOption> Options<T> {
     pub fn restore(saved: Option<serde_json::Value>) -> Vec<T> {
         saved
             .and_then(|value| value.as_array().cloned())
-            .map(|flags| flags.iter().filter_map(|flag| flag.as_str()).filter_map(|flag| T::ALL.iter().copied().find(|o| o.flag() == flag)).collect())
+            .map(|flags| {
+                flags.iter().filter_map(|flag| flag.as_str()).filter_map(|flag| T::ALL.iter().copied().find(|o| o.flag() == flag)).collect()
+            })
             .unwrap_or_default()
     }
 
@@ -136,7 +138,13 @@ impl<T: GitOption> Options<T> {
     /// The popup (`GitOptionsPopupBuilder.createPopup`), in a window of its own under the link;
     /// choosing an option toggles it and leaves the popup open, which closes when another window
     /// takes the focus (`cancelOnWindowDeactivation`) or on Escape.
-    pub fn show_popup<V: 'static>(view: &mut V, state: fn(&mut V) -> &mut Self, title: &'static str, window: &mut Window, cx: &mut Context<V>) {
+    pub fn show_popup<V: 'static>(
+        view: &mut V,
+        state: fn(&mut V) -> &mut Self,
+        title: &'static str,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
         let options = state(view);
         if options.popup.is_some() {
             return;
@@ -219,11 +227,22 @@ impl<T: GitOption> Options<T> {
     pub fn link_width(window: &Window, cx: &App) -> f32 {
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        LINK_GAP + LINK_FOCUS_INSET + f32::from(java_string_width(LINK_TEXT, &font, theme.ui_font_size, window)) + LINK_ICON_GAP + 16. + LINK_FOCUS_INSET
+        LINK_GAP
+            + LINK_FOCUS_INSET
+            + f32::from(java_string_width(LINK_TEXT, &font, theme.ui_font_size, window))
+            + LINK_ICON_GAP
+            + 16.
+            + LINK_FOCUS_INSET
     }
 
     /// "Modify options" (`DropDownLink`) after the help button, which opens the popup.
-    pub fn render_link<V: 'static>(&self, state: fn(&mut V) -> &mut Self, title: &'static str, window: &Window, cx: &mut Context<V>) -> AnyElement {
+    pub fn render_link<V: 'static>(
+        &self,
+        state: fn(&mut V) -> &mut Self,
+        title: &'static str,
+        window: &Window,
+        cx: &mut Context<V>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);

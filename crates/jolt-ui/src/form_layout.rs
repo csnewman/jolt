@@ -9,9 +9,9 @@
 //! each with 6 pixels above and below, aligned on their baselines with their visual paddings (the
 //! focus room around fields, the check box's insets) left out of the spacing.
 
-use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics};
+use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
 /// `IntelliJSpacingConfiguration`.
 pub const SMALL_GAP: f32 = 6.;
@@ -108,16 +108,16 @@ impl Cell {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let width = f32::from(java_string_width(&text, &font, theme.ui_font_size, window));
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let color = if enabled {
-            theme.color_or("Label.foreground", 0xD1D3D9)
-        } else {
-            theme.color_or("Label.disabledForeground", 0x6F737A)
-        };
-        let element = div()
-            .relative()
-            .w(px(width))
-            .h(px(metrics.height as f32))
-            .child(crate::form::text_at(text, 0., metrics.ascent, theme.ui_font_size, color, cx));
+        let color =
+            if enabled { theme.color_or("Label.foreground", 0xD1D3D9) } else { theme.color_or("Label.disabledForeground", 0x6F737A) };
+        let element = div().relative().w(px(width)).h(px(metrics.height as f32)).child(crate::form::text_at(
+            text,
+            0.,
+            metrics.ascent,
+            theme.ui_font_size,
+            color,
+            cx,
+        ));
         let mut cell = Self::new(element, width, metrics.height as f32, Padding::default(), Some(metrics.ascent));
         cell.is_label = true;
         cell.search.push(text_for_search);
@@ -127,13 +127,8 @@ impl Cell {
     /// A check box: insets (4, 4, 4, 0) around what is drawn, baseline 17.
     pub fn checkbox(element: impl IntoElement, width: f32) -> Self {
         let (top, left, bottom, right) = crate::checkbox::INSETS;
-        let mut cell = Self::new(
-            element,
-            width,
-            crate::checkbox::HEIGHT,
-            Padding { top, left, bottom, right },
-            Some(crate::checkbox::BASELINE),
-        );
+        let mut cell =
+            Self::new(element, width, crate::checkbox::HEIGHT, Padding { top, left, bottom, right }, Some(crate::checkbox::BASELINE));
         cell.is_toggle = true;
         cell
     }

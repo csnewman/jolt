@@ -87,7 +87,8 @@ mod tests {
 
     #[test]
     fn patches_fill_and_stroke_by_id() {
-        let svg = br##"<svg><rect id="Checkbox.Background.Default_Checkbox.Border.Default" x="4.5" fill="#2B2D30" stroke="#5A5D63"/></svg>"##;
+        let svg =
+            br##"<svg><rect id="Checkbox.Background.Default_Checkbox.Border.Default" x="4.5" fill="#2B2D30" stroke="#5A5D63"/></svg>"##;
         let palette = HashMap::from([
             ("Checkbox.Background.Default".to_owned(), Color::from_hex("#FFFFFF").unwrap()),
             ("Checkbox.Border.Default".to_owned(), Color::from_hex("#A8ADBD").unwrap()),

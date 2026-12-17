@@ -160,9 +160,7 @@ impl Push {
         let workbench = self.workbench.clone();
         cx.update_window(self.window, |_, window, cx| {
             notify(window, push_notification(&result, updates.result, received), cx);
-            workbench
-                .update(cx, |this, cx| this.refresh_vcs(cx))
-                .ok();
+            workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
         })
         .ok();
     }
@@ -211,7 +209,9 @@ fn rejected_dialog(branch: &str, saved: UpdateMethod, problem: bool) -> AlertOpt
         default,
         icon: AlertIcon::Warning,
         // `CommonBundle.settingsTitle`: "Settings" on current macOS.
-        do_not_ask: Some("Remember the update method and update silently in the future. Change this later in Settings | Version Control.".into()),
+        do_not_ask: Some(
+            "Remember the update method and update silently in the future. Change this later in Settings | Version Control.".into(),
+        ),
         help: true,
     }
 }

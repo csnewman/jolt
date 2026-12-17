@@ -31,17 +31,17 @@ use gpui::{
 };
 use jolt_editor::{Document, Editor};
 use jolt_git::{FileStatus, Repository, Status, StatusRecord};
+use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
+use jolt_ui::colored_text::{ColoredCell, Fragment, fragments};
 use jolt_ui::current_theme::{action_button, tree, window as window_theme};
 use jolt_ui::icons::general;
-use jolt_ui::colored_text::{ColoredCell, Fragment, fragments};
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
-use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
-use crate::project_view::{OpenFile, file_icon_for};
 use crate::changes_comparator::compare_paths;
+use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
 
 /// The tree's insets (`ChangesTree`: `JBUI.Borders.empty(4, 12)`), under the 1 pixel inset of its
@@ -317,8 +317,7 @@ impl CommitView {
             .map(Path::to_path_buf)
             .unwrap_or_default();
         let name = self.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let before: HashSet<Kind> =
-            self.stage.nodes.iter().filter(|node| !node.is_leaf()).map(|node| node.id.kind()).collect();
+        let before: HashSet<Kind> = self.stage.nodes.iter().filter(|node| !node.is_leaf()).map(|node| node.id.kind()).collect();
         self.stage.nodes = stage_tree::build(&records, &module, &name);
         self.stage.records = records;
         let new: Vec<NodeId> = self
@@ -365,7 +364,10 @@ impl CommitView {
         if !self.status.unversioned.is_empty() {
             let mut files: Vec<&PathBuf> = self.status.unversioned.iter().collect();
             files.sort_by(|a, b| compare_paths(a, false, b, false, true));
-            roots.push(TreeNode::branch(Node::UnversionedFiles, files.into_iter().map(|path| TreeNode::leaf(Node::Unversioned(path.clone()))).collect()));
+            roots.push(TreeNode::branch(
+                Node::UnversionedFiles,
+                files.into_iter().map(|path| TreeNode::leaf(Node::Unversioned(path.clone()))).collect(),
+            ));
         }
         self.changes_tree.update(cx, |tree, cx| {
             tree.set_roots(roots, cx);
@@ -403,7 +405,8 @@ impl CommitView {
 
     /// `GitStageTrackedAction`: stages every tracked file with unstaged changes.
     fn stage_tracked(&mut self, cx: &mut Context<Self>) {
-        let paths = self.stage.records.iter().filter(|record| record.unstaged_status().is_some()).map(|record| record.path.clone()).collect();
+        let paths =
+            self.stage.records.iter().filter(|record| record.unstaged_status().is_some()).map(|record| record.path.clone()).collect();
         self.perform(Operation::Add, paths, cx);
     }
 
@@ -559,8 +562,7 @@ impl CommitView {
             if self.included.is_empty() || message.trim().is_empty() {
                 return;
             }
-            let unversioned: Vec<PathBuf> =
-                self.status.unversioned.iter().filter(|path| self.included.contains(*path)).cloned().collect();
+            let unversioned: Vec<PathBuf> = self.status.unversioned.iter().filter(|path| self.included.contains(*path)).cloned().collect();
             let paths: Vec<PathBuf> = self.included.iter().cloned().collect();
             repository.add(&unversioned).and_then(|_| repository.commit(&message, &paths, amend))
         };
@@ -622,8 +624,11 @@ impl CommitView {
         let theme = cx.theme();
         let cell = stage_tree::node_cell(node, |path| file_icon_for(&self.absolute(path)), state.row_height, theme);
         let operation = if state.hovered || state.selected { Operation::of(node) } else { None };
-        let button_background =
-            if state.selected { tree::selection_background(theme, state.focused) } else { jolt_ui::current_theme::tool_window::background(theme) };
+        let button_background = if state.selected {
+            tree::selection_background(theme, state.focused)
+        } else {
+            jolt_ui::current_theme::tool_window::background(theme)
+        };
         let hover_background = action_button::hover_background(theme);
         let paths: Vec<PathBuf> = node.all_files().into_iter().map(|file| file.path.clone()).collect();
         let _ = window;
@@ -686,11 +691,13 @@ impl CommitView {
             .button(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true))
             .separator()
             // `SelectInChangesViewAction`: the last active editor's file, when the tree has it.
-            .button(ActionButton::new("changes-locate", general::LOCATE).disabled(self.locatable().is_none()).on_click(action(|view, cx| {
-                if let Some(node) = view.locatable() {
-                    view.changes_tree.update(cx, |tree, cx| tree.select(Some(node), cx));
-                }
-            })))
+            .button(ActionButton::new("changes-locate", general::LOCATE).disabled(self.locatable().is_none()).on_click(action(
+                |view, cx| {
+                    if let Some(node) = view.locatable() {
+                        view.changes_tree.update(cx, |tree, cx| tree.select(Some(node), cx));
+                    }
+                },
+            )))
             .button(ActionButton::new("changes-expand", general::EXPAND_ALL).on_click(action(|view, cx| {
                 view.changes_tree.update(cx, |tree, cx| tree.expand_all(cx));
             })))
@@ -734,9 +741,11 @@ impl CommitView {
         let cell = ColoredCell::new(row_height);
         match node {
             // `ChangesBrowserNode.getCountText`: no count without files.
-            Node::Changes => cell.append(Fragment::bold("Changes", tree::foreground(theme))).when(!self.status.changes.is_empty(), |cell| {
-                cell.append(Fragment::new(format!("{thin_space}{}", files_count(self.status.changes.len())), grey))
-            }),
+            Node::Changes => {
+                cell.append(Fragment::bold("Changes", tree::foreground(theme))).when(!self.status.changes.is_empty(), |cell| {
+                    cell.append(Fragment::new(format!("{thin_space}{}", files_count(self.status.changes.len())), grey))
+                })
+            }
             Node::UnversionedFiles => cell
                 .append(Fragment::new("Unversioned Files", tree::foreground(theme)))
                 .append(Fragment::new(format!("{thin_space}{}", files_count(self.status.unversioned.len())), grey)),
@@ -868,7 +877,17 @@ impl CommitView {
                     div()
                         .relative()
                         .size_full()
-                        .child(div().absolute().top(px(-2.)).left(px(-2.)).right(px(-2.)).bottom(px(-2.)).rounded(px(4.)).border_1().border_color(ring))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .left(px(-2.))
+                                .right(px(-2.))
+                                .bottom(px(-2.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(ring),
+                        )
                         .child(div().absolute().top_0().left_0().right_0().bottom_0().pl(px(6.)).child(self.message.clone())),
                 ),
             )
@@ -902,10 +921,9 @@ impl CommitView {
                             .items_center()
                             .justify_center()
                             .child(ActionButton::new("commit-options", "expui/general/settings.svg")),
-                    )
-
+                    ),
             )
-        .into_any_element()
+            .into_any_element()
     }
 }
 
@@ -954,7 +972,10 @@ impl Render for CommitView {
                     let size = (proportion * (self.height - 1.)).round().max(0.);
                     (first.flex_none().h(px(size)), second.flex_1())
                 } else {
-                    (first.flex_basis(px(0.)).flex_grow(proportion).flex_shrink(1.), second.flex_basis(px(0.)).flex_grow(1. - proportion).flex_shrink(1.))
+                    (
+                        first.flex_basis(px(0.)).flex_grow(proportion).flex_shrink(1.),
+                        second.flex_basis(px(0.)).flex_grow(1. - proportion).flex_shrink(1.),
+                    )
                 };
                 view.child(first).child(div().flex_none().h(px(1.)).bg(divider)).child(second)
             })
@@ -963,9 +984,6 @@ impl Render for CommitView {
 
 /// The amend link's text for amending the last commit (`dropdown.link.amend`).
 const AMEND_LINK: &str = "last commit";
-
-
-
 
 /// The folder a file is in, as `VcsPresentablePath` shows it: relative to the project, or the
 /// project's name for files at its root.

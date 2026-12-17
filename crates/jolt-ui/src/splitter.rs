@@ -10,8 +10,8 @@
 //! `ide.splitter.mouseZone` of it) sets the proportion; double-clicking it halves the room.
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, DispatchPhase, ElementId, Hsla, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Pixels, RenderOnce, Styled, Window, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, ElementId, Hsla, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, RenderOnce, Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::ActiveTheme as _;

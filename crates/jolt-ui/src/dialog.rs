@@ -10,9 +10,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyView, App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Pixels, Render, SharedString, Size, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
-    div, point, px, size,
+    AnyView, App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Pixels, Render, SharedString, Size, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
+    px, size,
 };
 
 use crate::button::{Button, HelpButton};
@@ -237,7 +237,19 @@ impl DialogWrapper {
             ..Default::default()
         };
         let DialogOptions {
-            title, content, buttons, help, content_border, south_additional, do_not_ask, left_buttons, pack, focus, error, before_close, ..
+            title,
+            content,
+            buttons,
+            help,
+            content_border,
+            south_additional,
+            do_not_ask,
+            left_buttons,
+            pack,
+            focus,
+            error,
+            before_close,
+            ..
         } = options;
         let on_close: CloseHandler = Box::new(on_close);
         cx.open_window(window_options, move |window, cx| {
@@ -436,10 +448,12 @@ impl Render for DialogWrapper {
                 .h(px(button::HEIGHT))
                 .pr(px(SOUTH_GROUP_GAP))
                 .pt(px(((button::HEIGHT - crate::checkbox::ICON_SIZE) / 2.).floor()))
-                .child(crate::checkbox::CheckBox::new("dialog-do-not-ask", option.text.clone(), option.checked.get()).on_toggle(move |value, _, cx| {
-                    checked.set(value);
-                    entity.update(cx, |_, cx| cx.notify()).ok();
-                }))
+                .child(crate::checkbox::CheckBox::new("dialog-do-not-ask", option.text.clone(), option.checked.get()).on_toggle(
+                    move |value, _, cx| {
+                        checked.set(value);
+                        entity.update(cx, |_, cx| cx.notify()).ok();
+                    },
+                ))
         });
         let left_buttons: Vec<_> = self
             .left_buttons
@@ -510,20 +524,16 @@ impl Render for DialogWrapper {
                     .child(self.content.clone()),
             )
             .children(error.map(|error| {
-                div()
-                    .flex_none()
-                    .h(px(error_height))
-                    .relative()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(INSET_X + ERROR_SIDE))
-                            .top(metrics.top_for_baseline(metrics.label_baseline(ERROR_TOP as i32, metrics.height)))
-                            .line_height(metrics.line_height())
-                            .whitespace_nowrap()
-                            .text_color(theme.color_or("Label.errorForeground", 0xF0717A))
-                            .child(error),
-                    )
+                div().flex_none().h(px(error_height)).relative().child(
+                    div()
+                        .absolute()
+                        .left(px(INSET_X + ERROR_SIDE))
+                        .top(metrics.top_for_baseline(metrics.label_baseline(ERROR_TOP as i32, metrics.height)))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .text_color(theme.color_or("Label.errorForeground", 0xF0717A))
+                        .child(error),
+                )
             }))
             // `SouthPanel`: the help button at the left (its 28 pixels centered in the buttons'
             // height), the actions at the right.

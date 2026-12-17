@@ -11,10 +11,7 @@
 //! the element's margin, which shows the window background, the content is clipped to the island
 //! area as the frame would cover it, and the border is painted over the content.
 
-use gpui::{
-    Bounds, Div, Edges, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Styled, Window, canvas,
-    div, fill, point, px, size,
-};
+use gpui::{Bounds, Div, Edges, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Styled, Window, canvas, div, fill, point, px, size};
 use jolt_ui::Theme;
 use jolt_ui::current_theme::islands;
 
@@ -41,11 +38,7 @@ fn island_with_insets(theme: &Theme, background: Hsla, insets: Edges<Pixels>, co
     div()
         .relative()
         .m(geometry.offset)
-        .child(
-            canvas(|_, _, _| {}, move |bounds, _, window, _| geometry.paint_area(bounds, window))
-                .absolute()
-                .size_full(),
-        )
+        .child(canvas(|_, _, _| {}, move |bounds, _, window, _| geometry.paint_area(bounds, window)).absolute().size_full())
         .child(
             div().absolute().size_full().overflow_hidden().child(
                 div()
@@ -57,11 +50,7 @@ fn island_with_insets(theme: &Theme, background: Hsla, insets: Edges<Pixels>, co
                     .child(content.into_any_element()),
             ),
         )
-        .child(
-            canvas(|_, _, _| {}, move |bounds, _, window, _| geometry.paint_border(bounds, window))
-                .absolute()
-                .size_full(),
-        )
+        .child(canvas(|_, _, _| {}, move |bounds, _, window, _| geometry.paint_border(bounds, window)).absolute().size_full())
 }
 
 #[derive(Clone, Copy)]
@@ -156,33 +145,12 @@ impl Quarter {
         const K: f32 = 0.552_284_8;
         let k = r * K;
         let (start, a, b, end) = match self {
-            Quarter::TopLeft => (
-                point(c.x, c.y - r),
-                point(c.x - k, c.y - r),
-                point(c.x - r, c.y - k),
-                point(c.x - r, c.y),
-            ),
-            Quarter::TopRight => (
-                point(c.x + r, c.y),
-                point(c.x + r, c.y - k),
-                point(c.x + k, c.y - r),
-                point(c.x, c.y - r),
-            ),
-            Quarter::BottomRight => (
-                point(c.x, c.y + r),
-                point(c.x + k, c.y + r),
-                point(c.x + r, c.y + k),
-                point(c.x + r, c.y),
-            ),
-            Quarter::BottomLeft => (
-                point(c.x - r, c.y),
-                point(c.x - r, c.y + k),
-                point(c.x - k, c.y + r),
-                point(c.x, c.y + r),
-            ),
+            Quarter::TopLeft => (point(c.x, c.y - r), point(c.x - k, c.y - r), point(c.x - r, c.y - k), point(c.x - r, c.y)),
+            Quarter::TopRight => (point(c.x + r, c.y), point(c.x + r, c.y - k), point(c.x + k, c.y - r), point(c.x, c.y - r)),
+            Quarter::BottomRight => (point(c.x, c.y + r), point(c.x + k, c.y + r), point(c.x + r, c.y + k), point(c.x + r, c.y)),
+            Quarter::BottomLeft => (point(c.x - r, c.y), point(c.x - r, c.y + k), point(c.x - k, c.y + r), point(c.x, c.y + r)),
         };
         path.move_to(start);
         path.cubic_bezier_to(end, a, b);
     }
 }
-

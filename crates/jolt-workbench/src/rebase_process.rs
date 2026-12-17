@@ -152,8 +152,12 @@ fn report(
             } else {
                 format!("Rebased{}{}", part(" ", &current), part(" on ", &base))
             };
-            let mut notification =
-                Notification::new(crate::git_operations::VCS_NOTIFICATIONS, "Rebase successful", escape_html(&message), NotificationType::Information);
+            let mut notification = Notification::new(
+                crate::git_operations::VCS_NOTIFICATIONS,
+                "Rebase successful",
+                escape_html(&message),
+                NotificationType::Information,
+            );
             notification.display_id = Some("git.rebase.successful".into());
             notify(window, notification, cx);
         }

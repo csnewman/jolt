@@ -121,7 +121,11 @@ impl Render for EditorTextField {
         let theme = cx.theme();
         let background = theme.color_or("TextField.background", 0x191A1C);
         // `DarculaUIUtil.getOutlineColor`.
-        let outline = if focused { theme.color_or("Component.focusedBorderColor", 0x3871E1) } else { theme.color_or("Component.borderColor", 0x40434A) };
+        let outline = if focused {
+            theme.color_or("Component.focusedBorderColor", 0x3871E1)
+        } else {
+            theme.color_or("Component.borderColor", 0x40434A)
+        };
         let ring = jolt_ui::form::outline_ring(self.outline, focused, cx);
         // An outline replaces the border line.
         let border_line = self.outline.is_none();

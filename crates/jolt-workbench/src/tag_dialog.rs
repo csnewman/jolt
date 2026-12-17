@@ -88,8 +88,7 @@ impl TagDialog {
             editor.set_line_cursor_width(1., cx);
             editor
         });
-        let existing =
-            repository.refs().unwrap_or_default().into_iter().filter(|r| r.kind == RefKind::Tag).map(|r| r.name).collect();
+        let existing = repository.refs().unwrap_or_default().into_iter().filter(|r| r.kind == RefKind::Tag).map(|r| r.name).collect();
         Self {
             repository: repository.clone(),
             root,

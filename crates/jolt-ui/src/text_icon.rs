@@ -64,24 +64,17 @@ impl RenderOnce for TextIcon {
         let metrics = FontMetrics::new(&theme.ui_font_family, self.size, gpui::FontWeight::NORMAL, cx);
         // `paintIcon`: the text drawn at the bounds' negated origin, inside the insets.
         let (x, baseline) = (self.insets - bounds.origin.x, self.insets - bounds.origin.y);
-        div()
-            .relative()
-            .flex_none()
-            .w(px(size.width))
-            .h(px(size.height))
-            .rounded(px(self.round / 2.))
-            .bg(self.background)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(metrics.top_for_baseline(baseline as i32))
-                    .line_height(metrics.line_height())
-                    .font(crate::fonts::ui_font(&theme.ui_font_family))
-                    .text_size(self.size)
-                    .text_color(self.foreground)
-                    .whitespace_nowrap()
-                    .child(self.text),
-            )
+        div().relative().flex_none().w(px(size.width)).h(px(size.height)).rounded(px(self.round / 2.)).bg(self.background).child(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(metrics.top_for_baseline(baseline as i32))
+                .line_height(metrics.line_height())
+                .font(crate::fonts::ui_font(&theme.ui_font_family))
+                .text_size(self.size)
+                .text_color(self.foreground)
+                .whitespace_nowrap()
+                .child(self.text),
+        )
     }
 }

@@ -14,12 +14,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, ContentMask, Context, Entity, FocusHandle, Focusable, Font, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
-    SharedString, ShapedLine, Styled, TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
+    App, AppContext as _, Bounds, ContentMask, Context, Entity, FocusHandle, Focusable, Font, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, Styled,
+    TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
 };
-use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection, prelude::FluentBuilder as _};
+use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
 use crate::annotation::GutterAnnotation;
@@ -27,12 +27,12 @@ use crate::gutter::Annotations;
 
 use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
-use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
-use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
-use crate::settings::EditorSettings;
-use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
 use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
+use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
+use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
+use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
+use crate::settings::EditorSettings;
 
 /// `CodeStyleDefaults.DEFAULT_TAB_SIZE`.
 const TAB_SIZE: usize = 4;
@@ -242,10 +242,7 @@ impl Colors {
             selection: theme.scheme_color("SELECTION_BACKGROUND").unwrap_or(gpui::hsla(0.6, 0.6, 0.32, 1.)),
             selection_inactive: theme.scheme_color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
             search_result: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.background).map(hsla),
-            search_result_frame: theme
-                .scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES")
-                .and_then(|a| a.effect_color)
-                .map(hsla),
+            search_result_frame: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
             current_match_frame: theme.scheme_color("CARET_COLOR").unwrap_or(gpui::hsla(0., 0., 0.81, 1.)),
             status_hover: theme
                 .scheme_color("ActionButton.hoverBackground")
@@ -483,10 +480,7 @@ impl Editor {
 
     fn editor_metrics(cx: &App) -> EditorMetrics {
         let theme = cx.theme();
-        let spacing = theme
-            .editor_line_spacing
-            .or_else(|| theme.editor_scheme().line_spacing())
-            .unwrap_or(DEFAULT_LINE_SPACING);
+        let spacing = theme.editor_line_spacing.or_else(|| theme.editor_scheme().line_spacing()).unwrap_or(DEFAULT_LINE_SPACING);
         EditorMetrics::new(&theme.editor_font_family, theme.editor_font_size, spacing, cx)
     }
 
@@ -533,13 +527,7 @@ impl Editor {
     /// the current one. `select` selects it and scrolls to it, as typing in the find bar does; the
     /// first search when the bar opens leaves the selection alone. Returns the match count, or an
     /// error for a bad regex.
-    pub fn set_search(
-        &mut self,
-        query: &str,
-        options: SearchOptions,
-        select: bool,
-        cx: &mut Context<Self>,
-    ) -> Result<usize, String> {
+    pub fn set_search(&mut self, query: &str, options: SearchOptions, select: bool, cx: &mut Context<Self>) -> Result<usize, String> {
         let Some(search) = Search::new(query, options) else {
             self.search = None;
             cx.notify();
@@ -619,10 +607,8 @@ impl Editor {
         };
         let editor = cx.weak_entity();
         let bar = cx.new(|cx| SearchBar::new(editor, replace, &text, settings.options, cx));
-        self._search_bar_events = Some(cx.subscribe_in(&bar, window, |this, _, event: &SearchBarEvent, window, cx| {
-            match event {
-                SearchBarEvent::Close => this.close_search(window, cx),
-            }
+        self._search_bar_events = Some(cx.subscribe_in(&bar, window, |this, _, event: &SearchBarEvent, window, cx| match event {
+            SearchBarEvent::Close => this.close_search(window, cx),
         }));
         let height = bar.read(cx).height();
         bar.update(cx, |bar, cx| bar.focus_search(window, cx));
@@ -917,7 +903,8 @@ impl Editor {
     /// A line with its line break: from its start to the next line's start (or the end).
     fn line_range(&self, line: usize) -> (Position, Position) {
         let last = self.document.line_count() - 1;
-        let end = if line < last { Position { line: line + 1, column: 0 } } else { Position { line, column: self.document.line_len(line) } };
+        let end =
+            if line < last { Position { line: line + 1, column: 0 } } else { Position { line, column: self.document.line_len(line) } };
         (Position { line, column: 0 }, end)
     }
 
@@ -996,14 +983,7 @@ impl Editor {
     /// Replaces characters `start..end` with `text`, leaving the caret after it.
     fn edit(&mut self, start: usize, end: usize, text: &str, typing: bool, cx: &mut Context<Self>) {
         let removed = self.document.text(start, end);
-        let edit = Edit {
-            start,
-            removed,
-            inserted: text.to_owned(),
-            caret_before: self.caret,
-            anchor_before: self.anchor,
-            typing,
-        };
+        let edit = Edit { start, removed, inserted: text.to_owned(), caret_before: self.caret, anchor_before: self.anchor, typing };
         self.apply(start, end, text, cx);
         match self.undo.last_mut() {
             // Consecutive typing is one undo step.
@@ -1071,8 +1051,15 @@ impl Editor {
         // disabled in one-line mode).
         let leaves_line = matches!(
             base,
-            "EditorEnter" | "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown" | "EditorTab" | "EditorIndentSelection"
-                | "EditorUnindentSelection" | "EditorToggleColumnMode"
+            "EditorEnter"
+                | "EditorUp"
+                | "EditorDown"
+                | "EditorPageUp"
+                | "EditorPageDown"
+                | "EditorTab"
+                | "EditorIndentSelection"
+                | "EditorUnindentSelection"
+                | "EditorToggleColumnMode"
         ) || base == "EditorDuplicate" && self.selection().is_none();
         if self.one_line && leaves_line {
             cx.propagate();
@@ -1134,10 +1121,8 @@ impl Editor {
             "$Copy" => {
                 // Without a selection IntelliJ copies the caret's line with its break.
                 let (start, end) = selection.unwrap_or_else(|| self.line_range(line));
-                let text = self.document.text(
-                    self.document.char_index(start.line, start.column),
-                    self.document.char_index(end.line, end.column),
-                );
+                let text =
+                    self.document.text(self.document.char_index(start.line, start.column), self.document.char_index(end.line, end.column));
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 return;
             }
@@ -1307,11 +1292,7 @@ impl Editor {
         let to_positions = |ranges: &[(usize, usize)]| -> Vec<(Position, Position)> {
             ranges.iter().map(|&(a, b)| (self.position_of(a), self.position_of(b))).collect()
         };
-        (
-            to_positions(&visible),
-            to_positions(&fills),
-            current.map(|(a, b)| (self.position_of(a), self.position_of(b))),
-        )
+        (to_positions(&visible), to_positions(&fills), current.map(|(a, b)| (self.position_of(a), self.position_of(b))))
     }
 }
 
@@ -1354,58 +1335,47 @@ impl Render for Editor {
             // An embedded editor has none of the file editor's decorations.
             .when(embedded.is_none(), |main| {
                 main
-                // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
-                // text below the status panel; the horizontal bar from the gutter to the stripe over
-                // the text, or to the edge below it when opaque.
-                .child(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .top(STATUS_PANEL_SIZE)
-                        .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
-                        .w(error_stripe::WIDTH)
-                        .child(self.stripe.clone()),
-                )
-                // The inspection widget (`TrafficLightButton`) at the top of the stripe's column. With
-                // no analysis to wait for, it shows `InspectionsOK`, analysis finished without
-                // problems. Its hover is the editor toolbar look (`EditorToolbarButtonLook`): the
-                // scheme's action button colors in a `Button.arc` rounded rectangle inside the insets.
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .size(STATUS_PANEL_SIZE)
-                        .p(STATUS_TOOLBAR_BORDER)
-                        .child(
-                            div()
-                                .id("traffic-light")
-                                .group("traffic-light")
-                                .size_full()
-                                .p(STATUS_BUTTON_INSETS)
-                                .child(
-                                    div()
-                                        .id("traffic-light-look")
-                                        .size_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(status_radius)
-                                        .group_hover("traffic-light", move |style| style.bg(status_hover))
-                                        .group_active("traffic-light", move |style| style.bg(status_pressed))
-                                        .child(jolt_ui::icon("expui/general/inspections/inspectionsOK.svg")),
-                                ),
+                    // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
+                    // text below the status panel; the horizontal bar from the gutter to the stripe over
+                    // the text, or to the edge below it when opaque.
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top(STATUS_PANEL_SIZE)
+                            .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
+                            .w(error_stripe::WIDTH)
+                            .child(self.stripe.clone()),
+                    )
+                    // The inspection widget (`TrafficLightButton`) at the top of the stripe's column. With
+                    // no analysis to wait for, it shows `InspectionsOK`, analysis finished without
+                    // problems. Its hover is the editor toolbar look (`EditorToolbarButtonLook`): the
+                    // scheme's action button colors in a `Button.arc` rounded rectangle inside the insets.
+                    .child(
+                        div().absolute().top_0().right_0().size(STATUS_PANEL_SIZE).p(STATUS_TOOLBAR_BORDER).child(
+                            div().id("traffic-light").group("traffic-light").size_full().p(STATUS_BUTTON_INSETS).child(
+                                div()
+                                    .id("traffic-light-look")
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(status_radius)
+                                    .group_hover("traffic-light", move |style| style.bg(status_hover))
+                                    .group_active("traffic-light", move |style| style.bg(status_pressed))
+                                    .child(jolt_ui::icon("expui/general/inspections/inspectionsOK.svg")),
+                            ),
                         ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(gutter.width))
-                        .right(if legacy { px(0.) } else { error_stripe::WIDTH })
-                        .bottom_0()
-                        .h(scrollbar::THICKNESS)
-                        .child(self.horizontal.clone()),
-                )
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(gutter.width))
+                            .right(if legacy { px(0.) } else { error_stripe::WIDTH })
+                            .bottom_0()
+                            .h(scrollbar::THICKNESS)
+                            .child(self.horizontal.clone()),
+                    )
             });
         // The find bar is the editor's header (`EditorImpl.setHeaderComponent`): above the
         // gutter and text, across the editor's width.
@@ -1613,8 +1583,7 @@ impl Frame {
         // The widest line seen so far: measuring every line of a giant file is not affordable.
         let widest = widest.max(self.painted.get().1);
         self.painted.set((bounds, widest));
-        let (vertical, horizontal) =
-            scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll);
+        let (vertical, horizontal) = scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll);
         self.vertical_range.set(vertical);
         self.horizontal_range.set(horizontal);
     }
@@ -1652,12 +1621,7 @@ impl Frame {
             let left = f32::from(text_x + display.x_for_column(from, &shaped, &self.metrics));
             let right = f32::from(text_x + display.x_for_column(to, &shaped, &self.metrics)) + stub;
             let top = f32::from(bounds.origin.y + line_height * line as f32 - self.scroll.y);
-            rows.push(Row {
-                top: snap(top),
-                bottom: snap(top + self.metrics.line_height as f32),
-                left: snap(left),
-                right: snap(right),
-            });
+            rows.push(Row { top: snap(top), bottom: snap(top + self.metrics.line_height as f32), left: snap(left), right: snap(right) });
         }
         rows
     }
@@ -1672,9 +1636,7 @@ impl Frame {
                     match segment {
                         Segment::Move((x, y)) => path.move_to(point(px(x), px(y))),
                         Segment::Line((x, y)) => path.line_to(point(px(x), px(y))),
-                        Segment::Quad { to, control } => {
-                            path.curve_to(point(px(to.0), px(to.1)), point(px(control.0), px(control.1)))
-                        }
+                        Segment::Quad { to, control } => path.curve_to(point(px(to.0), px(to.1)), point(px(control.0), px(control.1))),
                     }
                 }
                 path.close();
@@ -1686,23 +1648,14 @@ impl Frame {
     }
 
     fn shape(&self, text: SharedString, font_size: Pixels, color: Hsla, window: &Window) -> ShapedLine {
-        let run = TextRun {
-            len: text.len(),
-            font: self.font.clone(),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
+        let run = TextRun { len: text.len(), font: self.font.clone(), color, background_color: None, underline: None, strikethrough: None };
         window.text_system().shape_line(text, font_size, &[run], None)
     }
 
     fn number_advance(&self, text: &str, window: &Window) -> f32 {
         let text_system = window.text_system();
         let id = text_system.resolve_font(&self.font);
-        text.chars()
-            .map(|ch| text_system.advance(id, self.number_font_size, ch).map(|a| f32::from(a.width)).unwrap_or(0.))
-            .sum()
+        text.chars().map(|ch| text_system.advance(id, self.number_font_size, ch).map(|a| f32::from(a.width)).unwrap_or(0.)).sum()
     }
 }
 
@@ -1869,14 +1822,26 @@ impl DisplayLine {
             next if next >= self.starts.len() => self.starts.len() - 1,
             // Inside an expanded tab: the nearer side.
             next => {
-                if index - self.starts[next - 1] <= self.starts[next] - index { next - 1 } else { next }
+                if index - self.starts[next - 1] <= self.starts[next] - index {
+                    next - 1
+                } else {
+                    next
+                }
             }
         };
         self.first_column + column
     }
 }
 
-fn column_for_x(document: &Document, line: usize, x: Pixels, metrics: &EditorMetrics, font: gpui::Font, size: Pixels, window: &Window) -> usize {
+fn column_for_x(
+    document: &Document,
+    line: usize,
+    x: Pixels,
+    metrics: &EditorMetrics,
+    font: gpui::Font,
+    size: Pixels,
+    window: &Window,
+) -> usize {
     let display = DisplayLine::new(document, line, x.max(px(0.)), px(0.), metrics);
     let run = TextRun {
         len: display.text.len(),
@@ -1908,10 +1873,7 @@ impl EntityInputHandler for Editor {
         let anchor = self.char_index(self.anchor.unwrap_or(self.caret));
         let caret = self.char_index(self.caret);
         let (start, end) = (anchor.min(caret), anchor.max(caret));
-        Some(UTF16Selection {
-            range: self.document.char_to_utf16(start)..self.document.char_to_utf16(end),
-            reversed: caret < anchor,
-        })
+        Some(UTF16Selection { range: self.document.char_to_utf16(start)..self.document.char_to_utf16(end), reversed: caret < anchor })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
@@ -1922,13 +1884,7 @@ impl EntityInputHandler for Editor {
         self.marked = None;
     }
 
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<std::ops::Range<usize>>,
-        text: &str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn replace_text_in_range(&mut self, range: Option<std::ops::Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let (start, end) = match range {
             Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),
             None => self.marked.unwrap_or_else(|| self.selected_chars()),
@@ -1956,10 +1912,13 @@ impl EntityInputHandler for Editor {
             // The selected range is in UTF-16 units of the new text.
             let to_chars = |utf16: usize| {
                 let mut units = 0;
-                new_text.chars().take_while(|ch| {
-                    units += ch.len_utf16();
-                    units <= utf16
-                }).count()
+                new_text
+                    .chars()
+                    .take_while(|ch| {
+                        units += ch.len_utf16();
+                        units <= utf16
+                    })
+                    .count()
             };
             let caret = self.position_of(start + to_chars(selected.end));
             self.anchor = (selected.start != selected.end).then(|| self.position_of(start + to_chars(selected.start)));

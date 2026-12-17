@@ -18,8 +18,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, BorderStyle, Bounds, Context, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, point, px, quad, size,
+    App, BorderStyle, Bounds, Context, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, point, px, quad, size,
 };
 use jolt_ui::scrollbar::{self, ScrollRange, Style};
 use jolt_ui::{ActiveTheme, hsla};
@@ -57,10 +57,7 @@ pub struct ErrorStripe {
 }
 
 impl ErrorStripe {
-    pub fn new(
-        block: impl Fn(ScrollRange, bool) -> Pixels + 'static,
-        scroll_to: impl Fn(Pixels, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn new(block: impl Fn(ScrollRange, bool) -> Pixels + 'static, scroll_to: impl Fn(Pixels, &mut Window, &mut App) + 'static) -> Self {
         Self {
             range: Rc::new(Cell::new(ScrollRange::default())),
             block: Rc::new(block),
@@ -334,10 +331,7 @@ impl Geometry {
                 // in the 14 left, less the painter's margin.
                 Style::Legacy => (7., 8.),
             };
-            Bounds::new(
-                point(bounds.origin.x + px(x), thumb.origin.y + px(2.)),
-                size(px(width), thumb.size.height - px(4.)),
-            )
+            Bounds::new(point(bounds.origin.x + px(x), thumb.origin.y + px(2.)), size(px(width), thumb.size.height - px(4.)))
         });
         Self { track: bounds, thumb, fill }
     }
@@ -360,9 +354,11 @@ impl Render for ErrorStripe {
         let theme = cx.theme();
         // The editor color scheme's `ScrollBar.Mac` colors (`ColorKey.FUNCTION_KEY`).
         let color = |key: &str, dark: u32| {
-            theme.editor_scheme().color(key).map(hsla).unwrap_or_else(|| {
-                hsla(jolt_theme::Color::rgba((dark >> 16) as u8, (dark >> 8) as u8, dark as u8, (dark >> 24) as u8))
-            })
+            theme
+                .editor_scheme()
+                .color(key)
+                .map(hsla)
+                .unwrap_or_else(|| hsla(jolt_theme::Color::rgba((dark >> 16) as u8, (dark >> 8) as u8, dark as u8, (dark >> 24) as u8)))
         };
         let colors = Colors {
             thumb: color("ScrollBar.Mac.thumbColor", 0x59808080),

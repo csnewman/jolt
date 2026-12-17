@@ -160,8 +160,7 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
             if !kind.matches(record) {
                 continue;
             }
-            let entry =
-                FileEntry { kind, path: record.path.clone(), status: kind.status(record), orig_path: kind.orig_path(record) };
+            let entry = FileEntry { kind, path: record.path.clone(), status: kind.status(record), orig_path: kind.orig_path(record) };
             if kind == Kind::Untracked {
                 untracked.push(entry);
             } else {
@@ -198,7 +197,12 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
 pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: &str) -> Vec<Node> {
     let entries = changes
         .iter()
-        .map(|change| FileEntry { kind: Kind::Staged, path: change.path.clone(), status: Some(change.status), orig_path: change.old_path.clone() })
+        .map(|change| FileEntry {
+            kind: Kind::Staged,
+            path: change.path.clone(),
+            status: Some(change.status),
+            orig_path: change.old_path.clone(),
+        })
         .collect();
     group(Kind::Staged, entries, module, name)
 }
@@ -206,7 +210,12 @@ pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: 
 /// A node as `ChangesBrowserNodeRenderer` draws it: a kind in bold with its count, the module
 /// with its count and its folder, a folder with its count, a file in its status color with the
 /// icon given.
-pub(crate) fn node_cell(node: &Node, file_icon: impl FnOnce(&Path) -> &'static str, row_height: f32, theme: &jolt_ui::Theme) -> ColoredCell {
+pub(crate) fn node_cell(
+    node: &Node,
+    file_icon: impl FnOnce(&Path) -> &'static str,
+    row_height: f32,
+    theme: &jolt_ui::Theme,
+) -> ColoredCell {
     let grey = window::info_foreground(theme);
     let foreground = tree::foreground(theme);
     // `FontUtil.spaceAndThinSpace`.
@@ -220,7 +229,9 @@ pub(crate) fn node_cell(node: &Node, file_icon: impl FnOnce(&Path) -> &'static s
             .append(Fragment::new(node.text.clone(), foreground))
             .append(Fragment::new(count, grey))
             .append(Fragment::new(format!("{thin_space}{}", node.text), grey)),
-        NodeId::Directory(..) => cell.icon(nodes::FOLDER).append(Fragment::new(node.text.clone(), foreground)).append(Fragment::new(count, grey)),
+        NodeId::Directory(..) => {
+            cell.icon(nodes::FOLDER).append(Fragment::new(node.text.clone(), foreground)).append(Fragment::new(count, grey))
+        }
         NodeId::File(_, _, path) => {
             let status = node.file.as_ref().and_then(|file| file.status);
             cell.icon(file_icon(path)).append(Fragment::new(node.text.clone(), crate::commit_view::status_color(status, theme)))
@@ -235,7 +246,10 @@ pub(crate) fn files_count(count: usize) -> String {
 
 /// The tree's structure for the shared tree component.
 pub(crate) fn tree_nodes(nodes: &[Node]) -> Vec<jolt_ui::tree::TreeNode<NodeId>> {
-    nodes.iter().map(|node| jolt_ui::tree::TreeNode { id: node.id.clone(), leaf: node.is_leaf(), children: tree_nodes(&node.children) }).collect()
+    nodes
+        .iter()
+        .map(|node| jolt_ui::tree::TreeNode { id: node.id.clone(), leaf: node.is_leaf(), children: tree_nodes(&node.children) })
+        .collect()
 }
 
 /// A folder while the tree is built: its sub-folders and its files.

@@ -84,20 +84,18 @@ impl Render for SafeDeleteContent {
                     .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
                     .child(self.message.clone()),
             )
-            .child(
-                div().absolute().left(px(CELL_X)).top(px(first)).child(
-                    CheckBox::new("safe-delete", SAFE_DELETE, safe_delete).on_toggle({
-                        let this = cx.weak_entity();
-                        move |checked, _, cx| {
-                            this.update(cx, |this, cx| {
-                                this.safe_delete = checked;
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                    }),
-                ),
-            )
+            .child(div().absolute().left(px(CELL_X)).top(px(first)).child(
+                CheckBox::new("safe-delete", SAFE_DELETE, safe_delete).on_toggle({
+                    let this = cx.weak_entity();
+                    move |checked, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.safe_delete = checked;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }),
+            ))
             .child(
                 // `StateRestoringCheckBox`: unselectable while safe delete is off.
                 div().absolute().left(px(CELL_X)).top(px(second)).child(
@@ -194,11 +192,11 @@ pub(crate) fn show_refactoring_error(title: &str, message: String, window: &mut 
     let content = RefactoringMessage { lines: message.lines().map(|line| SharedString::from(line.to_owned())).collect() };
     let content_size = content.preferred_size(window, cx);
     let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
+        content_border: true,
+        south_additional: None,
+        do_not_ask: None,
+        left_buttons: Vec::new(),
+        pack: None,
         title: title.to_owned().into(),
         content: cx.new(|_| content).into(),
         content_size,

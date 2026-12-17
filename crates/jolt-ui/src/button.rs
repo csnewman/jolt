@@ -321,8 +321,15 @@ impl RenderOnce for OptionButton {
             body = body.bg(fill);
         }
         let id = self.id;
-        let mut main = div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(HEIGHT));
-        let mut arrow = div().id(gpui::ElementId::Name(format!("{id:?}-arrow").into())).absolute().left(px(arrow_x)).top_0().w(px(arrow_width)).h(px(HEIGHT));
+        let mut main =
+            div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(HEIGHT));
+        let mut arrow = div()
+            .id(gpui::ElementId::Name(format!("{id:?}-arrow").into()))
+            .absolute()
+            .left(px(arrow_x))
+            .top_0()
+            .w(px(arrow_width))
+            .h(px(HEIGHT));
         if self.enabled {
             if let Some(handler) = self.on_click {
                 main = main.on_click(handler);

@@ -10,7 +10,10 @@
 
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
+use gpui::{
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Render, SharedString, Size, Styled,
+    Window, div, px, size,
+};
 use jolt_editor::{Document, Editor};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
@@ -119,7 +122,9 @@ impl StashDialog {
             Row::new(vec![message_cell]),
             Row::new(vec![
                 toggle("stash-keep-index", KEEP_INDEX, self.keep_index, |this, checked| this.keep_index = checked),
-                toggle("stash-include-untracked", INCLUDE_UNTRACKED, self.include_untracked, |this, checked| this.include_untracked = checked),
+                toggle("stash-include-untracked", INCLUDE_UNTRACKED, self.include_untracked, |this, checked| {
+                    this.include_untracked = checked
+                }),
             ]),
         ]
     }

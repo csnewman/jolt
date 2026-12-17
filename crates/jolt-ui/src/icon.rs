@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    App, DevicePixels, Global, Hsla, ImageSource, IntoElement, Pixels, RenderImage, RenderOnce, SharedString,
-    Styled, SvgSize, Window, div, img, px,
+    App, DevicePixels, Global, Hsla, ImageSource, IntoElement, Pixels, RenderImage, RenderOnce, SharedString, Styled, SvgSize, Window, div,
+    img, px,
 };
 use jolt_theme::Color;
 

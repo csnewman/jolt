@@ -10,8 +10,8 @@
 //! out the same way with the theme's radio icons.
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, px,
+    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, div, px,
 };
 
 use crate::text_metrics::java_string_width;
@@ -43,7 +43,16 @@ pub struct CheckBox {
 
 impl CheckBox {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
-        Self { id: id.into(), label: label.into(), checked, enabled: true, focused: false, radio: false, more_lines: Vec::new(), on_toggle: None }
+        Self {
+            id: id.into(),
+            label: label.into(),
+            checked,
+            enabled: true,
+            focused: false,
+            radio: false,
+            more_lines: Vec::new(),
+            on_toggle: None,
+        }
     }
 
     /// A radio button: selecting it reports `true`; a selected one does not report.
@@ -106,11 +115,8 @@ impl RenderOnce for CheckBox {
             (true, true, true) => "SelectedFocused",
         };
         let icon = format!("dark/{base}{state}.svg");
-        let color = if self.enabled {
-            theme.color_or("CheckBox.foreground", 0xD1D3D9)
-        } else {
-            theme.color_or("CheckBox.disabledText", 0x4C4F56)
-        };
+        let color =
+            if self.enabled { theme.color_or("CheckBox.foreground", 0xD1D3D9) } else { theme.color_or("CheckBox.disabledText", 0x4C4F56) };
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         // `DarculaCheckBoxUI`: multi-line text goes at the icon's top (`verticalTextPosition TOP`),
         // and the two are centered in the box less its insets, which the text fills; one line is

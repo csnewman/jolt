@@ -305,7 +305,9 @@ fn merged(result: Result<(), UpdateFailure>) -> UpdateOutcome {
     match result {
         Ok(()) => UpdateOutcome::new(UpdateResult::Success),
         Err(UpdateFailure::Conflicts) => UpdateOutcome::new(UpdateResult::Incomplete).with(unresolved("Cannot complete update", "")),
-        Err(failure) => UpdateOutcome::new(UpdateResult::Error).with(failure_notification(failure, "Merge", "Merge Error", "git.merge.error")),
+        Err(failure) => {
+            UpdateOutcome::new(UpdateResult::Error).with(failure_notification(failure, "Merge", "Merge Error", "git.merge.error"))
+        }
     }
 }
 
@@ -317,9 +319,12 @@ fn rebased(result: Result<(), UpdateFailure>) -> UpdateOutcome {
             "Cannot continue rebase",
             "Then you may <b>continue rebase</b>. <br/> You also may <b>abort rebase</b> to restore the original branch and stop rebasing.",
         )),
-        Err(failure) => {
-            UpdateOutcome::new(UpdateResult::Error).with(failure_notification(failure, "Rebase", "Rebase Error", "git.rebase.update.project.error"))
-        }
+        Err(failure) => UpdateOutcome::new(UpdateResult::Error).with(failure_notification(
+            failure,
+            "Rebase",
+            "Rebase Error",
+            "git.rebase.update.project.error",
+        )),
     }
 }
 
@@ -345,7 +350,8 @@ fn failure_notification(failure: UpdateFailure, operation: &str, error_title: &s
             NotificationType::Error,
         ),
         UpdateFailure::Error(error) => {
-            let content = if operation == "Rebase" { format!("Could not proceed with rebase. {}", escape_html(&error)) } else { escape_html(&error) };
+            let content =
+                if operation == "Rebase" { format!("Could not proceed with rebase. {}", escape_html(&error)) } else { escape_html(&error) };
             notification(IMPORTANT, display_id, error_title, content, NotificationType::Error)
         }
         UpdateFailure::Conflicts => unresolved("Cannot complete update", ""),

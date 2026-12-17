@@ -33,11 +33,7 @@ impl Color {
     /// Parses `#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA`. The `#` may also be `0x` or absent.
     /// Port of `ColorHexUtil.fromHexOrNull`.
     pub fn from_hex(text: &str) -> Option<Self> {
-        let digits = text
-            .strip_prefix('#')
-            .or_else(|| text.strip_prefix("0x"))
-            .unwrap_or(text)
-            .as_bytes();
+        let digits = text.strip_prefix('#').or_else(|| text.strip_prefix("0x")).unwrap_or(text).as_bytes();
         let nibble = |i: usize| -> Option<u8> { (digits[i] as char).to_digit(16).map(|d| d as u8) };
         let one = |i: usize| nibble(i).map(|d| d * 17);
         let two = |i: usize| Some(nibble(i)? * 16 + nibble(i + 1)?);
@@ -72,15 +68,8 @@ impl Color {
         if out_a <= 0.0 {
             return Color::TRANSPARENT;
         }
-        let mix = |f: u8, b: u8| -> u8 {
-            ((f as f32 * fa + b as f32 * ba * (1.0 - fa)) / out_a).round() as u8
-        };
-        Color::rgba(
-            mix(self.r, background.r),
-            mix(self.g, background.g),
-            mix(self.b, background.b),
-            (out_a * 255.0).round() as u8,
-        )
+        let mix = |f: u8, b: u8| -> u8 { ((f as f32 * fa + b as f32 * ba * (1.0 - fa)) / out_a).round() as u8 };
+        Color::rgba(mix(self.r, background.r), mix(self.g, background.g), mix(self.b, background.b), (out_a * 255.0).round() as u8)
     }
 }
 

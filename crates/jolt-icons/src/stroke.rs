@@ -13,13 +13,12 @@ use crate::patch::map_colors;
 
 /// Stroke colors of New UI icons, light and dark, replaced by the result color.
 const STROKE_COLORS: &[&str] = &[
-    "black", "#000000", "white", "#ffffff", "#818594", "#6c707e", "#3574f0", "#5fb865", "#e35252", "#eb7171",
-    "#e3ae4d", "#fcc75b", "#f28c35", "#955ae0", "#a8adbd", "#ced0d6",
+    "black", "#000000", "white", "#ffffff", "#818594", "#6c707e", "#3574f0", "#5fb865", "#e35252", "#eb7171", "#e3ae4d", "#fcc75b",
+    "#f28c35", "#955ae0", "#a8adbd", "#ced0d6",
 ];
 
 /// Fill colors of light icons, removed.
-const BACKGROUND_COLORS: &[&str] =
-    &["#ebecf0", "#e7effd", "#dff2e0", "#f2fcf3", "#ffe8e8", "#fff5f5", "#fff8e3", "#fff4eb", "#eee0ff"];
+const BACKGROUND_COLORS: &[&str] = &["#ebecf0", "#e7effd", "#dff2e0", "#f2fcf3", "#ffe8e8", "#fff5f5", "#fff8e3", "#fff4eb", "#eee0ff"];
 
 /// The stroke version of the icon at `path` in `color`: its hand-authored `_stroke` variant with
 /// its white placeholder strokes recolored, or else the icon itself with its stroke colors

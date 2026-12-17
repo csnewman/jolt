@@ -12,13 +12,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
+    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 
-use crate::title_panel::TitlePanel;
 use crate::popup_menu::{fit, popup_frame};
 use crate::text_metrics::java_string_width;
+use crate::title_panel::TitlePanel;
 use crate::{ActiveTheme, FontMetrics, icon};
 
 /// `List.rowHeight`, each row fixed at it (`configListRendererFixedHeight`).
@@ -62,7 +62,16 @@ pub struct ListItem {
 
 impl ListItem {
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), shortcut: None, icon: None, enabled: true, column: None, selected_icon: None, submenu: false }
+        Self {
+            id: id.into(),
+            text: text.into(),
+            shortcut: None,
+            icon: None,
+            enabled: true,
+            column: None,
+            selected_icon: None,
+            submenu: false,
+        }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -215,8 +224,13 @@ impl ListPopup {
 
     /// The next selectable row down or up, wrapping (`ListScrollingUtil.moveDown`/`moveUp`).
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        let selectable: Vec<usize> =
-            self.entries.iter().enumerate().filter(|(_, entry)| matches!(entry, ListEntry::Item(item) if item.enabled)).map(|(i, _)| i).collect();
+        let selectable: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry, ListEntry::Item(item) if item.enabled))
+            .map(|(i, _)| i)
+            .collect();
         if selectable.is_empty() {
             return;
         }
@@ -241,7 +255,12 @@ impl ListPopup {
             }
             "escape" => cx.emit(ListPopupEvent::Dismissed),
             // `WizardPopup`'s Right: the selected item's next step.
-            "right" if self.selected.and_then(|index| self.entries.get(index)).is_some_and(|entry| matches!(entry, ListEntry::Item(item) if item.submenu)) => {
+            "right"
+                if self
+                    .selected
+                    .and_then(|index| self.entries.get(index))
+                    .is_some_and(|entry| matches!(entry, ListEntry::Item(item) if item.submenu)) =>
+            {
                 if let Some(index) = self.selected {
                     self.choose(index, cx);
                 }
@@ -310,7 +329,10 @@ impl ListPopup {
                         _ => width_of(&item.text, &font),
                     };
                     Some(
-                        SELECTION_INSET + INNER_INSET + self.icon_room() + text
+                        SELECTION_INSET
+                            + INNER_INSET
+                            + self.icon_room()
+                            + text
                             + item.shortcut.as_ref().map_or(0., |shortcut| width_of(shortcut, &font))
                             + next_step_width(item)
                             + right_border
@@ -383,13 +405,7 @@ impl Render for ListPopup {
                     .h(px(separator_height))
                     .w(px(width))
                     .child(
-                        div()
-                            .absolute()
-                            .left(px(separator_x))
-                            .top(px(separator_y))
-                            .w(px(width - 2. * separator_x))
-                            .h(px(1.))
-                            .bg(separator),
+                        div().absolute().left(px(separator_x)).top(px(separator_y)).w(px(width - 2. * separator_x)).h(px(1.)).bg(separator),
                     )
                     .into_any_element(),
                 ListEntry::Item(item) => {
@@ -420,13 +436,15 @@ impl Render for ListPopup {
                                     .bg(selection),
                             )
                         })
-                        .children(if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }.map(|path| {
-                            div()
-                                .absolute()
-                                .left(px(content_x))
-                                .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
-                                .child(icon(path).disabled(!item.enabled))
-                        }))
+                        .children(if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }.map(
+                            |path| {
+                                div()
+                                    .absolute()
+                                    .left(px(content_x))
+                                    .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
+                                    .child(icon(path).disabled(!item.enabled))
+                            },
+                        ))
                         .child(text(item.text.clone(), text_x, color))
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
                         // where the description's padding ends: an offset from the renderer's own

@@ -91,13 +91,14 @@ impl GutterLayout {
 
     pub fn without_line_numbers(annotations: Annotations) -> Self {
         let area = annotations.area_width();
-        let width = area
-            + ICONS_AREA_WIDTH
-            + GAP_AFTER_ICONS
-            + FOLDING_AREA_WIDTH
-            + EXTRA_RIGHT_FREE_PAINTERS
-            + LAST_GAP;
-        Self { annotations_width: annotations.width, line_numbers_x: area, line_numbers_width: 0., width, separator_x: width - SEPARATOR_INSET }
+        let width = area + ICONS_AREA_WIDTH + GAP_AFTER_ICONS + FOLDING_AREA_WIDTH + EXTRA_RIGHT_FREE_PAINTERS + LAST_GAP;
+        Self {
+            annotations_width: annotations.width,
+            line_numbers_x: area,
+            line_numbers_width: 0.,
+            width,
+            separator_x: width - SEPARATOR_INSET,
+        }
     }
 }
 

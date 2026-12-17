@@ -34,7 +34,14 @@ pub struct MenuPresentation {
 /// The presentation of an action the workbench runs, or none for one it doesn't know.
 pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
     let context = cx.try_global::<MainMenuContext>()?.context.clone()?;
-    let mut item = MenuItem { id: id.to_owned().into(), text: text.to_owned().into(), shortcut: None, enabled: false, icon: MenuIcon::None, submenu: None };
+    let mut item = MenuItem {
+        id: id.to_owned().into(),
+        text: text.to_owned().into(),
+        shortcut: None,
+        enabled: false,
+        icon: MenuIcon::None,
+        submenu: None,
+    };
     let visible = crate::context_menus::present_main_menu(&mut item, &context)?;
     Some(MenuPresentation { visible, enabled: item.enabled, text: item.text.to_string() })
 }

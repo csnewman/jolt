@@ -124,7 +124,9 @@ impl Document {
 pub enum Opened {
     Text(Arc<Document>),
     /// Larger than [`CONTENT_LOAD_LIMIT`]: shown by the large-file viewer, not yet ported.
-    TooLarge { size: u64 },
+    TooLarge {
+        size: u64,
+    },
     /// Not valid UTF-8.
     Binary,
     Error(String),

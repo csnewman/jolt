@@ -6,8 +6,7 @@
 //! reach the editor; the other options are kept for when Jolt has them.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
-    px,
+    App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use jolt_editor::EditorSettings;
 use jolt_editor::settings::BLINK_PERIOD_RANGE;
@@ -96,8 +95,18 @@ macro_rules! json_fields {
 }
 
 json_fields!(
-    smooth_blink, block_caret, full_line_height_caret, smooth_caret_movement, method_separators, indent_guides,
-    highlight_occurrences, hugging, whitespaces, leading_whitespaces, inner_whitespaces, trailing_whitespaces,
+    smooth_blink,
+    block_caret,
+    full_line_height_caret,
+    smooth_caret_movement,
+    method_separators,
+    indent_guides,
+    highlight_occurrences,
+    hugging,
+    whitespaces,
+    leading_whitespaces,
+    inner_whitespaces,
+    trailing_whitespaces,
     selection_whitespaces
 );
 
@@ -186,7 +195,16 @@ impl EditorAppearancePage {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn checkbox(&self, id: &'static str, key: &str, checked: bool, enabled: bool, set: fn(&mut Self, bool), window: &Window, cx: &mut Context<Self>) -> Cell {
+    fn checkbox(
+        &self,
+        id: &'static str,
+        key: &str,
+        checked: bool,
+        enabled: bool,
+        set: fn(&mut Self, bool),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Cell {
         let text = message(APPLICATION, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
@@ -211,36 +229,179 @@ impl Render for EditorAppearancePage {
         let rows = vec![
             Row::group(message(IDE, "title.caret", cx)),
             Row::new(vec![
-                self.checkbox("blink", "checkbox.caret.blinking.ms", s.blink_caret, true, |p, v| p.settings.blink_caret = v, window, cx).gap(SMALL_GAP),
+                self.checkbox("blink", "checkbox.caret.blinking.ms", s.blink_caret, true, |p, v| p.settings.blink_caret = v, window, cx)
+                    .gap(SMALL_GAP),
                 Cell::field(BorderedField::new(self.period.clone(), period_width), period_width),
             ])
             .indent(1),
-            Row::new(vec![self.checkbox("smooth-blink", "checkbox.smooth.caret.blinking", o.smooth_blink, s.blink_caret, |p, v| p.options.smooth_blink = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("block-caret", "checkbox.use.block.caret", o.block_caret, true, |p, v| p.options.block_caret = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("full-height-caret", "checkbox.use.full.line.height.caret", o.full_line_height_caret, true, |p, v| p.options.full_line_height_caret = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox(
+                "smooth-blink",
+                "checkbox.smooth.caret.blinking",
+                o.smooth_blink,
+                s.blink_caret,
+                |p, v| p.options.smooth_blink = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "block-caret",
+                "checkbox.use.block.caret",
+                o.block_caret,
+                true,
+                |p, v| p.options.block_caret = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "full-height-caret",
+                "checkbox.use.full.line.height.caret",
+                o.full_line_height_caret,
+                true,
+                |p, v| p.options.full_line_height_caret = v,
+                window,
+                cx,
+            )])
+            .indent(1),
             Row::new(vec![
-                self.checkbox("smooth-caret", "checkbox.use.animated.caret", o.smooth_caret_movement, true, |p, v| p.options.smooth_caret_movement = v, window, cx),
+                self.checkbox(
+                    "smooth-caret",
+                    "checkbox.use.animated.caret",
+                    o.smooth_caret_movement,
+                    true,
+                    |p, v| p.options.smooth_caret_movement = v,
+                    window,
+                    cx,
+                ),
                 Cell::combo(self.easing.clone(), easing_width).searchable_items(super::appearance::items(&self.easing, cx)),
             ])
             .indent(1),
             Row::group(message(IDE, "title.code.structure", cx)),
-            Row::new(vec![self.checkbox("right-margin", "checkbox.right.margin", s.right_margin, true, |p, v| p.settings.right_margin = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox(
+                "right-margin",
+                "checkbox.right.margin",
+                s.right_margin,
+                true,
+                |p, v| p.settings.right_margin = v,
+                window,
+                cx,
+            )])
+            .indent(1),
             Row::new(vec![
-                self.checkbox("line-numbers", "checkbox.show.line.numbers", s.line_numbers, true, |p, v| p.settings.line_numbers = v, window, cx),
+                self.checkbox(
+                    "line-numbers",
+                    "checkbox.show.line.numbers",
+                    s.line_numbers,
+                    true,
+                    |p, v| p.settings.line_numbers = v,
+                    window,
+                    cx,
+                ),
                 Cell::combo(self.numeration.clone(), numeration_width).searchable_items(super::appearance::items(&self.numeration, cx)),
             ])
             .indent(1),
-            Row::new(vec![self.checkbox("method-separators", "checkbox.show.method.separators", o.method_separators, true, |p, v| p.options.method_separators = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("indent-guides", "checkbox.show.indent.guides", o.indent_guides, true, |p, v| p.options.indent_guides = v, window, cx)]).indent(1),
+            Row::new(vec![self.checkbox(
+                "method-separators",
+                "checkbox.show.method.separators",
+                o.method_separators,
+                true,
+                |p, v| p.options.method_separators = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "indent-guides",
+                "checkbox.show.indent.guides",
+                o.indent_guides,
+                true,
+                |p, v| p.options.indent_guides = v,
+                window,
+                cx,
+            )])
+            .indent(1),
             Row::group(message(IDE, "title.presentation", cx)),
-            Row::new(vec![self.checkbox("occurrences", "checkbox.highlight.selection.occurrences", o.highlight_occurrences, true, |p, v| p.options.highlight_occurrences = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("rounded", "checkbox.use.rounded.corners", s.rounded_highlighting, true, |p, v| p.settings.rounded_highlighting = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("hugging", "checkbox.end.highlighting.at.text.end", o.hugging, true, |p, v| p.options.hugging = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("whitespaces", "checkbox.show.whitespaces", o.whitespaces, true, |p, v| p.options.whitespaces = v, window, cx)]).indent(1),
-            Row::new(vec![self.checkbox("leading", "checkbox.show.leading.whitespaces", o.leading_whitespaces, o.whitespaces, |p, v| p.options.leading_whitespaces = v, window, cx)]).indent(2),
-            Row::new(vec![self.checkbox("inner", "checkbox.show.inner.whitespaces", o.inner_whitespaces, o.whitespaces, |p, v| p.options.inner_whitespaces = v, window, cx)]).indent(2),
-            Row::new(vec![self.checkbox("trailing", "checkbox.show.trailing.whitespaces", o.trailing_whitespaces, o.whitespaces, |p, v| p.options.trailing_whitespaces = v, window, cx)]).indent(2),
-            Row::new(vec![self.checkbox("selection-ws", "checkbox.show.selection.whitespaces", o.selection_whitespaces, o.whitespaces, |p, v| p.options.selection_whitespaces = v, window, cx)]).indent(2),
+            Row::new(vec![self.checkbox(
+                "occurrences",
+                "checkbox.highlight.selection.occurrences",
+                o.highlight_occurrences,
+                true,
+                |p, v| p.options.highlight_occurrences = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "rounded",
+                "checkbox.use.rounded.corners",
+                s.rounded_highlighting,
+                true,
+                |p, v| p.settings.rounded_highlighting = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "hugging",
+                "checkbox.end.highlighting.at.text.end",
+                o.hugging,
+                true,
+                |p, v| p.options.hugging = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "whitespaces",
+                "checkbox.show.whitespaces",
+                o.whitespaces,
+                true,
+                |p, v| p.options.whitespaces = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "leading",
+                "checkbox.show.leading.whitespaces",
+                o.leading_whitespaces,
+                o.whitespaces,
+                |p, v| p.options.leading_whitespaces = v,
+                window,
+                cx,
+            )])
+            .indent(2),
+            Row::new(vec![self.checkbox(
+                "inner",
+                "checkbox.show.inner.whitespaces",
+                o.inner_whitespaces,
+                o.whitespaces,
+                |p, v| p.options.inner_whitespaces = v,
+                window,
+                cx,
+            )])
+            .indent(2),
+            Row::new(vec![self.checkbox(
+                "trailing",
+                "checkbox.show.trailing.whitespaces",
+                o.trailing_whitespaces,
+                o.whitespaces,
+                |p, v| p.options.trailing_whitespaces = v,
+                window,
+                cx,
+            )])
+            .indent(2),
+            Row::new(vec![self.checkbox(
+                "selection-ws",
+                "checkbox.show.selection.whitespaces",
+                o.selection_whitespaces,
+                o.whitespaces,
+                |p, v| p.options.selection_whitespaces = v,
+                window,
+                cx,
+            )])
+            .indent(2),
         ];
         let (form, width, height) = layout(rows, Some(self.width), window, cx);
         if width != self.preferred_width {

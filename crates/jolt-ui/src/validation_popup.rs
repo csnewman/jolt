@@ -79,10 +79,7 @@ impl ValidationPopup {
     ) -> gpui::Task<anyhow::Result<WindowHandle<Self>>> {
         let (lines, width, height) = layout(message, warning, parent, cx);
         let parent_origin = parent.bounds().origin;
-        let position = point(
-            parent_origin.x + origin.x + px(OFFSET_X),
-            parent_origin.y + origin.y + px(top_inset - GAP_ABOVE - height),
-        );
+        let position = point(parent_origin.x + origin.x + px(OFFSET_X), parent_origin.y + origin.y + px(top_inset - GAP_ABOVE - height));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(position, size(px(width), px(height))))),
             titlebar: None,
@@ -169,7 +166,9 @@ impl ValidationTooltip {
                 old.update(cx, |_, window, _| window.remove_window()).ok();
             }
             let Some((message, warning)) = wanted.clone() else { return };
-            let Ok(task) = cx.update_window(parent, |_, window, cx| ValidationPopup::open(&message, warning, origin, top_inset, window, cx)) else {
+            let Ok(task) =
+                cx.update_window(parent, |_, window, cx| ValidationPopup::open(&message, warning, origin, top_inset, window, cx))
+            else {
                 return;
             };
             cx.spawn(async move |cx| {

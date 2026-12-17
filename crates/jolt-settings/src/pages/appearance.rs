@@ -10,8 +10,8 @@
 //! uses them.
 
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Window, div, px,
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Window, div, px,
 };
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
@@ -255,7 +255,8 @@ impl AppearancePage {
         let size_index = FONT_SIZES.iter().position(|size| *size == custom.size.as_ref()).unwrap_or(5);
         // `fontSizeComboBox`: editable, over `UIUtil.getStandardFontSizes`.
         let font_size = cx.new(|cx| {
-            let mut combo = ComboBox::editable(FONT_SIZES.iter().map(|size| SharedString::from(*size)).collect(), FONT_SIZES[size_index], cx);
+            let mut combo =
+                ComboBox::editable(FONT_SIZES.iter().map(|size| SharedString::from(*size)).collect(), FONT_SIZES[size_index], cx);
             combo.set_width(92.);
             combo.set_enabled(custom.enabled, cx);
             combo
@@ -315,8 +316,8 @@ impl AppearancePage {
         let theme = cx.theme();
         let custom = self.custom(cx);
         let current = CustomFont::current(theme);
-        let font_modified = custom.enabled != current.enabled
-            || (custom.enabled && (custom.family != current.family || custom.size != current.size));
+        let font_modified =
+            custom.enabled != current.enabled || (custom.enabled && (custom.family != current.family || custom.size != current.size));
         let sync = crate::theme_sync::ThemeSync::get(cx);
         (!self.sync && self.theme_id(cx) != theme.id())
             || self.sync != sync.enabled
@@ -367,7 +368,15 @@ impl AppearancePage {
         cx.notify();
     }
 
-    fn checkbox(&self, id: &'static str, key: &str, value: bool, set: fn(&mut AppearanceOptions, bool), window: &Window, cx: &mut Context<Self>) -> Cell {
+    fn checkbox(
+        &self,
+        id: &'static str,
+        key: &str,
+        value: bool,
+        set: fn(&mut AppearanceOptions, bool),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Cell {
         // The mnemonic options' texts are in `KeyMapBundle`.
         let bundle = if key.starts_with("enable.mnemonic") { "messages.KeyMapBundle" } else { IDE };
         let text = message(bundle, key, cx);
@@ -469,7 +478,14 @@ impl Render for AppearancePage {
             vec![
                 Row::new(vec![self.checkbox("compact", "checkbox.compact.mode", o.compact_mode, |o, v| o.compact_mode = v, window, cx)]),
                 Row::comment(message(IDE, "checkbox.compact.mode.description", cx), true),
-                Row::new(vec![self.checkbox("full-path", "checkbox.full.paths.in.window.header", o.full_path_in_title, |o, v| o.full_path_in_title = v, window, cx)]),
+                Row::new(vec![self.checkbox(
+                    "full-path",
+                    "checkbox.full.paths.in.window.header",
+                    o.full_path_in_title,
+                    |o, v| o.full_path_in_title = v,
+                    window,
+                    cx,
+                )]),
                 Row::new(vec![self.checkbox(
                     "project-colors",
                     "checkbox.use.solution.colors.in.main.toolbar",
@@ -479,33 +495,119 @@ impl Render for AppearancePage {
                     cx,
                 )]),
                 Row::comment("Distinguish projects with different\ntoolbar colors at a glance.", true),
-                Row::new(vec![self.checkbox("keep-popups", "checkbox.keep.popups.for.toggles", o.keep_popups_for_toggles, |o, v| o.keep_popups_for_toggles = v, window, cx)]),
+                Row::new(vec![self.checkbox(
+                    "keep-popups",
+                    "checkbox.keep.popups.for.toggles",
+                    o.keep_popups_for_toggles,
+                    |o, v| o.keep_popups_for_toggles = v,
+                    window,
+                    cx,
+                )]),
             ],
-            vec![Row::new(vec![self.checkbox("indent-guides", "checkbox.show.tree.indent.guides", o.indent_guides, |o, v| o.indent_guides = v, window, cx)])],
+            vec![Row::new(vec![self.checkbox(
+                "indent-guides",
+                "checkbox.show.tree.indent.guides",
+                o.indent_guides,
+                |o, v| o.indent_guides = v,
+                window,
+                cx,
+            )])],
             vec![
-                Row::new(vec![self.checkbox("tw-bars", "checkbox.show.tool.window.bars", o.tool_window_bars, |o, v| o.tool_window_bars = v, window, cx)]),
-                Row::new(vec![self.checkbox("tw-names", "checkbox.show.tool.window.names", o.tool_window_names, |o, v| o.tool_window_names = v, window, cx)]),
-                Row::new(vec![self.checkbox("tw-left", "checkbox.left.toolwindow.layout", o.left_layout, |o, v| o.left_layout = v, window, cx)]),
-                Row::new(vec![self.checkbox("tw-right", "checkbox.right.toolwindow.layout", o.right_layout, |o, v| o.right_layout = v, window, cx)]),
+                Row::new(vec![self.checkbox(
+                    "tw-bars",
+                    "checkbox.show.tool.window.bars",
+                    o.tool_window_bars,
+                    |o, v| o.tool_window_bars = v,
+                    window,
+                    cx,
+                )]),
+                Row::new(vec![self.checkbox(
+                    "tw-names",
+                    "checkbox.show.tool.window.names",
+                    o.tool_window_names,
+                    |o, v| o.tool_window_names = v,
+                    window,
+                    cx,
+                )]),
+                Row::new(vec![self.checkbox(
+                    "tw-left",
+                    "checkbox.left.toolwindow.layout",
+                    o.left_layout,
+                    |o, v| o.left_layout = v,
+                    window,
+                    cx,
+                )]),
+                Row::new(vec![self.checkbox(
+                    "tw-right",
+                    "checkbox.right.toolwindow.layout",
+                    o.right_layout,
+                    |o, v| o.right_layout = v,
+                    window,
+                    cx,
+                )]),
                 Row::new(vec![
-                    self.checkbox("tw-wide", "checkbox.widescreen.tool.window.layout", o.widescreen_layout, |o, v| o.widescreen_layout = v, window, cx).gap(SMALL_GAP),
+                    self.checkbox(
+                        "tw-wide",
+                        "checkbox.widescreen.tool.window.layout",
+                        o.widescreen_layout,
+                        |o, v| o.widescreen_layout = v,
+                        window,
+                        cx,
+                    )
+                    .gap(SMALL_GAP),
                     Cell::icon(context_help()),
                 ]),
-                Row::new(vec![self.checkbox("tw-sizes", "checkbox.remember.size.for.each.tool.window", o.remember_sizes, |o, v| o.remember_sizes = v, window, cx)]),
+                Row::new(vec![self.checkbox(
+                    "tw-sizes",
+                    "checkbox.remember.size.for.each.tool.window",
+                    o.remember_sizes,
+                    |o, v| o.remember_sizes = v,
+                    window,
+                    cx,
+                )]),
             ],
         ];
         let right_column: Vec<Vec<Row>> = vec![
             vec![
                 Row::new(vec![self.checkbox("dnd", "dnd.with.alt.pressed.only", o.dnd_with_alt, |o, v| o.dnd_with_alt = v, window, cx)]),
                 Row::new(vec![
-                    self.checkbox("smooth", "checkbox.smooth.scrolling", o.smooth_scrolling, |o, v| o.smooth_scrolling = v, window, cx).gap(SMALL_GAP),
+                    self.checkbox("smooth", "checkbox.smooth.scrolling", o.smooth_scrolling, |o, v| o.smooth_scrolling = v, window, cx)
+                        .gap(SMALL_GAP),
                     Cell::icon(context_help()),
                 ]),
-                Row::new(vec![self.checkbox("mnemonics-controls", "enable.mnemonic.in.controls.check.box", o.mnemonics_in_controls, |o, v| o.mnemonics_in_controls = v, window, cx)]),
-                Row::new(vec![self.checkbox("mnemonics-menu", "enable.mnemonic.in.menu.check.box", o.mnemonics_in_menu, |o, v| o.mnemonics_in_menu = v, window, cx)]),
-                Row::new(vec![self.checkbox("menu-icons", "checkbox.show.icons.in.menu.items", o.icons_in_menus, |o, v| o.icons_in_menus = v, window, cx)]),
+                Row::new(vec![self.checkbox(
+                    "mnemonics-controls",
+                    "enable.mnemonic.in.controls.check.box",
+                    o.mnemonics_in_controls,
+                    |o, v| o.mnemonics_in_controls = v,
+                    window,
+                    cx,
+                )]),
+                Row::new(vec![self.checkbox(
+                    "mnemonics-menu",
+                    "enable.mnemonic.in.menu.check.box",
+                    o.mnemonics_in_menu,
+                    |o, v| o.mnemonics_in_menu = v,
+                    window,
+                    cx,
+                )]),
+                Row::new(vec![self.checkbox(
+                    "menu-icons",
+                    "checkbox.show.icons.in.menu.items",
+                    o.icons_in_menus,
+                    |o, v| o.icons_in_menus = v,
+                    window,
+                    cx,
+                )]),
             ],
-            vec![Row::new(vec![self.checkbox("smaller-indents", "checkbox.compact.tree.indents", o.smaller_indents, |o, v| o.smaller_indents = v, window, cx)])],
+            vec![Row::new(vec![self.checkbox(
+                "smaller-indents",
+                "checkbox.compact.tree.indents",
+                o.smaller_indents,
+                |o, v| o.smaller_indents = v,
+                window,
+                cx,
+            )])],
             vec![],
         ];
         let mut columns: Vec<(Cell, Cell)> = left_column
@@ -562,22 +664,29 @@ impl Render for AppearancePage {
             .top_gap(SMALL_ROW_GAP),
             Row::group(message(IDE, "group.ui.options", cx)),
             columns.next().expect("UI options"),
-            Row::new(vec![
-                Cell::field(Button::new("background-image", background.clone()), background_width).searchable(background),
-            ])
-            .indent(1),
+            Row::new(vec![Cell::field(Button::new("background-image", background.clone()), background_width).searchable(background)])
+                .indent(1),
             Row::group("Tree Views"),
             columns.next().expect("tree views"),
             Row::group(message(IDE, "group.window.options", cx)),
             columns.next().expect("tool windows"),
             Row::group(message(IDE, "group.presentation.mode", cx)),
-            Row::labeled(message(IDE, "presentation.mode.ide.scale", cx), vec![Cell::combo(self.zoom.clone(), zoom_width).searchable_items(items(&self.zoom, cx))]).indent(1),
+            Row::labeled(
+                message(IDE, "presentation.mode.ide.scale", cx),
+                vec![Cell::combo(self.zoom.clone(), zoom_width).searchable_items(items(&self.zoom, cx))],
+            )
+            .indent(1),
             Row::group(message(IDE, "group.antialiasing.mode", cx)),
-            Row::labeled(message(IDE, "label.text.antialiasing.scope.ide", cx), vec![
-                Cell::combo(self.antialiasing_ide.clone(), aa_width).gap(COLUMNS_GAP).searchable_items(items(&self.antialiasing_ide, cx)),
-                Cell::label(message(IDE, "label.text.antialiasing.scope.editor", cx), window, cx),
-                Cell::combo(self.antialiasing_editor.clone(), aa_width).searchable_items(items(&self.antialiasing_editor, cx)),
-            ])
+            Row::labeled(
+                message(IDE, "label.text.antialiasing.scope.ide", cx),
+                vec![
+                    Cell::combo(self.antialiasing_ide.clone(), aa_width)
+                        .gap(COLUMNS_GAP)
+                        .searchable_items(items(&self.antialiasing_ide, cx)),
+                    Cell::label(message(IDE, "label.text.antialiasing.scope.editor", cx), window, cx),
+                    Cell::combo(self.antialiasing_editor.clone(), aa_width).searchable_items(items(&self.antialiasing_editor, cx)),
+                ],
+            )
             .indent(1),
         ];
         let (form, width, height) = layout(rows, Some(fill), window, cx);

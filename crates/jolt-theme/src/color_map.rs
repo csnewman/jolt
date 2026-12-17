@@ -75,12 +75,7 @@ pub(crate) fn initialize_named_colors(raw: &IndexMap<String, ColorValue>) -> Has
 }
 
 /// Follows a chain of named references of any length. Port of `resolveColorByChain`.
-fn resolve_color_by_chain(
-    key: &str,
-    name: &str,
-    raw: &IndexMap<String, ColorValue>,
-    colors: &HashMap<String, Color>,
-) -> Option<Color> {
+fn resolve_color_by_chain(key: &str, name: &str, raw: &IndexMap<String, ColorValue>, colors: &HashMap<String, Color>) -> Option<Color> {
     let mut current = name;
     // A chain cannot be longer than the number of colors unless it is cyclic.
     for _ in 0..raw.len() {
@@ -105,21 +100,13 @@ mod tests {
     use super::*;
 
     fn raw(entries: &[(&str, &str)]) -> IndexMap<String, ColorValue> {
-        let object: Map<String, Json> = entries
-            .iter()
-            .map(|(k, v)| (k.to_string(), Json::String(v.to_string())))
-            .collect();
+        let object: Map<String, Json> = entries.iter().map(|(k, v)| (k.to_string(), Json::String(v.to_string()))).collect();
         read_color_map(&object)
     }
 
     #[test]
     fn resolves_chains() {
-        let colors = initialize_named_colors(&raw(&[
-            ("a", "b"),
-            ("b", "c"),
-            ("c", "#010203"),
-            ("missing", "nowhere"),
-        ]));
+        let colors = initialize_named_colors(&raw(&[("a", "b"), ("b", "c"), ("c", "#010203"), ("missing", "nowhere")]));
         assert_eq!(colors["a"], Color::rgb(1, 2, 3));
         assert_eq!(colors["missing"], Color::TRANSPARENT);
     }

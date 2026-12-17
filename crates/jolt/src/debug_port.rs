@@ -19,8 +19,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui::{
-    App, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window, point, px,
+    App, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, ScrollSource, TouchPhase, Window, point, px,
 };
 
 type Request = (String, mpsc::Sender<String>);
@@ -150,8 +150,7 @@ impl State {
                     }
                     if command != "down" {
                         self.pressed = None;
-                        let event =
-                            MouseUpEvent {
+                        let event = MouseUpEvent {
                             button: MouseButton::Left,
                             position,
                             modifiers: Modifiers::default(),
@@ -254,7 +253,13 @@ impl State {
                     let width = jolt_ui::text_metrics::java_string_width(&text, &font, size, window);
                     let chars: Vec<String> = text
                         .chars()
-                        .map(|ch| format!("U+{:04X}={}", ch as u32, f32::from(jolt_ui::text_metrics::java_string_width(&ch.to_string(), &font, size, window))))
+                        .map(|ch| {
+                            format!(
+                                "U+{:04X}={}",
+                                ch as u32,
+                                f32::from(jolt_ui::text_metrics::java_string_width(&ch.to_string(), &font, size, window))
+                            )
+                        })
                         .collect();
                     return Ok(format!("width={} {}", f32::from(width), chars.join(" ")));
                 }

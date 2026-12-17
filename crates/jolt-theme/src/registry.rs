@@ -59,11 +59,7 @@ pub const BUNDLED_THEMES: &[BundledTheme] = &[
     BundledTheme { id: HIGH_CONTRAST_ID, json: include_str!("../themes/HighContrast.theme.json"), target_ui: TargetUi::Unspecified },
     BundledTheme { id: ISLANDS_DARK_ID, json: include_str!("../themes/ManyIslandsDark.theme.json"), target_ui: TargetUi::Islands },
     BundledTheme { id: ISLANDS_LIGHT_ID, json: include_str!("../themes/ManyIslandsLight.theme.json"), target_ui: TargetUi::Islands },
-    BundledTheme {
-        id: ISLANDS_DARCULA_ID,
-        json: include_str!("../themes/ManyIslandsDarcula.theme.json"),
-        target_ui: TargetUi::Islands,
-    },
+    BundledTheme { id: ISLANDS_DARCULA_ID, json: include_str!("../themes/ManyIslandsDarcula.theme.json"), target_ui: TargetUi::Islands },
 ];
 
 /// A theme the theme lists show: its id and name.

@@ -160,8 +160,23 @@ fn project_cell(row: &jolt_ui::tree::TreeRow<PathBuf>, root: &Path, location: &g
 
 /// File names IntelliJ hides by default (`FileTypeManagerImpl.DEFAULT_IGNORED`).
 const IGNORED: &[&str] = &[
-    "*.pyc", "*.pyo", "*.rbc", "*.yarb", "*~", ".DS_Store", ".git", ".hg", ".mypy_cache", ".pytest_cache",
-    ".ruff_cache", ".svn", "CVS", "__pycache__", "_svn", "vssver.scc", "vssver2.scc",
+    "*.pyc",
+    "*.pyo",
+    "*.rbc",
+    "*.yarb",
+    "*~",
+    ".DS_Store",
+    ".git",
+    ".hg",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".svn",
+    "CVS",
+    "__pycache__",
+    "_svn",
+    "vssver.scc",
+    "vssver2.scc",
 ];
 
 pub(crate) fn is_ignored(name: &str) -> bool {
@@ -178,14 +193,11 @@ fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
         .filter_map(Result::ok)
         .filter(|entry| !is_ignored(&entry.file_name().to_string_lossy()))
         .map(|entry| {
-            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
-                || entry.path().is_dir();
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false) || entry.path().is_dir();
             (entry.path(), is_dir)
         })
         .collect();
-    entries.sort_by_key(|(path, is_dir)| {
-        (!is_dir, path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default())
-    });
+    entries.sort_by_key(|(path, is_dir)| (!is_dir, path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()));
     entries
 }
 
@@ -214,11 +226,7 @@ pub fn file_icon_for(path: &Path) -> &'static str {
         Ok(_) => true,
         Err(error) => error.error_len().is_none(),
     };
-    if read > 0 && !head[..read].contains(&0) && utf8 {
-        file_types::TEXT
-    } else {
-        icon
-    }
+    if read > 0 && !head[..read].contains(&0) && utf8 { file_types::TEXT } else { icon }
 }
 
 pub fn file_icon(name: &str) -> &'static str {

@@ -49,11 +49,7 @@ pub fn read_theme(json: &str, os: Os) -> Result<ThemeBean, ThemeError> {
                     let mut map = IndexMap::with_capacity(700);
                     read_flat_map(object, &mut Vec::new(), &mut map, os);
                     put_defaults_if_absent(&mut map);
-                    bean.ui = Some(
-                        map.into_iter()
-                            .map(|(key, entry)| (key, entry.value))
-                            .collect(),
-                    );
+                    bean.ui = Some(map.into_iter().map(|(key, entry)| (key, entry.value)).collect());
                 }
                 "UIDesigner" => {}
                 _ => log::warn!("unknown object: {key}"),
@@ -97,12 +93,7 @@ struct FlatEntry {
 /// `"Editor.SearchField.borderInsets"`. A `"UI"` path element is appended without a dot.
 /// `"Menu.borderColor": { "os.default": "Grey12", "os.windows": "Blue12" }` becomes
 /// `"Menu.borderColor"` with the value for the current OS. `"*"` patterns are not expanded here.
-fn read_flat_map(
-    object: &Map<String, Json>,
-    prefix: &mut Vec<String>,
-    result: &mut IndexMap<String, FlatEntry>,
-    os: Os,
-) {
+fn read_flat_map(object: &Map<String, Json>, prefix: &mut Vec<String>, result: &mut IndexMap<String, FlatEntry>, os: Os) {
     for (key, value) in object {
         match value {
             Json::Object(child) => {
@@ -119,10 +110,7 @@ fn read_flat_map(
                 for item in items {
                     match item {
                         Json::String(text) => {
-                            result.insert(
-                                path.clone(),
-                                FlatEntry { value: Some(Value::String(text.clone())), os_default: false },
-                            );
+                            result.insert(path.clone(), FlatEntry { value: Some(Value::String(text.clone())), os_default: false });
                         }
                         other => log::warn!("unsupported value in array {path}: {other}"),
                     }
@@ -141,13 +129,7 @@ fn read_flat_map(
     }
 }
 
-fn put_entry(
-    prefix: &[String],
-    key: &str,
-    result: &mut IndexMap<String, FlatEntry>,
-    os: Os,
-    value: impl FnOnce(&str) -> Option<Value>,
-) {
+fn put_entry(prefix: &[String], key: &str, result: &mut IndexMap<String, FlatEntry>, os: Os, value: impl FnOnce(&str) -> Option<Value>) {
     let mut path = String::new();
     for (index, element) in prefix.iter().enumerate() {
         if index > 0 && element != "UI" {
@@ -194,8 +176,7 @@ fn put_defaults_if_absent(ui: &mut IndexMap<String, FlatEntry>) {
         ("ToolWindow.Button.selectedForeground", Value::String("#FFFFFF".into())),
     ];
     for (key, value) in defaults {
-        ui.entry(key.to_owned())
-            .or_insert(FlatEntry { value: Some(value), os_default: false });
+        ui.entry(key.to_owned()).or_insert(FlatEntry { value: Some(value), os_default: false });
     }
 }
 
@@ -204,19 +185,14 @@ pub fn import_from_parent_theme(theme: &mut ThemeBean, parent: &ThemeBean) {
     theme.ui = import_map(theme.ui.take(), parent.ui.as_ref());
     theme.icons = import_icons(theme.icons.take(), parent.icons.as_ref());
     theme.background = import_json_map(theme.background.take(), parent.background.as_ref());
-    theme.empty_frame_background =
-        import_json_map(theme.empty_frame_background.take(), parent.empty_frame_background.as_ref());
+    theme.empty_frame_background = import_json_map(theme.empty_frame_background.take(), parent.empty_frame_background.as_ref());
     theme.colors = import_map(theme.colors.take(), parent.colors.as_ref());
-    theme.icon_colors_on_selection =
-        import_map(theme.icon_colors_on_selection.take(), parent.icon_colors_on_selection.as_ref());
+    theme.icon_colors_on_selection = import_map(theme.icon_colors_on_selection.take(), parent.icon_colors_on_selection.as_ref());
 }
 
 /// The parent's entries that the child does not override, in the parent's order, then the
 /// child's entries. Port of `importMapFromParentTheme`.
-fn import_map<T: Clone>(
-    map: Option<IndexMap<String, T>>,
-    parent: Option<&IndexMap<String, T>>,
-) -> Option<IndexMap<String, T>> {
+fn import_map<T: Clone>(map: Option<IndexMap<String, T>>, parent: Option<&IndexMap<String, T>>) -> Option<IndexMap<String, T>> {
     let Some(parent) = parent else { return map };
     let Some(map) = map else { return Some(parent.clone()) };
     let mut result = IndexMap::with_capacity(parent.len() + map.len());
@@ -229,10 +205,7 @@ fn import_map<T: Clone>(
     Some(result)
 }
 
-fn import_json_map(
-    map: Option<Map<String, Json>>,
-    parent: Option<&Map<String, Json>>,
-) -> Option<Map<String, Json>> {
+fn import_json_map(map: Option<Map<String, Json>>, parent: Option<&Map<String, Json>>) -> Option<Map<String, Json>> {
     let Some(parent) = parent else { return map };
     let Some(map) = map else { return Some(parent.clone()) };
     let mut result = Map::new();
@@ -247,10 +220,7 @@ fn import_json_map(
 
 /// Like [`import_json_map`], but the `ColorPalette` maps of both are merged. Port of
 /// `importIconsFromParentTheme`.
-fn import_icons(
-    map: Option<Map<String, Json>>,
-    parent: Option<&Map<String, Json>>,
-) -> Option<Map<String, Json>> {
+fn import_icons(map: Option<Map<String, Json>>, parent: Option<&Map<String, Json>>) -> Option<Map<String, Json>> {
     let palette = map.as_ref().and_then(|m| m.get("ColorPalette")).cloned();
     let parent_palette = parent.and_then(|m| m.get("ColorPalette")).cloned();
     let mut result = import_json_map(map, parent)?;
@@ -284,10 +254,7 @@ mod tests {
         )
         .unwrap();
         let ui = bean.ui.unwrap();
-        assert_eq!(
-            ui["Editor.SearchField.borderInsets"],
-            Some(Value::Insets(Insets::new(7, 10, 7, 8)))
-        );
+        assert_eq!(ui["Editor.SearchField.borderInsets"], Some(Value::Insets(Insets::new(7, 10, 7, 8))));
         assert_eq!(ui["Menu.borderColor"], Some(Value::Color(Color::from_rgb(0x222222))));
         assert_eq!(ui["Other"], Some(Value::Color(Color::from_rgb(0x444444))));
         assert_eq!(ui["FooUI"], Some(Value::String("FooUIClass".into())));

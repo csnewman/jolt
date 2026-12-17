@@ -20,8 +20,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored,
-    deferred, div, point, px,
+    MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored, deferred,
+    div, point, px,
 };
 
 use crate::text_metrics::java_string_width;
@@ -199,7 +199,12 @@ impl PopupMenu {
     fn navigable(&self, level: usize) -> Vec<usize> {
         self.level_entries(level)
             .map(|entries| {
-                entries.iter().enumerate().filter(|(_, entry)| matches!(entry, MenuEntry::Item(item) if item.enabled)).map(|(i, _)| i).collect()
+                entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| matches!(entry, MenuEntry::Item(item) if item.enabled))
+                    .map(|(i, _)| i)
+                    .collect()
             })
             .unwrap_or_default()
     }
@@ -270,7 +275,8 @@ impl PopupMenu {
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text_width = |text: &str| f32::from(java_string_width(text, &font, size, window));
         // `IdeaPopupMenuUI.hideEmptyIcon`: the gutter shows when an item of the menu has an icon.
-        let gutter = if entries.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.icon != MenuIcon::None)) { GUTTER } else { 0. };
+        let gutter =
+            if entries.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.icon != MenuIcon::None)) { GUTTER } else { 0. };
         let width = entries
             .iter()
             .filter_map(|entry| match entry {
@@ -682,7 +688,16 @@ impl ContextMenu {
         self.open.as_ref().map(|open| {
             let dismiss = open.dismiss.clone();
             let out = open.mouse_out.clone();
-            window_overlay(open.view.clone(), move |cx| dismiss(cx), move |cx| if let Some(out) = &out { out(cx) }, window)
+            window_overlay(
+                open.view.clone(),
+                move |cx| dismiss(cx),
+                move |cx| {
+                    if let Some(out) = &out {
+                        out(cx)
+                    }
+                },
+                window,
+            )
         })
     }
 }
@@ -793,9 +808,11 @@ fn frame(background: Hsla, colors: Colors, cx: &App) -> (gpui::Div, f32) {
                     .border_color(color)
             };
             let r = chrome.radius;
-            panel
-                .child(ring(-2., r + 1., gpui::hsla(0., 0., 0., SYSTEM_OUTLINE_ALPHA)))
-                .child(ring(0., r - 1., gpui::hsla(0., 0., 1., SYSTEM_INNER_HIGHLIGHT_ALPHA)))
+            panel.child(ring(-2., r + 1., gpui::hsla(0., 0., 0., SYSTEM_OUTLINE_ALPHA))).child(ring(
+                0.,
+                r - 1.,
+                gpui::hsla(0., 0., 1., SYSTEM_INNER_HIGHLIGHT_ALPHA),
+            ))
         });
     (frame, border)
 }

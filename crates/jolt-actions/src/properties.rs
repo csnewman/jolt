@@ -83,9 +83,7 @@ mod tests {
 
     #[test]
     fn parses_properties() {
-        let parsed = parse(
-            "# comment\naction.SaveAll.text=Save _All\nkey: value\nmulti=one \\\n    two\nescaped=a\\=b \\u00e9\n",
-        );
+        let parsed = parse("# comment\naction.SaveAll.text=Save _All\nkey: value\nmulti=one \\\n    two\nescaped=a\\=b \\u00e9\n");
         assert_eq!(parsed["action.SaveAll.text"], "Save _All");
         assert_eq!(parsed["key"], "value");
         assert_eq!(parsed["multi"], "one two");

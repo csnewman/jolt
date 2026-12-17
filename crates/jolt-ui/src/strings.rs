@@ -182,7 +182,6 @@ fn skip_char(s: &[u16], mut start: usize, c: u16) -> usize {
     start
 }
 
-
 /// `StringUtil.shortenTextWithEllipsis` with the ellipsis symbol: a text longer than `max_length`
 /// (in UTF-16 units, as Java counts) keeps its first `max_length - suffix_length - 1` and last
 /// `suffix_length`, "…" between them.
