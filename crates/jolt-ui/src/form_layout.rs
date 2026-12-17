@@ -294,6 +294,12 @@ pub fn layout(rows: Vec<Row>, fill: Option<f32>, window: &Window, cx: &App) -> (
 
 /// [`layout`], with what `highlight` draws over the matching cells.
 pub fn layout_with(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>, window: &Window, cx: &App) -> (AnyElement, f32, f32) {
+    let parts = layout_parts(rows, fill, highlight, window, cx);
+    let (width, height) = (parts.width, parts.height);
+    (parts.into_element(width, height, 0.), width, height)
+}
+
+fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>, window: &Window, cx: &App) -> LayoutParts {
     // The labels' column (`LABEL_ALIGNED`): the widest label and its gap.
     let mut rows: Vec<(Row, Option<Cell>)> = rows
         .into_iter()
@@ -313,6 +319,8 @@ pub fn layout_with(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highligh
         .fold(0., f32::max);
 
     let mut placed: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
+    // The cells' leftmost and rightmost edges, their focus room included.
+    let mut extents: (f32, f32) = (0., 0.);
     // The spotlight's holes around the options that answer the search, in order.
     let mut holes: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
     let mut y = 0.;
@@ -416,6 +424,8 @@ pub fn layout_with(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highligh
             if let Some((hole, area)) = highlight.and_then(|highlight| highlight(&cell.search, bounds, cell.padding, cx)) {
                 holes.push((hole, area.origin.x, area.origin.y, area.size.width, area.size.height));
             }
+            extents.0 = extents.0.min(cell_x);
+            extents.1 = extents.1.max(cell_x + cell.width);
             placed.push((cell.element, cell_x, cell_y, cell.width, cell.height));
             // The label column: the first cell after a row's label starts at its end.
             x = if has_label && cell_index == 0 && !row.independent {
@@ -427,9 +437,39 @@ pub fn layout_with(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highligh
         y += row_height;
     }
 
-    let mut form = div().relative().w(px(width)).h(px(y));
-    for (element, x, y, w, h) in placed.into_iter().chain(holes) {
-        form = form.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).child(element));
+    LayoutParts { placed, holes, width, height: y, extents }
+}
+
+/// What [`layout_with`] places: the elements and their bounds, the panel's size, and the cells'
+/// outermost edges with their focus room.
+struct LayoutParts {
+    placed: Vec<(AnyElement, f32, f32, f32, f32)>,
+    holes: Vec<(AnyElement, f32, f32, f32, f32)>,
+    width: f32,
+    height: f32,
+    extents: (f32, f32),
+}
+
+impl LayoutParts {
+    fn into_element(self, width: f32, height: f32, offset_x: f32) -> AnyElement {
+        let mut form = div().relative().w(px(width)).h(px(height));
+        for (element, x, y, w, h) in self.placed.into_iter().chain(self.holes) {
+            form = form.child(div().absolute().left(px(x + offset_x)).top(px(y)).w(px(w)).h(px(h)).child(element));
+        }
+        form.into_any_element()
     }
-    (form.into_any_element(), width, y)
+}
+
+/// A dialog's form (`DialogPanel` without a border of its own): [`layout`] widened by the focus
+/// room its cells take past its edges (`GridImpl.calculateOutsideGaps`), the content moved right
+/// by what sticks out at the left. A cell filling its row to the edge sticks out by its focus
+/// room, so the caller lays it out at the width the other rows give ([`layout`]'s). A panel with
+/// insets as large takes the room from them (`getOutsideGaps`), as the Settings pages' do. Rows
+/// keep their cells' gaps inside, so nothing sticks out above or below.
+pub fn layout_dialog(rows: Vec<Row>, window: &Window, cx: &App) -> (AnyElement, f32, f32) {
+    let parts = layout_parts(rows, None, None, window, cx);
+    let left = (-parts.extents.0).max(0.);
+    let right = (parts.extents.1 - parts.width).max(0.);
+    let (width, height) = (parts.width + left + right, parts.height);
+    (parts.into_element(width, height, left), width, height)
 }

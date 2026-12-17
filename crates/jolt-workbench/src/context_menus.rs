@@ -315,7 +315,9 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.ResolveConflicts" | "Git.RevertResolved" => return vcs.conflicted,
         // `GitCreateNewBranchAction`: not in a repository without commits.
         "Git.CreateNewBranch" => item.enabled = vcs.repository.head().is_some(),
-        "Vcs.Push" | "Git.Pull" | "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset" | "Git.Stash"
+        // `GitStash`: any repository.
+        "Git.Stash" => item.enabled = true,
+        "Vcs.Push" | "Git.Pull" | "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset"
         | "Git.Configure.Remotes" | "Git.Clone" => {}
         "Git.Fetch" => {}
         "Git.Unstash" => {}

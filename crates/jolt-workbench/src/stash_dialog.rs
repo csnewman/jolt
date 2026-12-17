@@ -1,0 +1,145 @@
+// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - plugins/git4idea/backend/src/stash/ui/GitStashDialog.kt
+// - plugins/git4idea/backend/src/rebase/log/GitNewCommitMessageActionDialog.kt (commitMessageWithLabelAndToolbar)
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/ui/CommitMessage.java
+
+//! The Stash dialog (`GitStashDialog`): the Git root and its current branch, the stash's message
+//! in a commit message editor with the message history button over it, and whether to keep the
+//! index and include untracked files.
+
+use std::sync::Arc;
+
+use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
+use jolt_editor::{Document, Editor};
+use jolt_ui::checkbox::CheckBox;
+use jolt_ui::combo_box::ComboBox;
+use jolt_ui::form_layout::{Cell, Padding, Row, layout, layout_dialog};
+use jolt_ui::{ActionButton, ActiveTheme};
+
+const ROOT_LABEL: &str = "Git Root:";
+const BRANCH_LABEL: &str = "Current Branch:";
+const MESSAGE_LABEL: &str = "Message:";
+const KEEP_INDEX: &str = "Keep index";
+const INCLUDE_UNTRACKED: &str = "Include untracked";
+/// The message editor's preferred height (`preferredSize = JBUI.size(400, 60)`).
+const MESSAGE_HEIGHT: f32 = 60.;
+/// The editor's border (`EditorTablessBorder`, a `SideBorder` on all sides).
+const MESSAGE_BORDER: f32 = 1.;
+/// The gap between the message's label and its toolbar (`DEFAULT_GAP`).
+const TOOLBAR_GAP: f32 = 16.;
+
+pub(crate) struct StashDialog {
+    root: Entity<ComboBox>,
+    branch: SharedString,
+    message: Entity<Editor>,
+    keep_index: bool,
+    include_untracked: bool,
+}
+
+impl StashDialog {
+    pub fn new(root: &std::path::Path, branch: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // `GitUIUtil.setupRootChooser`: the roots by path, the current branch beside.
+        let root = cx.new(|cx| {
+            let mut combo = ComboBox::new(vec![root.display().to_string().into()], 0, cx);
+            combo.set_simple_renderer();
+            combo
+        });
+        // `CommitMessage`: a plain text editor in the editor's font and colors.
+        let message = cx.new(|cx| {
+            let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
+            editor.set_embedded("", cx);
+            // An `EditorTextField`'s caret (`setupTextFieldEditor`).
+            editor.set_line_cursor_width(1., cx);
+            editor
+        });
+        cx.observe(&message, |_, _, cx| cx.notify()).detach();
+        Self { root, branch: branch.unwrap_or_default().into(), message, keep_index: false, include_untracked: false }
+    }
+
+    pub fn message(&self, cx: &App) -> String {
+        self.message.read(cx).text()
+    }
+
+    pub fn keep_index(&self) -> bool {
+        self.keep_index
+    }
+
+    pub fn include_untracked(&self) -> bool {
+        self.include_untracked
+    }
+
+    /// `getPreferredFocusedComponent`: the message.
+    pub fn focus(&self, cx: &App) -> FocusHandle {
+        self.message.focus_handle(cx)
+    }
+
+    /// The rows, the message's label and editor filling `width`, the panel's width without its
+    /// outside gaps (0 to measure the others).
+    fn rows(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> Vec<Row> {
+        let combo_width = self.root.read(cx).preferred_width(window, cx);
+        self.root.update(cx, |combo, _| combo.set_width(combo_width));
+        let this = cx.weak_entity();
+        let toggle = |id: &'static str, text: &'static str, checked: bool, set: fn(&mut Self, bool)| {
+            let this = this.clone();
+            Cell::checkbox(
+                CheckBox::new(id, text, checked).on_toggle(move |checked, _, cx| {
+                    this.update(cx, |this, cx| {
+                        set(this, checked);
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+                CheckBox::width(text, window, cx),
+            )
+        };
+        // `ShowMessageHistoryAction`: enabled with recent messages, which Jolt doesn't keep yet.
+        let history = ActionButton::new("stash-message-history", "expui/general/history.svg").disabled(true);
+        let (toolbar_width, toolbar_height) = (jolt_ui::action_toolbar::BUTTON_WIDTH, jolt_ui::action_toolbar::BUTTON_HEIGHT);
+        let label_width = (width - TOOLBAR_GAP - toolbar_width).max(0.);
+        let message_label = {
+            let mut cell = Cell::label(MESSAGE_LABEL, window, cx);
+            cell.width = cell.width.max(label_width);
+            cell.right_gap = Some(TOOLBAR_GAP);
+            cell
+        };
+        let message = div()
+            .size_full()
+            .border(px(MESSAGE_BORDER))
+            .border_color(cx.theme().color_or("Borders.color", 0x26282C))
+            .bg(jolt_ui::current_theme::editor::background(cx.theme()))
+            .child(self.message.clone());
+        let mut message_cell = Cell::new(message, width, MESSAGE_HEIGHT, Padding::default(), None);
+        // `CommitMessage` is a panel: the DSL gives it no component gaps.
+        message_cell.is_panel = true;
+        vec![
+            Row::labeled(ROOT_LABEL, vec![Cell::combo(self.root.clone(), combo_width)]),
+            Row::labeled(BRANCH_LABEL, vec![Cell::label(self.branch.clone(), window, cx)]),
+            Row::new(vec![message_label, Cell::new(history, toolbar_width, toolbar_height, Padding::default(), None)]),
+            Row::new(vec![message_cell]),
+            Row::new(vec![
+                toggle("stash-keep-index", KEEP_INDEX, self.keep_index, |this, checked| this.keep_index = checked),
+                toggle("stash-include-untracked", INCLUDE_UNTRACKED, self.include_untracked, |this, checked| this.include_untracked = checked),
+            ]),
+        ]
+    }
+
+    /// The width the rows other than the message's make the panel.
+    fn visual_width(&self, window: &Window, cx: &mut Context<Self>) -> f32 {
+        layout(self.rows(0., window, cx), None, window, cx).1
+    }
+
+    pub fn preferred_size(&self, window: &Window, cx: &mut Context<Self>) -> Size<f32> {
+        let width = self.visual_width(window, cx);
+        let (_, width, height) = layout_dialog(self.rows(width, window, cx), window, cx);
+        size(width, height)
+    }
+}
+
+impl Render for StashDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = self.visual_width(window, cx);
+        let (form, _, _) = layout_dialog(self.rows(width, window, cx), window, cx);
+        div().size_full().child(form)
+    }
+}

@@ -40,6 +40,8 @@ const TAB_SIZE: usize = 4;
 const RIGHT_MARGIN: usize = 120;
 /// The `editor.caret.width` registry value.
 const CARET_WIDTH: f32 = 2.;
+/// `EditorCaretPainter.CARET_DIRECTION_MARK_SIZE`: the most the caret's ends round.
+const CARET_DIRECTION_MARK_SIZE: f32 = 3.;
 /// `editor.gutter.linenumber.font.size.delta`'s default.
 const LINE_NUMBER_FONT_SIZE_DELTA: f32 = -1.;
 /// `editor.virtual.lines`: empty lines the editor can scroll past the end (`getAdditionalLinesCount`).
@@ -154,6 +156,8 @@ pub struct Editor {
     /// `EditorEx.setOneLineMode`: Enter, Up, Down, the page keys and Tab are left to the component
     /// around it.
     one_line: bool,
+    /// `EditorSettings.getLineCursorWidth`: the caret bar's width.
+    caret_width: f32,
 }
 
 /// A search over the editor (`SearchResults`): its matches as character ranges and the current
@@ -261,6 +265,7 @@ struct Frame {
     scroll: Point<Pixels>,
     caret: Position,
     caret_visible: bool,
+    caret_width: f32,
     colors: Colors,
     font: Font,
     font_size: Pixels,
@@ -381,6 +386,7 @@ impl Editor {
             annotation: None,
             field_font: None,
             one_line: false,
+            caret_width: CARET_WIDTH,
         }
     }
 
@@ -450,6 +456,12 @@ impl Editor {
         self.edit(0, self.document.len_chars(), text, false, cx);
         let position = self.position_of(offset.min(self.document.len_chars()));
         self.move_caret(position, cx);
+    }
+
+    /// `setLineCursorWidth`: `EditorTextField`'s editors have a one-pixel caret.
+    pub fn set_line_cursor_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.caret_width = width;
+        cx.notify();
     }
 
     /// `setOneLineMode(true)`.
@@ -1238,6 +1250,7 @@ impl Editor {
             scroll: self.scroll,
             caret: self.caret,
             caret_visible: self.caret_shown && self.focus_handle.is_focused(window),
+            caret_width: self.caret_width,
             colors: Colors::new(theme),
             font: self.font(cx).0,
             font_size: self.font(cx).1,
@@ -1563,21 +1576,37 @@ impl Frame {
             }
         });
 
-        // The caret bar (`EditorCaretPainter`): a `CARET_WIDTH` bar the font's height tall, moved
-        // half a device pixel left when not at the line start so it covers antialiased pixels.
+        // The caret bar (`EditorCaretPainter.paintCaretBar`): the line cursor's width, the font's
+        // height tall, a wider bar moved a device pixel left when not at the line start so it
+        // covers antialiased pixels; in Islands its ends rounded (`CARET_DIRECTION_MARK_SIZE` at
+        // most, half its width), quadratic curves filled with antialiasing.
         if self.caret_visible
             && let Some(mut x) = caret
         {
-            if x > text_area.origin.x {
+            let width = self.caret_width;
+            if x > text_area.origin.x && width > 1. {
                 x -= px(1. / window.scale_factor());
             }
             let top_overhang = text_metrics.height - self.metrics.line_height + self.metrics.descent - text_metrics.descent;
             let y = line_top(self.caret.line) - px(top_overhang as f32);
+            let height = text_metrics.height as f32;
+            let radius = if cx.theme().is_islands() { (width / 2.).min(CARET_DIRECTION_MARK_SIZE) } else { 0. };
+            let (x, y) = (f32::from(x), f32::from(y));
+            let path = [
+                jolt_ui::java2d::Segment::Move(x, y + radius),
+                jolt_ui::java2d::quad((x, y + radius), (x, y), (x + radius, y)),
+                jolt_ui::java2d::Segment::Line(x + width - radius, y),
+                jolt_ui::java2d::quad((x + width - radius, y), (x + width, y), (x + width, y + radius)),
+                jolt_ui::java2d::Segment::Line(x + width, y + height - radius),
+                jolt_ui::java2d::quad((x + width, y + height - radius), (x + width, y + height), (x + width - radius, y + height)),
+                jolt_ui::java2d::Segment::Line(x + radius, y + height),
+                jolt_ui::java2d::quad((x + radius, y + height), (x, y + height), (x, y + height - radius)),
+                jolt_ui::java2d::Segment::Close,
+            ];
+            let paint = jolt_ui::java2d::Paint { fill: Some(self.colors.caret), stroke: None, normalize: false };
+            let caret_bounds = Bounds::new(point(px(x.floor() - 1.), px(y.floor() - 1.)), size(px(width.ceil() + 2.), px(height + 2.)));
             window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
-                window.paint_quad(fill(
-                    Bounds::new(point(x, y), size(px(CARET_WIDTH), px(text_metrics.height as f32))),
-                    self.colors.caret,
-                ));
+                jolt_ui::java2d::paint_path(&path, paint, caret_bounds, window, cx);
             });
         }
 

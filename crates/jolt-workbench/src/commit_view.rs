@@ -157,6 +157,8 @@ impl CommitView {
         let message = cx.new(|cx| {
             let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
             editor.set_embedded("Commit Message", cx);
+            // `CommitMessage`'s `EditorTextField`: a one-pixel caret (`setupTextFieldEditor`).
+            editor.set_line_cursor_width(1., cx);
             editor
         });
         cx.observe_global::<VcsSettings>(|this, cx| {
@@ -533,6 +535,8 @@ impl CommitView {
         let message = cx.new(|cx| {
             let mut editor = Editor::new(Arc::new(Document::from_text(text)), window, cx);
             editor.set_embedded("Commit Message", cx);
+            // `CommitMessage`'s `EditorTextField`: a one-pixel caret (`setupTextFieldEditor`).
+            editor.set_line_cursor_width(1., cx);
             editor
         });
         self.message = message;

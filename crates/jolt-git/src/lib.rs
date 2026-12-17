@@ -623,6 +623,25 @@ impl Repository {
         Ok(())
     }
 
+    /// `createStashHandler`: `git stash push`, keeping the index and including untracked files
+    /// as asked, with the message when there is one.
+    pub fn stash_push(&self, keep_index: bool, include_untracked: bool, message: &str) -> Result<()> {
+        let mut command = self.git();
+        command.args(["stash", "push"]);
+        if keep_index {
+            command.arg("--keep-index");
+        }
+        if include_untracked {
+            command.arg("--include-untracked");
+        }
+        let message = message.trim();
+        if !message.is_empty() {
+            command.args(["--message", message]);
+        }
+        self.run(&mut command)?;
+        Ok(())
+    }
+
     /// Whether any file has unresolved conflicts (`GitResolveConflictsAction.isEnabled`).
     pub fn has_conflicts(&self) -> bool {
         self.status_of(Path::new(".")).is_ok_and(|records| records.iter().any(|record| record.is_conflicted()))

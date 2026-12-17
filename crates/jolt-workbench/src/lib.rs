@@ -18,6 +18,7 @@ mod project_view;
 mod rename_dialog;
 mod rollback_dialog;
 mod stage_tree;
+mod stash_dialog;
 mod status_bar;
 mod tool_window;
 mod workbench;

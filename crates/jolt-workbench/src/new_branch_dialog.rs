@@ -16,7 +16,7 @@ use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, I
 use jolt_editor::{EditorTextField, Outline};
 use jolt_git::ref_name;
 use jolt_ui::checkbox::CheckBox;
-use jolt_ui::form_layout::{Cell, Padding, Row, SMALL_GAP, layout};
+use jolt_ui::form_layout::{Cell, Padding, Row, SMALL_GAP, layout, layout_dialog};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::ActiveTheme;
 use jolt_ui::validation_popup::ValidationPopup;
@@ -217,11 +217,19 @@ impl NewBranchDialog {
         ]
     }
 
-    /// The panel's preferred size: its rows (the check boxes' the widest), the field's focus room
-    /// past the right edge it fills to (`GridImpl` keeps the edge cells' visual paddings).
+    /// The field's width: filling its row to the panel's edge, as wide as the other rows make the
+    /// panel, its focus room on both sides.
+    fn field_width(&self, window: &Window, cx: &mut Context<Self>) -> f32 {
+        let (_, visual_width, _) = layout(self.rows(0., window, cx), None, window, cx);
+        let padding = jolt_editor::text_field::VISUAL_PADDING;
+        visual_width - Self::label_width(window, cx) - SMALL_GAP + 2. * padding
+    }
+
+    /// The panel's preferred size, the field's focus room past its right edge included.
     pub fn preferred_size(&self, window: &Window, cx: &mut Context<Self>) -> Size<f32> {
-        let (_, width, height) = layout(self.rows(0., window, cx), None, window, cx);
-        size(width + jolt_editor::text_field::VISUAL_PADDING, height)
+        let field_width = self.field_width(window, cx);
+        let (_, width, height) = layout_dialog(self.rows(field_width, window, cx), window, cx);
+        size(width, height)
     }
 }
 
@@ -230,11 +238,8 @@ impl Render for NewBranchDialog {
         let validation = self.validation(cx);
         let outline = validation.as_ref().map(|validation| if validation.warning { Outline::Warning } else { Outline::Error });
         self.field.update(cx, |field, cx| field.set_outline(outline, cx));
-        let preferred = self.preferred_size(window, cx);
-        // The field fills its row: from the label's column to the panel's edge, with its focus room.
-        let padding = jolt_editor::text_field::VISUAL_PADDING;
-        let field_width = preferred.width - Self::label_width(window, cx) - SMALL_GAP + padding;
-        let (form, _, _) = layout(self.rows(field_width, window, cx), Some(preferred.width), window, cx);
+        let field_width = self.field_width(window, cx);
+        let (form, _, _) = layout_dialog(self.rows(field_width, window, cx), window, cx);
         // `ComponentValidator`: the popup shows while the field has the focus.
         let focused = self.field.focus_handle(cx).contains_focused(window, cx);
         let wanted = validation.filter(|_| focused).map(|validation| (validation.message, validation.warning));

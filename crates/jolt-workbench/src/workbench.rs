@@ -550,6 +550,71 @@ impl Workbench {
         .detach();
     }
 
+    /// `GitStash`: the Stash dialog, then `git stash push` in the background
+    /// (`GitStashOperations.runStashInBackground`), reported and the views reloaded.
+    fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let branch = repository.current_branch();
+        let root = repository.root().to_path_buf();
+        let content = cx.new(|cx| crate::stash_dialog::StashDialog::new(&root, branch, window, cx));
+        let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
+        let focus = content.read(cx).focus(cx);
+        let result = content.clone();
+        let options = jolt_ui::dialog::DialogOptions {
+            title: "Stash".into(),
+            content: content.into(),
+            content_size,
+            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Create Stash")],
+            help: true,
+            focus: Some(focus),
+            error: None,
+            before_close: None,
+        };
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |closed, cx| {
+                if closed != jolt_ui::dialog::DialogResult::Button(1) {
+                    return;
+                }
+                let dialog = result.read(cx);
+                let (message, keep_index, include_untracked) = (dialog.message(cx), dialog.keep_index(), dialog.include_untracked());
+                let root_name = repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let task = cx.background_spawn(async move { repository.stash_push(keep_index, include_untracked, &message) });
+                cx.spawn(async move |cx| {
+                    let result = task.await;
+                    cx.update_window(handle, |_, window, cx| {
+                        match result {
+                            // `showSuccessNotification`: `notifyMinorInfo`, untitled.
+                            Ok(()) => {
+                                let mut notification = Notification::new(
+                                    crate::git_operations::VCS_NOTIFICATIONS,
+                                    "",
+                                    "Files stashed successfully",
+                                    jolt_ui::notification_balloon::NotificationType::Information,
+                                );
+                                notification.display_id = Some("git.stash.successful".into());
+                                notify(window, notification, cx);
+                            }
+                            Err(error) => notify_error(window, "git.stash.failed", &format!("Failed to stash '{root_name}'"), &error.to_string(), cx),
+                        }
+                        workbench
+                            .update(cx, |this, cx| {
+                                this.log_view.update(cx, |log, cx| log.refresh(cx));
+                                this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                            })
+                            .ok();
+                    })
+                    .ok();
+                })
+                .detach();
+            },
+            cx,
+        );
+    }
+
     fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
         self.fetching = fetching;
         self.log_view.update(cx, |log, cx| log.set_fetching(fetching, cx));
@@ -750,6 +815,7 @@ impl Workbench {
             "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => self.abort_operation(id, window, cx),
             "Git.Merge.Commit" => self.merge_commit(window, cx),
             "Git.CreateNewBranch" => self.create_new_branch(window, cx),
+            "Git.Stash" => self.stash(window, cx),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {
@@ -1608,6 +1674,7 @@ impl Render for Workbench {
                     }
                     "Git.Merge.Commit" => this.merge_commit(window, cx),
                     "Git.CreateNewBranch" => this.create_new_branch(window, cx),
+                    "Git.Stash" => this.stash(window, cx),
                     _ => cx.propagate(),
                 }
             }))

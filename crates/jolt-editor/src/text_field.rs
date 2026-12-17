@@ -50,6 +50,8 @@ impl EditorTextField {
             let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
             let size = theme.ui_font_size;
             editor.set_field_font(font, size, cx);
+            // `EditorTextField.setupTextFieldEditor`: `setLineCursorWidth(1)`.
+            editor.set_line_cursor_width(1., cx);
             editor
         });
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
