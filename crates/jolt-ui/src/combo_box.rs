@@ -4,6 +4,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaComboBoxRenderer.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaJBPopupComboPopup.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/LcrRowImpl.kt (the popup's rows)
+// - plugins/git4idea/backend/src/merge/dialog/FlatComboBoxUI.kt (the flat style)
 
 //! A combo box (`DarculaComboBoxUI`): 34 pixels with 3 of focus room around a 28 pixel body, the
 //! value 12 pixels in on the 21 pixel baseline, a chevron in the 31 pixel arrow area, and a popup
@@ -46,6 +47,33 @@ const EDITOR_RIGHT_PADDING: f32 = 6.;
 /// ported.
 const EDITOR_TEXT_FIELD_TOP: f32 = 8.;
 const EDITOR_TEXT_FIELD_BASELINE: i32 = 14;
+
+/// `FlatComboBoxUI`, Git's dialogs' combo boxes that join into one field: square, its body inside
+/// `outer` insets (top, left, bottom, right), lines along its top and bottom and at the sides
+/// `left` and `right` ask for, no arrow button background, and the chevron drawn as two lines.
+#[derive(Clone, Copy, Debug)]
+pub struct Flat {
+    pub outer: (f32, f32, f32, f32),
+    pub left: bool,
+    pub right: bool,
+}
+
+impl Flat {
+    /// The body's height: `ComboBox.minimumSize`'s 28 inside the outer insets.
+    pub fn height(&self) -> f32 {
+        BODY_HEIGHT + self.outer.0 + self.outer.2
+    }
+}
+
+/// The body's height (`ComboBox.minimumSize`), inside a combo box's insets.
+const BODY_HEIGHT: f32 = 28.;
+/// `Component.arrowAreaWidth`, which a flat combo box's arrow button takes with its right inset.
+const ARROW_AREA_WIDTH: f32 = 28.;
+/// `FlatComboBoxUI.paintArrow`'s chevron: 9 by 5.
+const FLAT_ARROW: (f32, f32) = (9., 5.);
+/// The `EditorTextField` border's insets inside a combo box (`DarculaEditorTextFieldBorder`): 2
+/// above and below, 3 at the sides; the editor is 21 tall, centered in the value's rectangle.
+const FLAT_EDITOR_INSETS: (f32, f32) = (2., 3.);
 
 /// The component an editable combo box edits its value in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,6 +134,9 @@ pub struct ComboBox {
     /// Items drawn by a `SimpleListCellRenderer`, a label inside the list cells' paddings, rather
     /// than a `listCellRenderer` row.
     simple_renderer: bool,
+    flat: Option<Flat>,
+    /// `JComponent.outline = error`.
+    error: bool,
 }
 
 impl EventEmitter<ComboBoxEvent> for ComboBox {}
@@ -134,7 +165,22 @@ impl ComboBox {
             editor: None,
             editor_kind: EditorKind::TextField,
             simple_renderer: false,
+            flat: None,
+            error: false,
         }
+    }
+
+    /// Outlines the box as invalid (`JComponent.outline = error`).
+    pub fn set_error(&mut self, error: bool, cx: &mut Context<Self>) {
+        if self.error != error {
+            self.error = error;
+            cx.notify();
+        }
+    }
+
+    /// Paints the combo box as `FlatComboBoxUI` does.
+    pub fn set_flat(&mut self, flat: Flat) {
+        self.flat = Some(flat);
     }
 
     /// The items drawn by a `SimpleListCellRenderer` (`SimpleListCellRenderer.create`).
@@ -278,7 +324,9 @@ impl ComboBox {
             (f32::from(padding.top), f32::from(padding.left), f32::from(padding.bottom), f32::from(padding.right));
         let display_width = renderer_width + pad_left + pad_right;
         let display_height = renderer_height + pad_top + pad_bottom;
-        display_width + 2. * INSETS + display_height + pad_left
+        // `getSizeWithButton`: the insets, then the square arrow button and the left padding again.
+        let insets = self.flat.map_or(2. * INSETS, |flat| flat.outer.1 + flat.outer.3);
+        display_width + insets + display_height + pad_left
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
@@ -408,6 +456,14 @@ struct Colors {
 impl Render for ComboBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.preferred_width(window, cx);
+        let flat = self.flat;
+        // The geometry: a flat combo box's body inside its outer insets, its arrow button the
+        // arrow area and its right inset (`DarculaComboBoxUI.getArrowButtonPreferredSize`).
+        let height = flat.map_or(HEIGHT, |flat| flat.height());
+        let arrow_width = flat.map_or(ARROW_WIDTH, |flat| ARROW_AREA_WIDTH + flat.outer.3);
+        let (body_left, body_top) = flat.map_or((INSETS, INSETS), |flat| (flat.outer.1, flat.outer.0));
+        let body_width = flat.map_or(width - 2. * INSETS, |flat| width - flat.outer.1 - flat.outer.3);
+        let value_x = flat.map_or(VALUE_X, |flat| flat.outer.1 + 9.);
         let theme = cx.theme();
         let editable = self.editor.is_some();
         let colors = Colors {
@@ -441,7 +497,7 @@ impl Render for ComboBox {
         let focused = self.enabled && (self.focus_handle.is_focused(window) || self.open || editor_focused);
         // The current value's renderer (a `JLabel`) fills `rectangleForCurrentValue`: inside the
         // insets and `ComboBox.padding` (1 above and below), its text centered as Swing centers.
-        let value_baseline = metrics.label_baseline(INSETS as i32 + 1, (HEIGHT - 2. * INSETS) as i32 - 2);
+        let value_baseline = metrics.label_baseline(body_top as i32 + 1, BODY_HEIGHT as i32 - 2);
         let popup_baseline = metrics.string_y(POPUP_ROW as i32);
         let grey = theme.color_or("Label.infoForeground", 0x73767C);
         // An item's grey text follows its text after `listCellRenderer`'s gap.
@@ -471,6 +527,49 @@ impl Render for ComboBox {
         } else {
             div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width - 2. * INSETS)).h(px(28.)).border_1().border_color(colors.border)
         };
+        let body = match flat {
+            // `FlatComboBoxUI`: the parent's background over the whole box, the body filled square,
+            // and its lines: the top and bottom always, the sides it asks for. Focused, the
+            // outline's two pixels go around the whole box with the focused border color's line
+            // inside them (`paintOutlineBorder` and the 1 pixel ring at 2).
+            Some(flat) => {
+                let panel = theme.color_or("Panel.background", 0x191A1C);
+                let line = |div: gpui::Div| div.absolute().bg(colors.border);
+                let mut body = div()
+                    .absolute()
+                    .inset_0()
+                    .bg(panel)
+                    .child(div().absolute().left(px(body_left)).top(px(body_top)).w(px(body_width)).h(px(BODY_HEIGHT)).bg(colors.background));
+                if self.error {
+                    // `paintOutlineBorder` alone, in the error color: the outline's three pixels.
+                    let color = if focused {
+                        theme.color_or("Component.errorFocusColor", 0xC54E58)
+                    } else {
+                        theme.color_or("Component.inactiveErrorFocusColor", 0x6D3136)
+                    };
+                    body = body.child(div().absolute().inset_0().rounded(px(2.)).border(px(3.)).border_color(color));
+                } else if focused {
+                    let inner = theme.color_or("Component.focusedBorderColor", 0x191A1C);
+                    body = body
+                        .child(div().absolute().inset_0().rounded(px(2.)).border_2().border_color(colors.focus))
+                        .child(div().absolute().left(px(2.)).top(px(2.)).w(px(width - 4.)).h(px(height - 4.)).border_1().border_color(inner));
+                } else {
+                    body = body
+                        .child(line(div()).left(px(body_left)).top(px(body_top)).w(px(body_width)).h(px(1.)))
+                        .child(line(div()).left(px(body_left)).top(px(body_top + BODY_HEIGHT - 1.)).w(px(body_width)).h(px(1.)))
+                        .when(flat.left, |body| body.child(line(div()).left(px(body_left)).top(px(body_top)).w(px(1.)).h(px(BODY_HEIGHT))))
+                        .when(flat.right, |body| {
+                            body.child(line(div()).left(px(body_left + body_width - 1.)).top(px(body_top)).w(px(1.)).h(px(BODY_HEIGHT)))
+                        });
+                }
+                body
+            }
+            None => div()
+                .absolute()
+                .inset_0()
+                .child(div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width - 2. * INSETS)).h(px(28.)).rounded(px(4.)).bg(colors.background))
+                .child(ring.rounded(px(4.))),
+        };
         let mut combo = div()
             .id("combo")
             .key_context("ComboBox")
@@ -478,16 +577,15 @@ impl Render for ComboBox {
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(HEIGHT))
-            .child(div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width - 2. * INSETS)).h(px(28.)).rounded(px(4.)).bg(colors.background))
-            .child(ring.rounded(px(4.)))
+            .h(px(height))
+            .child(body)
             .child(
                 div()
                     .absolute()
                     .left_0()
                     .top_0()
-                    .w(px(width - ARROW_WIDTH))
-                    .h(px(HEIGHT))
+                    .w(px(width - arrow_width))
+                    .h(px(height))
                     .overflow_hidden()
                     .map(|area| match &self.editor {
                         Some(editor) => {
@@ -495,6 +593,18 @@ impl Render for ComboBox {
                             // insets and `ComboBox.padding`), as tall as the editor prefers, which
                             // for a borderless text field is the font's height, and centered in it.
                             let (top, height) = match self.editor_kind {
+                                // `layoutEditor` in a flat box: the editor's 21 pixels centered in
+                                // the value's rectangle, its text inside the editor's border.
+                                _ if flat.is_some() => {
+                                    // The text's top is the field's, its baseline the ascent.
+                                    let ascent = metrics.ascent;
+                                    if editor.read(cx).baseline() != Some(ascent) {
+                                        editor.update(cx, |field, _| field.set_baseline(Some(ascent)));
+                                    }
+                                    let rect_height = BODY_HEIGHT - 2. * PADDING_Y;
+                                    let editor_height = metrics.height as f32 + 2. * FLAT_EDITOR_INSETS.0;
+                                    (body_top + PADDING_Y + ((rect_height - editor_height) / 2.).floor() + FLAT_EDITOR_INSETS.0, px(metrics.height as f32))
+                                }
                                 EditorKind::TextField => {
                                     let rect_height = (HEIGHT - 2. * INSETS - 2. * PADDING_Y) as i32;
                                     let height = metrics.height.min(rect_height);
@@ -510,44 +620,52 @@ impl Render for ComboBox {
                                     (EDITOR_TEXT_FIELD_TOP, metrics.line_height().max(px(metrics.height as f32)))
                                 }
                             };
+                            let (left, right) = match flat {
+                                Some(flat) => (value_x + FLAT_EDITOR_INSETS.1, flat.outer.3 + EDITOR_RIGHT_PADDING + FLAT_EDITOR_INSETS.1),
+                                None => (VALUE_X, EDITOR_RIGHT_PADDING),
+                            };
                             area.child(
                                 div()
                                     .absolute()
-                                    .left(px(VALUE_X))
+                                    .left(px(left))
                                     .top(px(top))
-                                    .w(px(width - ARROW_WIDTH - VALUE_X - EDITOR_RIGHT_PADDING))
+                                    .w(px(width - arrow_width - left - right + flat.map_or(0., |flat| flat.outer.3)))
                                     .h(height)
                                     .child(editor.clone()),
                             )
                         }
                         None => {
                             let icon = self.icons.get(self.selected).cloned().flatten();
-                            let value_x = if icon.is_some() { VALUE_X + ICON_SIZE + LCR_GAP } else { VALUE_X };
+                            let text_x = if icon.is_some() { value_x + ICON_SIZE + LCR_GAP } else { value_x };
                             area.children(icon.map(|icon| {
                                 div()
                                     .absolute()
-                                    .left(px(VALUE_X))
-                                    .top(px((HEIGHT - ICON_SIZE) / 2.))
+                                    .left(px(value_x))
+                                    .top(px((height - ICON_SIZE) / 2.))
                                     .child(crate::icon(icon).disabled(!self.enabled))
                             }))
-                            .child(text(self.items.get(self.selected).cloned().unwrap_or_default(), value_x, value_baseline, colors.text))
-                            .children(secondary_x(self.selected, value_x).map(|(secondary, x)| {
+                            .child(text(self.items.get(self.selected).cloned().unwrap_or_default(), text_x, value_baseline, colors.text))
+                            .children(secondary_x(self.selected, text_x).map(|(secondary, x)| {
                                 text(secondary, x, value_baseline, if self.enabled { grey } else { colors.text })
                             }))
                         }
                     }),
             )
-            // An editable box's arrow area is a button, divided from the editor by a line.
-            .when(editable, |combo| {
+            // An editable box's arrow area is a button, divided from the editor by a line; a flat
+            // box paints neither (`myPaintArrowButton` false).
+            .when(editable && flat.is_none(), |combo| {
                 combo.child(div().absolute().left(px(width - ARROW_WIDTH)).top(px(INSETS)).w(px(1.)).h(px(28.)).bg(colors.border))
             })
-            .child(
-                div()
-                    .absolute()
-                    .left(px(width - 25.))
-                    .top(px(10.))
-                    .child(crate::icon("expui/general/chevronDown.svg").disabled(!self.enabled)),
-            );
+            .map(|combo| match flat {
+                Some(_) => combo.child(flat_chevron(width - arrow_width, arrow_width, height, self.enabled, cx)),
+                None => combo.child(
+                    div()
+                        .absolute()
+                        .left(px(width - 25.))
+                        .top(px(10.))
+                        .child(crate::icon("expui/general/chevronDown.svg").disabled(!self.enabled)),
+                ),
+            });
         if self.enabled {
             combo = combo
                 .on_action(cx.listener(Self::select_next))
@@ -570,10 +688,10 @@ impl Render for ComboBox {
                     div()
                         .id("combo-arrow")
                         .absolute()
-                        .left(px(width - ARROW_WIDTH))
+                        .left(px(width - arrow_width))
                         .top_0()
-                        .w(px(ARROW_WIDTH))
-                        .h(px(HEIGHT))
+                        .w(px(arrow_width))
+                        .h(px(height))
                         .on_mouse_down(MouseButton::Left, toggle),
                 );
             } else {
@@ -641,10 +759,41 @@ impl Render for ComboBox {
                 div()
                     .absolute()
                     .left(px(-POPUP_SHIFT))
-                    .top(px(HEIGHT))
+                    .top(px(height))
                     .child(deferred(anchored().child(popup)).with_priority(1)),
             );
         }
-        combo
+        combo.into_any_element()
     }
+}
+
+/// `FlatComboBoxUI.paintArrow`: two lines making a 9 by 5 chevron in the arrow button at `x`, a
+/// pixel lower than the button's rectangle less its insets centers it, in the arrow's color.
+fn flat_chevron(x: f32, button_width: f32, height: f32, enabled: bool, cx: &App) -> gpui::AnyElement {
+    use crate::java2d::{Paint, Segment, Stroke, paint_path};
+    let theme = cx.theme();
+    let color = if enabled {
+        theme.color_or("ComboBox.ArrowButton.iconColor", 0x9A9DA1)
+    } else {
+        theme.color_or("ComboBox.ArrowButton.disabledIconColor", 0x5A5D63)
+    };
+    let (tw, th) = FLAT_ARROW;
+    // `JBInsets.removeFrom(r, insets(1, 0, 1, 1))`, then centered, then the paint's 1 pixel down.
+    let x_u = (((button_width - 1. - tw) / 2.).floor() - 1.).floor();
+    let y_u = ((height - 2. - th) / 2.).floor() + 1. + 1.;
+    let paint = Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: true };
+    gpui::canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+        // In the window's coordinates; two `draw` calls, so their ends overlap where they meet.
+        let (ox, oy) = (f32::from(bounds.origin.x) + x_u, f32::from(bounds.origin.y) + y_u);
+        let left = [Segment::Move(ox, oy), Segment::Line(ox + tw / 2., oy + th)];
+        let right = [Segment::Move(ox + tw / 2., oy + th), Segment::Line(ox + tw, oy)];
+        paint_path(&left, paint, bounds, window, cx);
+        paint_path(&right, paint, bounds, window, cx);
+    })
+        .absolute()
+        .left(px(x))
+        .top_0()
+        .w(px(button_width))
+        .h(px(height))
+        .into_any_element()
 }

@@ -19,7 +19,7 @@ use jolt_ui::checkbox::CheckBox;
 use jolt_ui::form_layout::{Cell, Padding, Row, SMALL_GAP, layout, layout_dialog};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::ActiveTheme;
-use jolt_ui::validation_popup::ValidationPopup;
+use jolt_ui::validation_popup::ValidationTooltip;
 
 const NAME_LABEL: &str = "Branch Name:";
 const CHECKOUT: &str = "Checkout branch";
@@ -47,9 +47,8 @@ pub(crate) struct NewBranchDialog {
     validating: bool,
     /// Where the field is in the window, for the error popup over it.
     field_origin: Rc<StdCell<Point<Pixels>>>,
-    /// The popup's message while one shows (or is opening), and its window.
-    popup_shown: Option<(String, bool)>,
-    popup_window: Option<gpui::WindowHandle<ValidationPopup>>,
+    /// The error popup over the field (`ComponentValidator`).
+    tooltip: ValidationTooltip,
 }
 
 /// Branch names compare as the file system compares file names (`GitReference.BRANCH_NAME_HASHING_STRATEGY`):
@@ -79,12 +78,7 @@ impl NewBranchDialog {
         })
         .detach();
         // The popup goes with the dialog.
-        cx.on_release(|this, cx| {
-            if let Some(popup) = this.popup_window.take() {
-                popup.update(cx, |_, window, _| window.remove_window()).ok();
-            }
-        })
-        .detach();
+        cx.on_release(|this, cx| this.tooltip.close(cx)).detach();
         let names = |kind: jolt_git::RefKind| refs.iter().filter(|r| r.kind == kind).map(|r| r.name.clone()).collect::<Vec<_>>();
         let local_branches = names(jolt_git::RefKind::LocalBranch);
         let mut local_directories: Vec<String> = Vec::new();
@@ -107,8 +101,7 @@ impl NewBranchDialog {
             local_directories,
             validating: false,
             field_origin: Rc::default(),
-            popup_shown: None,
-            popup_window: None,
+            tooltip: ValidationTooltip::default(),
         }
     }
 
@@ -243,39 +236,7 @@ impl Render for NewBranchDialog {
         // `ComponentValidator`: the popup shows while the field has the focus.
         let focused = self.field.focus_handle(cx).contains_focused(window, cx);
         let wanted = validation.filter(|_| focused).map(|validation| (validation.message, validation.warning));
-        if wanted != self.popup_shown {
-            self.popup_shown = wanted.clone();
-            let old = self.popup_window.take();
-            let origin = self.field_origin.get();
-            let parent = window.window_handle();
-            let this = cx.weak_entity();
-            cx.defer(move |cx| {
-                if let Some(old) = old {
-                    old.update(cx, |_, window, _| window.remove_window()).ok();
-                }
-                let Some((message, warning)) = wanted.clone() else { return };
-                let Ok(task) = cx.update_window(parent, |_, window, cx| ValidationPopup::open(&message, warning, origin, 0., window, cx)) else {
-                    return;
-                };
-                cx.spawn(async move |cx| {
-                    let Ok(popup) = task.await else { return };
-                    cx.update(|cx| {
-                        // A popup another change has outdated while it opened closes again.
-                        let current = this.update(cx, |this, _| {
-                            let current = this.popup_shown == wanted;
-                            if current {
-                                this.popup_window = Some(popup);
-                            }
-                            current
-                        });
-                        if !current.unwrap_or(false) {
-                            popup.update(cx, |_, window, _| window.remove_window()).ok();
-                        }
-                    });
-                })
-                .detach();
-            });
-        }
+        self.tooltip.show(wanted, self.field_origin.get(), 0., window, cx);
         div().size_full().child(form)
     }
 }

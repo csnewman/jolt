@@ -52,15 +52,27 @@ pub struct ListItem {
     pub shortcut: Option<SharedString>,
     pub icon: Option<SharedString>,
     pub enabled: bool,
+    /// Grey text in a column after the text (`OptionListCellRenderer`'s option).
+    pub column: Option<SharedString>,
 }
 
 impl ListItem {
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), shortcut: None, icon: None, enabled: true }
+        Self { id: id.into(), text: text.into(), shortcut: None, icon: None, enabled: true, column: None }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn column(mut self, column: impl Into<SharedString>) -> Self {
+        self.column = Some(column.into());
         self
     }
 }
@@ -93,6 +105,22 @@ pub struct ListStyle {
     pub above: Option<f32>,
     /// A border around each separator (`createSeparator`'s, vertical and horizontal).
     pub separator_border: (f32, f32),
+    /// A renderer of its own (a `SimpleColoredComponent`, as `OptionListCellRenderer`): every row
+    /// keeps the icon column (an empty icon where it has none), the text after the icon's gap and
+    /// the component's 1 pixel border, and the items' columns this far after the longest text.
+    pub colored_renderer: Option<ColoredRenderer>,
+    /// Choosing an item leaves the popup open (a list whose items toggle).
+    pub keep_open: bool,
+    /// The popup fills a window of its own, rather than lying over its owner's window.
+    pub own_window: bool,
+}
+
+/// A row renderer built on `SimpleColoredComponent`: its icon gap, and the room before the items'
+/// columns.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ColoredRenderer {
+    pub icon_gap: f32,
+    pub column_gap: f32,
 }
 
 impl ListStyle {
@@ -105,6 +133,7 @@ impl ListStyle {
             above: None,
             // `OptionButtonPopup`'s renderer: `JBUI.Borders.empty(2, 6)` around its separators.
             separator_border: (2., 6.),
+            ..Default::default()
         }
     }
 }
@@ -137,6 +166,10 @@ impl ListPopup {
     pub fn with_style(mut self, style: ListStyle) -> Self {
         self.style = style;
         self
+    }
+
+    pub fn size_for_window(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
+        self.size(window, cx)
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -182,8 +215,34 @@ impl ListPopup {
     /// The room an item's icon takes: its size and gap when any item has one
     /// (`ActionStepBuilder`'s empty icon of the widest), else none.
     fn icon_room(&self) -> f32 {
+        if let Some(renderer) = self.style.colored_renderer {
+            return ICON_SIZE + renderer.icon_gap + crate::colored_text::TEXT_BORDER;
+        }
         let any = self.entries.iter().any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some()));
         if any { ICON_SIZE + ICON_GAP } else { 0. }
+    }
+
+    /// Where the items' columns start from the renderer's left (`OptionListCellRenderer`): the
+    /// longest text by its characters, and the renderer's gap.
+    fn column_x(&self, window: &Window, cx: &App) -> Option<f32> {
+        let renderer = self.style.colored_renderer?;
+        let longest = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ListEntry::Item(item) if item.column.is_some() => Some(&item.text),
+                _ => None,
+            })
+            .max_by_key(|text| text.chars().count())?;
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        Some(f32::from(java_string_width(longest, &font, theme.ui_font_size, window)) + renderer.column_gap)
+    }
+
+    /// Replaces the items, keeping the selection where it was.
+    pub fn set_entries(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>) {
+        self.entries = tidy(entries);
+        cx.notify();
     }
 
     fn separator_height(&self) -> f32 {
@@ -197,16 +256,26 @@ impl ListPopup {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let width_of = |text: &str, font: &gpui::Font| f32::from(java_string_width(text, font, size, window));
+        let column_x = self.column_x(window, cx);
+        // A colored renderer keeps its border at the right too.
+        let right_border = if self.style.colored_renderer.is_some() { crate::colored_text::TEXT_BORDER } else { 0. };
         let rows = self
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                ListEntry::Item(item) => Some(
-                    SELECTION_INSET + INNER_INSET + self.icon_room() + width_of(&item.text, &font)
-                        + item.shortcut.as_ref().map_or(0., |shortcut| width_of(shortcut, &font))
-                        + SELECTION_INSET
-                        + SELECTION_INSET,
-                ),
+                ListEntry::Item(item) => {
+                    let text = match (&item.column, column_x) {
+                        (Some(column), Some(column_x)) => column_x + width_of(column, &font),
+                        _ => width_of(&item.text, &font),
+                    };
+                    Some(
+                        SELECTION_INSET + INNER_INSET + self.icon_room() + text
+                            + item.shortcut.as_ref().map_or(0., |shortcut| width_of(shortcut, &font))
+                            + right_border
+                            + SELECTION_INSET
+                            + SELECTION_INSET,
+                    )
+                }
                 ListEntry::Separator => None,
             })
             .fold(0., f32::max);
@@ -227,11 +296,11 @@ impl Render for ListPopup {
             Some(bottom) if below.y + size.height > f32::from(viewport.height) => point(below.x, bottom - size.height),
             _ => below,
         };
-        let origin = fit(
-            position,
-            size,
-            gpui::size(f32::from(viewport.width), f32::from(viewport.height)),
-        );
+        let origin = if self.style.own_window {
+            point(0., 0.)
+        } else {
+            fit(position, size, gpui::size(f32::from(viewport.width), f32::from(viewport.height)))
+        };
         let theme = cx.theme();
         let background = self.style.background.unwrap_or_else(|| theme.color_chain(&["Popup.background", "List.background"], 0x26282C));
         let foreground = theme.color_or("List.foreground", 0xD1D3D9);
@@ -255,6 +324,10 @@ impl Render for ListPopup {
         };
         let width = size.width;
         let icon_room = self.icon_room();
+        let column_x = self.column_x(window, cx);
+        let selected_foreground = theme.color_or("List.selectionForeground", 0xD1D3D9);
+        let column_color = theme.color_or("Label.infoForeground", 0x73767C);
+        let colored = self.style.colored_renderer.is_some();
         let separator_height = self.separator_height();
         let (separator_y, separator_x) =
             (self.style.separator_border.0 + SEPARATOR_INSET_Y, self.style.separator_border.1 + SEPARATOR_INSET_X);
@@ -279,7 +352,13 @@ impl Render for ListPopup {
                     .into_any_element(),
                 ListEntry::Item(item) => {
                     let selected = self.selected == Some(index) && item.enabled;
-                    let color = if item.enabled { foreground } else { disabled };
+                    let color = if !item.enabled {
+                        disabled
+                    } else if selected && colored {
+                        selected_foreground
+                    } else {
+                        foreground
+                    };
                     let content_x = SELECTION_INSET + INNER_INSET;
                     let text_x = content_x + icon_room;
                     div()
@@ -307,6 +386,13 @@ impl Render for ListPopup {
                                 .child(icon(path).disabled(!item.enabled))
                         }))
                         .child(text(item.text.clone(), text_x, color))
+                        // `OptionListCellRenderer`: the option in grey, or the selection's color,
+                        // where the description's padding ends: an offset from the renderer's own
+                        // left (`SimpleColoredComponent.doPaintText`), though its preferred width
+                        // counts the padding as the description's width.
+                        .children(item.column.clone().zip(column_x).map(|(column, column_x)| {
+                            text(column, content_x + column_x, if selected { selected_foreground } else { column_color })
+                        }))
                         .children(item.shortcut.clone().map(|shortcut| {
                             let shortcut_width = f32::from(java_string_width(&shortcut, &font, font_size, window));
                             text(shortcut, width - 2. * SELECTION_INSET - shortcut_width, shortcut_color)
@@ -323,8 +409,33 @@ impl Render for ListPopup {
             })
             .collect();
         // The platform draws the window's border over the content's outer pixels.
-        let (frame, border) = popup_frame(background, cx);
         let header = self.title.clone().map(|title| TitlePanel::new(title, false).render(width, window, cx));
+        if self.style.own_window {
+            // A window of its own (`HeavyWeightWindow`): rounded by the platform, its border drawn
+            // over the content's outer pixels (`WindowRoundedCornersManager`).
+            let (radius, frame_border, inner) = crate::popup_menu::window_frame(cx);
+            return div()
+                .track_focus(&self.focus_handle)
+                .key_context("ListPopup")
+                .on_key_down(cx.listener(Self::on_key_down))
+                .size_full()
+                .relative()
+                .rounded(px(radius))
+                .bg(background)
+                .font(font)
+                .text_size(font_size)
+                .child(
+                    div()
+                        .w(px(width))
+                        .when_some(header, |list, header| list.child(header))
+                        .when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET)))
+                        .children(rows),
+                )
+                .children(frame_border.map(|border| div().absolute().inset_0().rounded(px(radius)).border_1().border_color(border)))
+                .children(inner.map(|inner| div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)))
+                .into_any_element();
+        }
+        let (frame, border) = popup_frame(background, cx);
         div()
             .track_focus(&self.focus_handle)
             .key_context("ListPopup")
@@ -344,5 +455,6 @@ impl Render for ListPopup {
                     ),
                 ),
             )
+            .into_any_element()
     }
 }

@@ -21,6 +21,7 @@
 // - plugins/git4idea/backend/src/stash/GitStashChangesSaver.java
 // - plugins/git4idea/backend/src/stash/GitStashUtils.kt
 // - platform/vcs-impl/src/com/intellij/vcs/VcsLocaleHelper.kt
+// - plugins/git4idea/backend/src/commands/GitImplBase.java (looksLikeProgress)
 
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
 //! the rest from the `git` executable (`git status --porcelain -z`, `git commit -F`).
@@ -306,8 +307,10 @@ fn update_outcome(output: std::io::Result<Output>, conflicts: &[&str]) -> std::r
     if lines.iter().any(|line| line.contains("The following untracked working tree files would be overwritten by")) {
         return Err(UpdateFailure::UntrackedOverwritten);
     }
-    let text = if stderr.trim().is_empty() { stdout } else { stderr };
-    Err(UpdateFailure::Error(text.trim().to_owned()))
+    // `getErrorOutput`: the error lines, without progress.
+    let errors: Vec<&str> = stderr.lines().map(str::trim_end).filter(|line| !is_progress_line(line)).collect();
+    let text = if errors.is_empty() { stdout.trim().to_owned() } else { errors.join("\n") };
+    Err(UpdateFailure::Error(text))
 }
 
 /// What fetching one remote did (`GitFetchSupportImpl.SingleRemoteResult`).
@@ -328,14 +331,34 @@ fn pruned_ref(line: &str) -> Option<&str> {
     after.split_whitespace().next()
 }
 
-/// Git's progress lines ("Receiving objects: 50% (1/2)", or ending in a carriage return).
+/// `GitImplBase.looksLikeProgress`: a progress line ("Receiving objects: 50% (1/2)", or one of
+/// the indicators, perhaps after "remote: "), which the error output leaves out; also a line git
+/// redraws with a carriage return, or an empty one.
 fn is_progress_line(line: &str) -> bool {
-    line.contains('\r') || line.trim().is_empty() || {
-        let text = line.trim_start_matches("remote: ");
-        ["Counting objects", "Compressing objects", "Receiving objects", "Resolving deltas", "Enumerating objects", "Total "]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
+    const INDICATORS: [&str; 11] = [
+        "Counting objects: ",
+        "Enumerating objects: ",
+        "Compressing objects: ",
+        "Writing objects: ",
+        "Receiving objects: ",
+        "Resolving deltas: ",
+        "Finding sources: ",
+        "Updating files: ",
+        "Checking out files: ",
+        "Expanding reachable commits in commit graph: ",
+        "Delta compression using up to ",
+    ];
+    if line.contains('\r') || line.trim().is_empty() {
+        return true;
     }
+    // `PROGRESS_PATTERN`: `.*:\s*\d{1,3}% \(\d+/\d+\).*`.
+    static PROGRESS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let progress = PROGRESS.get_or_init(|| regex::Regex::new(r"^.*:\s*\d{1,3}% \(\d+/\d+\).*$").expect("progress pattern"));
+    if progress.is_match(line) {
+        return true;
+    }
+    let text = line.strip_prefix("remote: ").unwrap_or(line);
+    INDICATORS.iter().any(|prefix| line.starts_with(prefix) || text.starts_with(prefix))
 }
 
 /// A failed git command, with what it printed.

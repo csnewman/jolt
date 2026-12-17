@@ -319,7 +319,9 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.Stash" => item.enabled = true,
         // `VcsPushAction` and `CommonUpdateProjectAction`: any repository.
         "Vcs.Push" | "Vcs.UpdateProject" => item.enabled = true,
-        "Git.Pull" | "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset"
+        // `GitPull`: with a remote.
+        "Git.Pull" => item.enabled = vcs.repository.has_remotes(),
+        "Git.Merge" | "Git.Rebase" | "Git.Branches" | "Git.Tag" | "Git.Reset"
         | "Git.Configure.Remotes" | "Git.Clone" => {}
         "Git.Fetch" => {}
         "Git.Unstash" => {}
@@ -539,10 +541,10 @@ pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jol
             MenuEntry::Separator => Some(ListEntry::Separator),
             MenuEntry::Item(item) => match item.id.as_ref() {
                 "CopyAbsolutePath" | "CopyFileName" | "CopyContentRootPath" => {
-                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true }))
+                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true, column: None }))
                 }
                 "CopyPathFromRepositoryRootProvider" if context.vcs.is_some() => {
-                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true }))
+                    Some(ListEntry::Item(ListItem { id: item.id, text: item.text, shortcut: item.shortcut, icon: None, enabled: true, column: None }))
                 }
                 _ => None,
             },

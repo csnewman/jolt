@@ -15,6 +15,7 @@ mod log_view;
 mod new_branch_dialog;
 mod main_toolbar;
 mod project_view;
+mod pull_dialog;
 mod push_dialog;
 mod push_operation;
 mod rename_dialog;

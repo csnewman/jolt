@@ -198,6 +198,7 @@ pub(crate) fn show_refactoring_error(title: &str, message: String, window: &mut 
             south_additional: None,
             do_not_ask: None,
             left_buttons: Vec::new(),
+            pack: None,
         title: title.to_owned().into(),
         content: cx.new(|_| content).into(),
         content_size,

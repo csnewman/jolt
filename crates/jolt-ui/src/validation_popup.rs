@@ -135,3 +135,67 @@ impl Render for ValidationPopup {
             .children(inner.map(|inner| div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)))
     }
 }
+
+/// A component's validation popup as `ComponentValidator` keeps it: shown while a message is
+/// wanted (the component has the focus and is invalid), replaced when the message changes, and
+/// closed otherwise. A popup that opens after another change outdated it closes again.
+#[derive(Default)]
+pub struct ValidationTooltip {
+    state: std::rc::Rc<std::cell::RefCell<TooltipState>>,
+}
+
+#[derive(Default)]
+struct TooltipState {
+    shown: Option<(String, bool)>,
+    window: Option<WindowHandle<ValidationPopup>>,
+}
+
+impl ValidationTooltip {
+    /// Shows `wanted` (the message and whether it warns) for a component at `origin` in `parent`,
+    /// or nothing.
+    pub fn show(&self, wanted: Option<(String, bool)>, origin: Point<Pixels>, top_inset: f32, parent: &Window, cx: &mut App) {
+        if self.state.borrow().shown == wanted {
+            return;
+        }
+        let old = {
+            let mut state = self.state.borrow_mut();
+            state.shown = wanted.clone();
+            state.window.take()
+        };
+        let state = self.state.clone();
+        let parent = parent.window_handle();
+        cx.defer(move |cx| {
+            if let Some(old) = old {
+                old.update(cx, |_, window, _| window.remove_window()).ok();
+            }
+            let Some((message, warning)) = wanted.clone() else { return };
+            let Ok(task) = cx.update_window(parent, |_, window, cx| ValidationPopup::open(&message, warning, origin, top_inset, window, cx)) else {
+                return;
+            };
+            cx.spawn(async move |cx| {
+                let Ok(popup) = task.await else { return };
+                cx.update(|cx| {
+                    let current = state.borrow().shown == wanted;
+                    if current {
+                        state.borrow_mut().window = Some(popup);
+                    } else {
+                        popup.update(cx, |_, window, _| window.remove_window()).ok();
+                    }
+                });
+            })
+            .detach();
+        });
+    }
+
+    /// Closes the popup, as its dialog closes.
+    pub fn close(&self, cx: &mut App) {
+        let window = {
+            let mut state = self.state.borrow_mut();
+            state.shown = None;
+            state.window.take()
+        };
+        if let Some(window) = window {
+            window.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+    }
+}
