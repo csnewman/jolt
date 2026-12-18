@@ -7,6 +7,13 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ReverseLinesAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleCaseAction.java
 
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/moveUpDown/MoveLineHandler.java
+// - platform/lang-api/src/com/intellij/codeInsight/editorActions/moveUpDown/LineMover.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/IndentSelectionAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/UnindentSelectionAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/SplitLineAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/JoinLinesAction.java
+
 //! Single-caret editing commands. Each returns one replacement and the selection after it,
 //! so undo and redo can use the same history as typing.
 
@@ -148,6 +155,110 @@ pub(crate) fn toggle_case(doc: &Document, caret: Position, (a, b): (Position, Po
     let b = Position { line: b.line, column: last.chars().count() + if a.line == b.line { a.column } else { 0 } };
     let (anchor, caret) = if caret == a { (b, a) } else { (a, b) };
     Replacement { start, end, text, caret, anchor: Some(anchor) }
+}
+
+pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, id: &str) -> Option<Replacement> {
+    let (mut first, mut last) = lines(selection.unwrap_or((caret, caret)));
+    let mut after = caret;
+    let mut anchor = selection.map(|(a, b)| if caret == a { b } else { a });
+    if id == "EditorSplitLine" {
+        let before = doc.line_slice(caret.line, 0, caret.column);
+        let white = before.trim().is_empty();
+        let start = if white { doc.char_index(caret.line, 0) } else { offset(doc, caret) };
+        let indent: String = before.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        let sep = if doc.line_count() > 1 { separator(doc, caret.line.min(doc.line_count() - 2)) } else { "\n".into() };
+        let text = if white { format!("{indent}{sep}") } else { format!("{sep}{indent}") };
+        return Some(Replacement { start, end: start, text, caret, anchor: None });
+    }
+    if id == "EditorJoinLines" {
+        if selection.is_none() {
+            last = (first + 1).min(doc.line_count() - 1)
+        }
+        if last == first {
+            return None;
+        }
+        let mut text = doc.line(first);
+        let join = text.trim_end_matches([' ', '\t']).chars().count() + 1;
+        for i in first + 1..=last {
+            text.truncate(text.trim_end_matches([' ', '\t']).len());
+            text.push(' ');
+            text.push_str(doc.line(i).trim_start_matches([' ', '\t']));
+        }
+        let column = if selection.is_some() { text.chars().count() } else { join };
+        return Some(Replacement {
+            start: doc.char_index(first, 0),
+            end: line_end(doc, last),
+            text,
+            caret: Position { line: first, column },
+            anchor: None,
+        });
+    }
+    let moving = matches!(id, "MoveLineUp" | "MoveLineDown");
+    let down = id == "MoveLineDown";
+    if moving {
+        if down {
+            if last + 1 >= doc.line_count() {
+                return None;
+            }
+            last += 1;
+        } else {
+            first = first.checked_sub(1)?;
+        }
+        for p in std::iter::once(&mut after).chain(anchor.iter_mut()) {
+            if down && p.line + 1 == doc.line_count() {
+                p.column = doc.line(last - 1).chars().count();
+            } else {
+                p.line = if down { p.line + 1 } else { p.line - 1 };
+            }
+        }
+    }
+    let mut rows: Vec<_> = (first..=last).map(|i| doc.line(i)).collect();
+    if moving {
+        if down { rows.rotate_right(1) } else { rows.rotate_left(1) }
+    } else {
+        // IndentSelectionAction.doIndent extends a whole-line selection to the new start.
+        let whole = selection.is_some_and(|(a, b)| a.column == 0 && (b.column == 0 || offset(doc, b) == doc.len_chars()));
+        for (i, row) in rows.iter_mut().enumerate() {
+            let content = row.trim_start_matches([' ', '\t']);
+            let indent = &row[..row.len() - content.len()];
+            let width = visual_column(indent);
+            let step = crate::editor::TAB_SIZE;
+            let new = if id == "EditorUnindentSelection" { width.saturating_sub(step) } else { width + step };
+            for p in std::iter::once(&mut after).chain(anchor.iter_mut()) {
+                if p.line == first + i && !(whole && i == 0 && p.column == 0) {
+                    p.column = (p.column + new).saturating_sub(indent.chars().count());
+                }
+            }
+            *row = format!("{}{content}", " ".repeat(new));
+        }
+    }
+    let mut text = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            text.push_str(&separator(doc, first + i - 1));
+        }
+        text.push_str(row);
+    }
+    Some(Replacement { start: doc.char_index(first, 0), end: line_end(doc, last), text, caret: after, anchor })
+}
+
+#[test]
+fn transformations_keep_boundaries() {
+    let doc = Document::from_text("a\r\n  b\r\nc");
+    let p = Position { line: 1, column: 2 };
+    for (id, expected) in [
+        ("MoveLineUp", "  b\r\na\r\nc"),
+        ("MoveLineDown", "a\r\nc\r\n  b"),
+        ("EditorSplitLine", "a\r\n  \r\n  b\r\nc"),
+        ("EditorJoinLines", "a\r\n  b c"),
+        ("EditorUnindentSelection", "a\r\nb\r\nc"),
+    ] {
+        let mut out = doc.clone();
+        let change = transform(&doc, p, None, id).unwrap();
+        out.replace(change.start, change.end, &change.text);
+        assert_eq!(out.contents(), expected);
+    }
+    assert!(transform(&doc, Position::default(), None, "MoveLineUp").is_none());
 }
 
 #[cfg(test)]

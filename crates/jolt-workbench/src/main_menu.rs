@@ -67,6 +67,13 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
     }
     let mut item = MenuPresentation { checked: false, visible: true, enabled: true, text: text.to_owned() };
     match id {
+        "MoveLineUp"
+        | "MoveLineDown"
+        | "EditorJoinLines"
+        | "EditorSplitLine"
+        | "EditorIndentSelection"
+        | "EditorUnindentSelection"
+        | "EditorIndentLineOrSelection" => {}
         "PasteMultiple" | "GotoLine" | "Back" | "Forward" => {}
         "EditorToggleColumnMode" => item.checked = editor.column_mode,
         "$Undo" => item.enabled = editor.undo,

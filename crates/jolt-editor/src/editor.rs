@@ -75,6 +75,13 @@ pub const ACTIONS: &[&str] = &[
     "GotoLine",
     "Back",
     "Forward",
+    "MoveLineUp",
+    "MoveLineDown",
+    "EditorJoinLines",
+    "EditorSplitLine",
+    "EditorIndentSelection",
+    "EditorUnindentSelection",
+    "EditorIndentLineOrSelection",
     "EditorLeft",
     "EditorRight",
     "EditorUp",
@@ -1224,6 +1231,24 @@ impl Editor {
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
         let mut selection = self.selection();
+        if matches!(
+            base,
+            "MoveLineUp"
+                | "MoveLineDown"
+                | "EditorJoinLines"
+                | "EditorSplitLine"
+                | "EditorIndentSelection"
+                | "EditorUnindentSelection"
+                | "EditorIndentLineOrSelection"
+        ) || base == "EditorTab" && selection.is_some_and(|(a, b)| a.line != b.line) && self.block().is_none()
+        {
+            if !self.one_line
+                && let Some(change) = crate::line_actions::transform(&self.document, self.caret, selection, base)
+            {
+                self.replace_lines(change, cx);
+            }
+            return;
+        }
         if let Some(block) = self.block() {
             match base {
                 "$Copy" | "CopyAsPlainText" | "$Cut" if block.left == block.right => {
