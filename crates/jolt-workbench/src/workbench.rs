@@ -2034,7 +2034,7 @@ impl Workbench {
             position,
             move |_, id, _, cx| {
                 if let Some(text) = texts.get(&id) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                    jolt_ui::clipboard::write(text.clone(), cx);
                 }
             },
             window,

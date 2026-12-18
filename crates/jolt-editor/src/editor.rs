@@ -71,6 +71,10 @@ const LONG_LINE: usize = 4096;
 /// The IntelliJ editor actions the editor implements; the keymap binds their shortcuts in the
 /// "Editor" key context.
 pub const ACTIONS: &[&str] = &[
+    "PasteMultiple",
+    "GotoLine",
+    "Back",
+    "Forward",
     "EditorLeft",
     "EditorRight",
     "EditorUp",
@@ -1225,14 +1229,14 @@ impl Editor {
                 "$Copy" | "CopyAsPlainText" | "$Cut" if block.left == block.right => {
                     let from = self.document.char_index(block.first, 0);
                     let to = self.char_index(self.line_range(block.last).1);
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.document.text(from, to)));
+                    jolt_ui::clipboard::write(self.document.text(from, to), cx);
                     if base == "$Cut" {
                         self.edit(from, to, "", false, cx);
                     }
                     return;
                 }
                 "$Copy" | "CopyAsPlainText" | "$Cut" => {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(block.copy(&self.document)));
+                    jolt_ui::clipboard::write(block.copy(&self.document), cx);
                     if base == "$Cut" {
                         self.replace_lines(block.replace(&self.document, "", false, false), cx);
                     }
@@ -1353,7 +1357,7 @@ impl Editor {
                 let (start, end) = selection.unwrap_or_else(|| self.line_range(line));
                 let text =
                     self.document.text(self.document.char_index(start.line, start.column), self.document.char_index(end.line, end.column));
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                jolt_ui::clipboard::write(text, cx);
                 return;
             }
             "$Cut" => {
@@ -1362,7 +1366,7 @@ impl Editor {
                     None => self.line_range(line),
                 };
                 let (start, end) = (self.char_index(start), self.char_index(end));
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.document.text(start, end)));
+                jolt_ui::clipboard::write(self.document.text(start, end), cx);
                 self.edit(start, end, "", false, cx);
                 return;
             }

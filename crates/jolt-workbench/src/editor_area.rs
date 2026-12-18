@@ -12,6 +12,9 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/ShowIntentionActionsHandler.kt
 // - platform/scratch/backend/src/com/intellij/ide/scratch/ScratchFromSelectionIntention.java
 // - platform/platform-impl/src/com/intellij/ide/actions/SearchWebAction.java
+// - platform/platform-impl/src/com/intellij/ide/util/GotoLineNumberDialog.java
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/history/IdeDocumentHistoryImpl.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/PasteFromHistoryAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/CopyReferenceAction.java
 // - platform/refactoring/src/com/intellij/ide/actions/FqnUtil.java
 
@@ -58,6 +61,8 @@ pub struct EditorArea {
     find_files: Option<Entity<crate::find_files::FindFiles>>,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
     closed: Vec<PathBuf>,
+    back: Vec<(PathBuf, usize)>,
+    forward: Vec<(PathBuf, usize)>,
     /// Whether the Project tool window shows, which drops its line from the empty text.
     project_view_visible: bool,
 }
@@ -90,11 +95,52 @@ impl EditorArea {
             context_menu: ContextMenu::default(),
             find_files: None,
             closed: Vec::new(),
+            back: vec![],
+            forward: vec![],
             project_view_visible: true,
         }
     }
 
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.location(cx).is_some_and(|(p, _)| p != path) {
+            self.remember(cx);
+        }
+        self.open_at_path(path, window, cx);
+    }
+
+    fn location(&self, cx: &App) -> Option<(PathBuf, usize)> {
+        let tab = self.tabs.get(self.active?)?;
+        let TabContent::Editor(editor) = &tab.content else { return None };
+        Some((tab.path.clone(), editor.read(cx).caret_offset()))
+    }
+
+    fn remember(&mut self, cx: &App) {
+        if let Some(location) = self.location(cx)
+            && self.back.last() != Some(&location)
+        {
+            self.back.push(location);
+            self.forward.clear();
+        }
+    }
+
+    fn navigate(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.location(cx);
+        while let Some(target) = if back { self.back.pop() } else { self.forward.pop() } {
+            if current.as_ref() == Some(&target) || !target.0.is_file() {
+                continue;
+            }
+            if let Some(here) = current {
+                if back { self.forward.push(here) } else { self.back.push(here) }
+            }
+            self.open_at_path(target.0, window, cx);
+            if let Some(TabContent::Editor(editor)) = self.active.map(|i| &self.tabs[i].content) {
+                editor.update(cx, |ed, cx| ed.select_range(target.1, target.1, cx));
+            }
+            break;
+        }
+    }
+
+    fn open_at_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let index = match self.tabs.iter().position(|tab| tab.path == path) {
             Some(index) => index,
             None => {
@@ -391,6 +437,74 @@ impl EditorArea {
             "Annotate" => self.toggle_annotation(cx),
             "RevealIn" => crate::context_menus::reveal(&tab.path),
             "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
+            "Back" | "Forward" => self.navigate(action.id == "Back", window, cx),
+            "GotoLine" => {
+                use jolt_ui::input_popup::{InputMessage, InputPopup};
+                let TabContent::Editor(editor) = &tab.content else { return };
+                let editor = editor.clone();
+                let caret = editor.read(cx).caret();
+                let parse = move |s: &str| crate::editor_actions::coordinates(s, caret.line);
+                let popup = cx.new(|cx| {
+                    InputPopup::new(
+                        "Go to Line:Column",
+                        false,
+                        move |s| parse(s).is_none().then(|| InputMessage::Error("Invalid line or column".into())),
+                        cx,
+                    )
+                });
+                popup.update(cx, |popup, cx| popup.initial_value(&format!("{}:{}", caret.line + 1, caret.column + 1), cx));
+                ContextMenu::show_input(
+                    self,
+                    |this| &mut this.context_menu,
+                    popup,
+                    move |this, value, _, cx| {
+                        let Some((line, col)) = parse(&value) else { return };
+                        this.remember(cx);
+                        editor.update(cx, |ed, cx| {
+                            let doc = ed.document();
+                            let offset = doc.char_index(line.min(doc.line_count() - 1), col);
+                            ed.select_range(offset, offset, cx);
+                        });
+                    },
+                    window,
+                    cx,
+                );
+            }
+            "PasteMultiple" => {
+                use jolt_ui::list_popup::{ListEntry, ListItem};
+                let TabContent::Editor(editor) = &tab.content else { return };
+                let position = editor.read(cx).popup_position(cx);
+                let history = jolt_ui::clipboard::entries(cx);
+                if history.is_empty() {
+                    editor.update(cx, |ed, cx| ed.information_hint("Clipboard is empty", cx));
+                    return;
+                }
+                let entries = history
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| {
+                        let label = text.chars().take(100).collect::<String>().replace(['\n', '\r', '\t'], " ");
+                        ListEntry::Item(ListItem::new(i.to_string(), label))
+                    })
+                    .collect();
+                ContextMenu::show_list(
+                    self,
+                    |this| &mut this.context_menu,
+                    Some("Choose Content to Paste".into()),
+                    entries,
+                    position,
+                    move |_, id, window, cx| {
+                        if let Ok(i) = id.parse::<usize>()
+                            && let Some(text) = history.get(i)
+                        {
+                            jolt_ui::clipboard::write(text.to_string(), cx);
+                            window.dispatch_action(Box::new(jolt_ui::PerformAction { id: "$Paste".into() }), cx)
+                        }
+                    },
+                    window,
+                    cx,
+                )
+            }
             "CompareClipboardWithSelection" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
                 self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, cx)));
@@ -414,6 +528,7 @@ impl EditorArea {
                     match event {
                         FindEvent::Close => this.focus_active(window, cx),
                         FindEvent::Open(path, start, end) => {
+                            this.remember(cx);
                             this.open(path.clone(), window, cx);
                             if let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) {
                                 editor.update(cx, |ed, cx| ed.select_range(*start, *end, cx));
@@ -431,7 +546,7 @@ impl EditorArea {
                 if let Some(text) = editor.read(cx).selected_text() {
                     // SearchWebAction performs Copy before opening the search.
                     let url = crate::editor_actions::web_search_url(&text);
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    jolt_ui::clipboard::write(text, cx);
                     cx.open_url(&url);
                 }
             }
@@ -477,7 +592,7 @@ impl EditorArea {
                 // path (absolute outside the project) followed by the one-based line.
                 let path = tab.path.strip_prefix(&self.root).unwrap_or(&tab.path);
                 let line = editor.read(cx).caret().line + 1;
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{}:{line}", path.display())));
+                jolt_ui::clipboard::write(format!("{}:{line}", path.display()), cx);
             }
             _ => cx.propagate(),
         }

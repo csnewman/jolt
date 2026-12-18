@@ -244,7 +244,7 @@ impl TextField {
             "$SelectAll" => self.select_all(cx),
             "$Copy" | "$Cut" if has_selection => {
                 let text: String = self.text.chars().skip(start).take(end - start).collect();
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                crate::clipboard::write(text, cx);
                 if base == "$Cut" {
                     self.replace(start, end, "", cx);
                 }

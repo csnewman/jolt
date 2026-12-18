@@ -100,6 +100,13 @@ impl InputPopup {
         Self { title: title.into(), field, message: None, live, validate: Box::new(validate), _subscription: subscription }
     }
 
+    pub fn initial_value(&self, value: &str, cx: &mut App) {
+        self.field.update(cx, |field, cx| {
+            field.set_empty_text("");
+            field.set_text(value, cx)
+        });
+    }
+
     fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
         match action.id.as_ref() {
             "EditorEnter" => {

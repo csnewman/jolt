@@ -186,7 +186,8 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
             item.icon = if column_mode { MenuIcon::Checked } else { MenuIcon::Unchecked };
         }
         "ShowIntentionActions" | "Generate" | "CompareClipboardWithSelection" => item.enabled = true,
-        "RenameElement" | "PasteMultiple" => {}
+        "PasteMultiple" => item.enabled = true,
+        "RenameElement" => {}
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.enabled = true,
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
         "GotoDeclaration"
