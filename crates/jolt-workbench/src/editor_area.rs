@@ -262,10 +262,19 @@ impl EditorArea {
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
                     // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
-                    EditorEvent::DocumentChanged => {
+                    EditorEvent::DocumentChanged { start, end, inserted_lines } => {
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| matches!(&tab.content, TabContent::Editor(e) if e == editor)) {
                             if let Some(TabContent::Editor(other)) = &tab.twin {
                                 other.update(cx, |other, cx| other.sync_document(editor, cx));
+                            }
+                            for (path, line) in &mut this.history.bookmarks {
+                                if path == &tab.path {
+                                    if *line > end.line || (*line == end.line && end.column == 0) {
+                                        *line = *line - end.line + start.line + inserted_lines;
+                                    } else if *line > start.line {
+                                        *line = start.line;
+                                    }
+                                }
                             }
                             tab.preview = false;
                             tab.record(this.recovery_dir.as_deref(), cx);
@@ -281,7 +290,7 @@ impl EditorArea {
                         );
                         this.show_popup(entries, *position, window, cx);
                     }
-                    EditorEvent::GutterPopup { position, .. } => this.show_gutter_popup(editor.clone(), *position, window, cx),
+                    EditorEvent::GutterPopup { position, line } => this.show_gutter_popup(editor.clone(), *line, *position, window, cx),
                 })
                 .detach();
                 TabContent::Editor(editor)
@@ -408,6 +417,18 @@ impl EditorArea {
     /// Follows a file or folder that moved from `old` to `new`: its editors, and those of the
     /// files in it, show the new path and name (the virtual file keeps its editors as it is renamed).
     pub(crate) fn renamed(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        for path in self
+            .history
+            .recent
+            .iter_mut()
+            .chain(self.closed.iter_mut())
+            .chain(self.groups.selected.iter_mut().flatten())
+            .chain(self.history.bookmarks.iter_mut().chain(&mut self.back).chain(&mut self.forward).map(|p| &mut p.0))
+        {
+            if let Ok(rest) = path.strip_prefix(old) {
+                *path = if rest.as_os_str().is_empty() { new.to_owned() } else { new.join(rest) };
+            }
+        }
         for tab in &mut self.tabs {
             let Ok(rest) = tab.path.strip_prefix(old) else { continue };
             tab.path = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
@@ -463,10 +484,19 @@ impl EditorArea {
     /// The gutter's popup menu (`IdeActions.GROUP_EDITOR_GUTTER`), its actions presented for
     /// the file (`AnAction.update`): what Jolt does not do yet is disabled, and what does not
     /// apply is hidden.
-    fn show_gutter_popup(&mut self, editor: Entity<Editor>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_gutter_popup(
+        &mut self,
+        editor: Entity<Editor>,
+        line: usize,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.iter().find(|tab| matches!(&tab.content, TabContent::Editor(e) if *e == editor)) else { return };
         // `AnnotateToggleAction`: for a file under Git, "Annotate with Git Blame"
         // (`GitAnnotationProvider.getCustomActionName`), checked while the annotation shows.
+        let loc = (tab.path.clone(), line);
+        let marked = self.history.bookmarks.contains(&loc);
         let in_git = jolt_git::Repository::discover(&tab.path).is_some();
         let annotated = editor.read(cx).has_annotation();
         let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
@@ -477,8 +507,10 @@ impl EditorArea {
                     item.enabled = true;
                     item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
-                // Bookmarks: the line has none, so the actions that add one (`BookmarkBundle`).
-                "ToggleBookmark" => item.text = "Add Bookmark".into(),
+                "ToggleBookmark" => {
+                    item.enabled = true;
+                    item.text = if marked { "Remove Bookmark" } else { "Add Bookmark" }.into()
+                }
                 "ToggleBookmarkWithMnemonic" => item.text = "Add Mnemonic Bookmark\u{2026}".into(),
                 "EditorToggleUseSoftWraps" => {
                     item.enabled = true;
@@ -508,7 +540,21 @@ impl EditorArea {
             }
             true
         });
-        self.show_popup(entries, position, window, cx);
+        ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |this, id, window, cx| {
+                if id == "ToggleBookmark" {
+                    this.toggle_bookmark(loc.clone(), cx)
+                } else {
+                    window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn show_popup(
@@ -604,50 +650,11 @@ impl EditorArea {
                 self.activate(self.tabs.len(), window, cx);
             }
             "ReplaceInPath" | "FindInPath" | "FindSelectionInPath" => {
-                use crate::find_files::{FindEvent, FindFiles};
-                let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
-                let query = editor.read(cx).selected_text().unwrap_or_default();
-                let open = self
-                    .tabs
-                    .iter()
-                    .filter_map(|t| match &t.content {
-                        TabContent::Editor(e) => Some((t.path.clone(), e.read(cx).document().clone())),
-                        _ => None,
-                    })
-                    .collect();
-                let popup = cx.new(|cx| FindFiles::new(self.root.clone(), open, query, action.id == "ReplaceInPath", window, cx));
-                cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
-                    this.find_files = None;
-                    match event {
-                        FindEvent::Replace(changes) => {
-                            let mut edits = vec![];
-                            for change in changes {
-                                this.open(change.path.clone(), window, cx);
-                                let Some(TabContent::Editor(ed)) = this.active.map(|i| &this.tabs[i].content) else { return };
-                                if crate::find_files::stamp(ed.read(cx).document()) != change.stamp {
-                                    ed.update(cx, |ed, cx| ed.information_hint("File changed. Run search again.", cx));
-                                    return;
-                                }
-                                edits.push((ed.clone(), change));
-                            }
-                            for (ed, change) in edits {
-                                ed.update(cx, |ed, cx| ed.replace_range(change.start, change.end, &change.text, cx));
-                            }
-                        }
-                        FindEvent::Close => this.focus_active(window, cx),
-                        FindEvent::Open(path, start, end) => {
-                            this.remember(cx);
-                            this.open(path.clone(), window, cx);
-                            if let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) {
-                                editor.update(cx, |ed, cx| ed.select_range(*start, *end, cx));
-                            }
-                        }
-                    }
-                    cx.notify();
-                })
-                .detach();
-                self.find_files = Some(popup);
-                cx.notify();
+                let query = match &tab.content {
+                    TabContent::Editor(ed) => ed.read(cx).selected_text().unwrap_or_default(),
+                    _ => String::new(),
+                };
+                self.find_in(self.root.clone(), query, action.id == "ReplaceInPath", window, cx);
             }
             "$SearchWeb" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
@@ -781,6 +788,7 @@ impl EditorArea {
 
         div()
             .id(("editor-tab", index))
+            .drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)))
             .when(tab.is_some(), |d| {
                 d.on_drag(groups::DragTab(index), |_, _, _, cx| cx.new(|_| groups::DragImage)).on_drop(cx.listener(
                     move |this, drag: &groups::DragTab, window, cx| {
@@ -1152,5 +1160,53 @@ mod preview_tests {
         assert_eq!(open(&mut tabs, Some(1), "c", false), 1);
         assert_eq!(tabs.len(), 2);
         assert!(tabs.iter().all(|tab| !tab.preview));
+    }
+}
+
+impl EditorArea {
+    pub(crate) fn find_in(&mut self, root: PathBuf, query: String, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::find_files::{FindEvent, FindFiles};
+
+        let open = self
+            .tabs
+            .iter()
+            .filter_map(|t| match &t.content {
+                TabContent::Editor(e) => Some((t.path.clone(), e.read(cx).document().clone())),
+                _ => None,
+            })
+            .collect();
+        let popup = cx.new(|cx| FindFiles::new(root, open, query, replace, window, cx));
+        cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
+            this.find_files = None;
+            match event {
+                FindEvent::Replace(changes) => {
+                    let mut edits = vec![];
+                    for change in changes {
+                        this.open(change.path.clone(), window, cx);
+                        let Some(TabContent::Editor(ed)) = this.active.map(|i| &this.tabs[i].content) else { return };
+                        if crate::find_files::stamp(ed.read(cx).document()) != change.stamp {
+                            ed.update(cx, |ed, cx| ed.information_hint("File changed. Run search again.", cx));
+                            return;
+                        }
+                        edits.push((ed.clone(), change));
+                    }
+                    for (ed, change) in edits {
+                        ed.update(cx, |ed, cx| ed.replace_range(change.start, change.end, &change.text, cx));
+                    }
+                }
+                FindEvent::Close => this.focus_active(window, cx),
+                FindEvent::Open(path, start, end) => {
+                    this.remember(cx);
+                    this.open(path.clone(), window, cx);
+                    if let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) {
+                        editor.update(cx, |ed, cx| ed.select_range(*start, *end, cx));
+                    }
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.find_files = Some(popup);
+        cx.notify();
     }
 }

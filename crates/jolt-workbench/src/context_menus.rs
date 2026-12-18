@@ -147,7 +147,10 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         }
         "ChangesView.ApplyPatch" => return matches!(extension.as_str(), "patch" | "diff"),
         // Find and Replace in Files act on a folder.
-        "FindInPath" | "ReplaceInPath" => return !file,
+        "FindInPath" | "ReplaceInPath" => {
+            item.enabled = !file;
+            return !file;
+        }
         "RefactoringMenu" => {
             item.enabled = true;
             item.text = "Refactor".into()

@@ -58,6 +58,7 @@ mod docking;
 mod transfers;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
+    frame_bounds: gpui::Bounds<Pixels>,
     file_clipboard: Option<(PathBuf, bool)>,
     root: PathBuf,
     toolbar: MainToolbarModel,
@@ -114,6 +115,7 @@ impl Workbench {
         cx.on_release(move |_, cx| cx.default_global::<crate::OpenProjects>().0.retain(|project| project.window != window_id)).detach();
         // The main menu presents its actions for the active project.
         crate::main_menu::refresh(root.clone(), cx);
+        cx.observe_window_bounds(window, |this, window, _| this.frame_bounds = window.bounds()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.editors.update(cx, |ed, cx| ed.reload(&[], window, cx));
@@ -255,6 +257,7 @@ impl Workbench {
 
         let mut workbench = Self {
             floating: Default::default(),
+            frame_bounds: window.bounds(),
             file_clipboard: None,
             toolbar: MainToolbarModel {
                 project_name,
@@ -1567,6 +1570,7 @@ impl Workbench {
                 .collect(),
         );
         let mut mode = MenuItem::new("ToolWindowViewMode", "View Mode");
+        mode.enabled = matches!(tool, layout::PROJECT | "Commit" | "Version Control");
         mode.submenu = Some(
             ["Docked", "Float"]
                 .into_iter()
@@ -1971,6 +1975,9 @@ impl Workbench {
             return;
         }
         match id {
+            "FindInPath" | "ReplaceInPath" => {
+                self.editors.update(cx, |ed, cx| ed.find_in(context.path.clone(), String::new(), id == "ReplaceInPath", window, cx))
+            }
             "OpenInRightSplit" => self.editors.update(cx, |area, cx| {
                 area.open(context.path.clone(), window, cx);
                 area.active_tab_action("SplitVertically", window, cx);
@@ -3000,6 +3007,9 @@ impl Render for Workbench {
                     return;
                 }
                 match action.id.as_ref() {
+                    "FindInPath" | "ReplaceInPath" => this
+                        .editors
+                        .update(cx, |ed, cx| ed.find_in(this.root.clone(), String::new(), action.id == "ReplaceInPath", window, cx)),
                     "Synchronize" => {
                         this.project_view.update(cx, |view, cx| view.refresh(cx));
                         this.editors.update(cx, |ed, cx| ed.synchronize(window, cx));
@@ -3574,6 +3584,9 @@ pub fn save_all(cx: &mut App) -> bool {
 impl Workbench {
     fn save_workspace(&self, cx: &App) {
         self.editors.read(cx).persist(cx);
+        let b = self.frame_bounds;
+        let bounds = [f32::from(b.origin.x), b.origin.y.into(), b.size.width.into(), b.size.height.into()];
+        let floats: Vec<_> = self.floating.keys().copied().collect();
         let windows: Vec<_> = self
             .tool_windows
             .iter()
@@ -3582,7 +3595,7 @@ impl Workbench {
         jolt_settings::ProjectProperties::set(
             &self.root,
             "layout",
-            serde_json::json!({"weights":[self.left_weight,self.right_weight,self.bottom_weight],"windows":windows}),
+            serde_json::json!({"frame":bounds,"floating":floats,"weights":[self.left_weight,self.right_weight,self.bottom_weight],"windows":windows}),
         );
     }
     fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3598,6 +3611,13 @@ impl Workbench {
             self.left_width = size.width * l;
             self.right_width = size.width * r;
             self.bottom_height = size.height * b;
+        }
+        if let Some(floats) = data["floating"].as_array() {
+            for name in floats {
+                if let Some(id) = self.tool_windows.iter().find(|t| name == t.id).map(|t| t.id) {
+                    cx.defer_in(window, move |this, window, cx| this.float_tool(id, window, cx));
+                }
+            }
         }
         if let Some(rows) = data["windows"].as_array() {
             for row in rows {

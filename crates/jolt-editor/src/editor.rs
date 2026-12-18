@@ -182,7 +182,7 @@ pub struct EditMenuState {
 /// What an editor tells its owner.
 pub enum EditorEvent {
     /// Text has changed, including via undo or redo.
-    DocumentChanged,
+    DocumentChanged { start: Position, end: Position, inserted_lines: usize },
     /// A right click in the gutter at a window position, on a line: its popup menu
     /// (`EditorGutterComponentImpl.invokePopup` with `IdeActions.GROUP_EDITOR_GUTTER`).
     GutterPopup { position: Point<Pixels>, line: usize },
@@ -1278,15 +1278,17 @@ impl Editor {
 
     fn apply(&mut self, start: usize, end: usize, text: &str, after: Option<(Position, Option<Position>)>, cx: &mut Context<Self>) {
         self.secondary.clear();
-        let (first_line, last_line) = (self.position_of(start).line, self.position_of(end).line);
+        let (edit_start, edit_end) = (self.position_of(start), self.position_of(end));
+        let (first_line, last_line) = (edit_start.line, edit_end.line);
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
         self.expansion.clear();
         self.layout.edit(start, end, text);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
-        cx.emit(EditorEvent::DocumentChanged);
+        let inserted_lines = text.matches('\n').count();
+        cx.emit(EditorEvent::DocumentChanged { start: edit_start, end: edit_end, inserted_lines });
         if let Some((annotation, _)) = self.annotation.as_mut() {
-            Rc::make_mut(annotation).edit(first_line, last_line, text.matches('\n').count());
+            Rc::make_mut(annotation).edit(first_line, last_line, inserted_lines);
         }
         // Scroll once to the final caret. A whole-document sort must not scroll to EOF
         // or make the find bar choose a match there before following the moved line.

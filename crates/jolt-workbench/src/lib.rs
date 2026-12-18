@@ -120,6 +120,15 @@ pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Re
     // A fractional origin makes the window a pixel taller once macOS rounds its frame.
     let mut bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
+    // Restore the project frame when its title bar is still on a connected display.
+    if let Some(layout) = jolt_settings::ProjectProperties::get(&root, "layout")
+        && let Ok([x, y, w, h]) = serde_json::from_value::<[f32; 4]>(layout["frame"].clone())
+        && w >= 640.
+        && h >= 400.
+        && cx.displays().iter().any(|d| d.bounds().contains(&point(px(x + w / 2.), px(y) + toolbar_height / 2.)))
+    {
+        bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    }
     let options = WindowOptions {
         focus,
         window_bounds: Some(WindowBounds::Windowed(bounds)),

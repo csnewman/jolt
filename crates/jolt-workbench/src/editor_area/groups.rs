@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorWindow.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
+// - platform/platform-api/src/com/intellij/openapi/ui/OnePixelDivider.java
 // - platform/platform-impl/src/com/intellij/ide/actions/SplitAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/PinActiveTabAction.java
 
@@ -236,13 +237,21 @@ impl EditorArea {
         let down = self.groups.down;
         let ratio = relative(self.groups.ratio);
         let border = cx.theme().color_chain(&["EditorPane.splitBorder", "Component.borderColor"], 0x393B40);
-        let divider = div()
+        // OnePixelDivider.isInDragZone, registry key ide.splitter.mouseZone.
+        let zone = px(6.);
+        let handle = div()
             .id("editor-divider")
-            .bg(border)
-            .flex_none()
-            .when(down, |d| d.h(px(1.)).w_full().cursor_row_resize())
-            .when(!down, |d| d.w(px(1.)).h_full().cursor_col_resize())
+            .absolute()
+            .when(down, |d| d.top(-zone).left_0().h(zone * 2.).w_full().cursor_row_resize())
+            .when(!down, |d| d.left(-zone).top_0().w(zone * 2.).h_full().cursor_col_resize())
             .on_drag(Resize, |_, _, _, cx| cx.new(|_| DragImage));
+        let divider = div()
+            .relative()
+            .flex_none()
+            .bg(border)
+            .when(down, |d| d.h(px(1.)).w_full())
+            .when(!down, |d| d.w(px(1.)).h_full())
+            .child(gpui::deferred(handle));
         div()
             .size_full()
             .flex()

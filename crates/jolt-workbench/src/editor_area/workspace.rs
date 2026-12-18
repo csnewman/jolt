@@ -97,6 +97,17 @@ impl EditorArea {
             });
         }
     }
+    pub(super) fn toggle_bookmark(&mut self, loc: Location, cx: &mut Context<Self>) {
+        let marks = &mut self.history.bookmarks;
+        if let Some(i) = marks.iter().position(|x| x == &loc) {
+            marks.remove(i);
+        } else {
+            marks.push(loc);
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
     pub(crate) fn navigation_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let here = self.active.and_then(|i| {
             let t = &self.tabs[i];
@@ -111,14 +122,7 @@ impl EditorArea {
             }
             "ToggleBookmark" => {
                 if let Some(loc) = here {
-                    let marks = &mut self.history.bookmarks;
-                    if let Some(i) = marks.iter().position(|x| x == &loc) {
-                        marks.remove(i);
-                    } else {
-                        marks.push(loc);
-                    }
-                    self.persist(cx);
-                    cx.notify();
+                    self.toggle_bookmark(loc, cx);
                 }
                 return true;
             }
