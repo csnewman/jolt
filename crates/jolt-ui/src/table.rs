@@ -41,6 +41,8 @@ pub fn bind_keys(cx: &mut App) {
 /// The default renderer's `JLabel` border merged with `JBTableHeader`'s indent
 /// (`JBUI.Borders.empty(0, 8)`): the header text's left inset.
 const HEADER_TEXT_INSET: f32 = 8.;
+/// Table.cellNoFocusBorder (Darcula and IntelliJ themes).
+pub const CELL_INSET: f32 = 3.;
 
 /// A column: its name in the header and its preferred width (`TableColumn.setPreferredWidth`).
 #[derive(Clone)]
@@ -72,6 +74,8 @@ type Renderer = dyn Fn(usize, usize, CellState, &mut Window, &mut App) -> AnyEle
 
 pub struct Table {
     columns: Vec<TableColumn>,
+    editable: bool,
+    fixed_first: Option<f32>,
     row_count: usize,
     selected: Option<usize>,
     hovered: Option<usize>,
@@ -120,6 +124,8 @@ impl Table {
         let viewport_width = columns.iter().map(|column| column.preferred_width).sum();
         Self {
             columns,
+            editable: false,
+            fixed_first: None,
             row_count: 0,
             selected: None,
             hovered: None,
@@ -156,6 +162,20 @@ impl Table {
 
     pub fn set_viewport_width(&mut self, width: f32) {
         self.viewport_width = width;
+    }
+
+    /// TableView adds Table.cellNoFocusBorder to ColumnInfo.getWidth.
+    pub fn fixed_first_column(&mut self, width: f32) {
+        // TableView also includes two pixels for vertical grid lines.
+        self.fixed_first = Some(width + 2. * CELL_INSET + 2.);
+    }
+
+    /// JTextField cell editors retain focus when the enclosing row is selected.
+    pub fn editable(&mut self) {
+        self.editable = true;
+    }
+    fn effective_height(&self, cx: &App) -> f32 {
+        if self.editable { crate::form::FIELD_HEIGHT + 1. } else { Self::row_height(cx) }
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -195,9 +215,12 @@ impl Table {
     /// the rows there are, and `Table.rowHeight` for each missing up to the visible count.
     pub fn preferred_size(&self, cx: &App) -> gpui::Size<f32> {
         let rows = if self.row_count == 0 {
-            table::row_height(cx.theme()) * self.visible_row_count as f32
+            // JBTable.getPreferredScrollableViewportSize adds another half
+            // row for ide.preferred.scrollable.viewport.extra.space.
+            let height = table::row_height(cx.theme());
+            height * self.visible_row_count as f32 + (height / 2.).floor()
         } else {
-            let row_height = Self::row_height(cx);
+            let row_height = self.effective_height(cx);
             row_height * self.row_count.min(self.visible_row_count) as f32
                 + self.visible_row_count.saturating_sub(self.row_count) as f32 * row_height
         };
@@ -207,6 +230,11 @@ impl Table {
     /// The columns' widths in a table `width` wide (`JTable.doLayout` with
     /// `AUTO_RESIZE_SUBSEQUENT_COLUMNS` and no column resized).
     fn column_widths(&self, width: f32) -> Vec<f32> {
+        if let Some(first) = self.fixed_first
+            && self.columns.len() == 2
+        {
+            return vec![first, (width - first).max(0.)];
+        }
         let preferred: Vec<i64> = self.columns.iter().map(|column| column.preferred_width as i64).collect();
         resize_columns(&preferred, width as i64).into_iter().map(|width| width as f32).collect()
     }
@@ -227,7 +255,11 @@ impl Table {
     }
 
     fn mouse_down(&mut self, row: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle, cx);
+        if self.editable {
+            cx.stop_propagation();
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
         self.select(Some(row), cx);
         // `DoubleClickListener`.
         if event.click_count == 2 {
@@ -294,7 +326,7 @@ impl Table {
             selected,
             foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
         };
-        let height = Self::row_height(cx);
+        let height = self.effective_height(cx);
         let renderer = self.renderer.clone();
         let mut x = 0.;
         let mut cells = Vec::new();
@@ -359,7 +391,7 @@ fn resize_columns(preferred: &[i64], target: i64) -> Vec<i64> {
 
 impl Render for Table {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus_handle.is_focused(window);
+        let focused = self.focus_handle.contains_focused(window, cx);
         let theme = cx.theme();
         let widths = self.column_widths(self.size.width);
         let header = self.render_header(&widths, cx);
@@ -369,7 +401,7 @@ impl Render for Table {
         let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
         let this = cx.weak_entity();
         let status = (self.row_count == 0).then(|| {
-            let rows = gpui::size(self.size.width, self.size.height - Self::header_height(cx));
+            let rows = self.size;
             crate::status_text::status_text(self.empty_text.clone(), rows, true, window, cx)
         });
         let row_widths = widths.clone();

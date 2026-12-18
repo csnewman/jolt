@@ -47,6 +47,12 @@ impl Global for DialogTitle {}
 pub fn init(cx: &mut App) {
     dialog::bind_keys(cx);
     storage::load(cx);
+    fn sync_tree(cx: &mut App) {
+        let options = cx.try_global::<pages::AppearanceOptions>().cloned().unwrap_or_default();
+        cx.set_global(jolt_ui::tree::TreeAppearance { guides: options.indent_guides, compact: options.smaller_indents });
+    }
+    sync_tree(cx);
+    cx.observe_global::<pages::AppearanceOptions>(sync_tree).detach();
     theme_sync::sync(cx);
     theme_sync::watch(cx);
 }
@@ -54,10 +60,16 @@ pub fn init(cx: &mut App) {
 /// Opens the Settings dialog at a page (`ShowSettingsUtil.showSettingsDialog` with a configurable
 /// id), or selects it in the open one.
 pub fn open_at(project: Option<(SharedString, PathBuf)>, page: &'static str, cx: &mut App) {
+    open_filtered(project, page, "", cx)
+}
+
+/// ShowSettingsUtilImpl.showSettingsDialog with a search filter.
+pub fn open_filtered(project: Option<(SharedString, PathBuf)>, page: &'static str, filter: &'static str, cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenDialog>().0
         && handle
             .update(cx, |dialog, window, cx| {
                 dialog.select(page, cx);
+                dialog.apply_filter(filter, window, cx);
                 window.activate_window();
             })
             .is_ok()
@@ -65,12 +77,15 @@ pub fn open_at(project: Option<(SharedString, PathBuf)>, page: &'static str, cx:
         return;
     }
     cx.set_global(dialog::LastPage(page));
-    open(project, cx);
+    open_dialog(project, filter, cx);
 }
 
 /// `ShowSettingsAction`: opens the Settings dialog centered over the active window, or brings the
 /// open one forward.
 pub fn open(project: Option<(SharedString, PathBuf)>, cx: &mut App) {
+    open_dialog(project, "", cx)
+}
+fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenDialog>().0
         && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
@@ -112,7 +127,12 @@ pub fn open(project: Option<(SharedString, PathBuf)>, cx: &mut App) {
     cx.spawn(async move |cx| match task.await {
         Ok(handle) => cx.update(|cx| {
             // The tree has the focus when the dialog opens.
-            handle.update(cx, |dialog, window, cx| dialog.focus_tree(window, cx)).ok();
+            handle
+                .update(cx, |dialog, window, cx| {
+                    dialog.focus_tree(window, cx);
+                    dialog.apply_filter(filter, window, cx);
+                })
+                .ok();
             cx.set_global(OpenDialog(Some(handle)));
         }),
         Err(error) => log::error!("cannot open the Settings dialog: {error:#}"),

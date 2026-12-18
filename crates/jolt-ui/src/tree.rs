@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/DefaultTreeUI.java (row and selection painting)
+// - platform/ui.tree/src/com/intellij/ui/tree/ui/Control.java
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java (control and renderer offsets)
 // - platform/platform-api/src/com/intellij/ui/treeStructure/Tree.java (selection on right click)
 // - platform/platform-api/src/com/intellij/ui/AutoScrollToSourceHandler.kt
@@ -223,7 +224,16 @@ pub enum TreeEvent<T> {
 type RowCheck<T> = dyn Fn(&T) -> bool;
 type ControlIcon<T> = dyn Fn(&T) -> Option<SharedString>;
 
+/// UISettings.showTreeIndentGuides and compactTreeIndents.
+#[derive(Default, Clone, Copy, PartialEq)]
+pub struct TreeAppearance {
+    pub guides: bool,
+    pub compact: bool,
+}
+impl gpui::Global for TreeAppearance {}
+
 pub struct Tree<T: TreeId> {
+    appearance: TreeAppearance,
     roots: Vec<TreeNode<T>>,
     rows: Vec<TreeRow<T>>,
     expanded: HashSet<T>,
@@ -327,6 +337,7 @@ impl<T: TreeId> Tree<T> {
             })
         };
         Self {
+            appearance: TreeAppearance::default(),
             roots: Vec::new(),
             rows: Vec::new(),
             expanded: HashSet::new(),
@@ -406,7 +417,7 @@ impl<T: TreeId> Tree<T> {
                 // `BasicTreeUI.getPreferredSize`: the rows' right edges (their renderer's x counts
                 // the left inset) and the right inset.
                 let start = match self.style {
-                    TreeStyle::Default => self.layout.renderer_x(row.depth),
+                    TreeStyle::Default => self.layout().renderer_x(row.depth),
                     TreeStyle::Wide => self.layout.inset_left,
                 };
                 (index, start + width(row, window, cx) + self.layout.inset_right)
@@ -594,7 +605,13 @@ impl<T: TreeId> Tree<T> {
     }
 
     pub fn layout(&self) -> TreeLayout {
-        self.layout
+        // DefaultTreeUI.getPainter selects Control.Painter.COMPACT, the
+        // classic painter with only its right child indent overridden.
+        if self.appearance.compact && self.style == TreeStyle::Default {
+            TreeLayout { right_indent: 0, ..self.layout }
+        } else {
+            self.layout
+        }
     }
 
     /// The text shown when the tree has no rows (`StatusText`).
@@ -768,7 +785,7 @@ impl<T: TreeId> Tree<T> {
         let row = &self.rows[index];
         let base = self.scroll_handle.0.borrow().base_handle.clone();
         let scroll = f32::from(base.offset().y);
-        let x = self.layout.renderer_x(row.depth) + 2.;
+        let x = self.layout().renderer_x(row.depth) + 2.;
         let y = self.layout.inset_top + (index + 1) as f32 * self.layout.row_height - 1. + scroll;
         Some(Point { x: self.origin.x + px(x), y: self.origin.y + px(y) })
     }
@@ -938,7 +955,7 @@ impl<T: TreeId> Tree<T> {
     fn render_row(&self, index: usize, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let row = self.rows[index].clone();
-        let layout = self.layout;
+        let layout = self.layout();
         let height = layout.row_height;
         // A separator: a line across the row's middle, 8 from the tree's sides
         // (`Popup.separatorInsets`), whatever the tree's insets.
@@ -1015,6 +1032,20 @@ impl<T: TreeId> Tree<T> {
                     }
                 }
                 TreeStyle::Wide => row_element.bg(background),
+            })
+            // ClassicPainter.paint and paintLine: full lines under ancestors
+            // and a short continuation under an expanded control.
+            .when(self.style == TreeStyle::Default && self.appearance.guides, |element| {
+                let color = theme.color_or("Tree.hash", if theme.is_dark() { 0x505355 } else { 0xE6E6E6 });
+                let pixel = 1. / window.scale_factor();
+                let half = CONTROL_WIDTH as f32 / 2.;
+                let line = |depth, length| {
+                    div().absolute().bottom_0().left(px(layout.control_x(depth) + half - pixel)).h(px(length)).w(px(1.)).bg(color)
+                };
+                let offset = ((height - CONTROL_WIDTH as f32) / 2.).floor();
+                element
+                    .children((1..row.depth).map(|depth| line(depth, height)))
+                    .when(row.expanded && offset > 0., |e| e.child(line(row.depth, offset)))
             })
             // `Control.CUSTOM_CONTROL`: the row's own icon in the control's slot.
             .when_some(custom_control.clone(), |row_element, path| {
@@ -1103,7 +1134,12 @@ impl<T: TreeId> Render for Tree<T> {
         };
         let theme = cx.theme();
         let foreground = tree::foreground(theme);
-        let layout = self.layout;
+        let appearance = cx.try_global::<TreeAppearance>().copied().unwrap_or_default();
+        if self.appearance != appearance {
+            self.appearance = appearance;
+            self.measured = None;
+        }
+        let layout = self.layout();
         // The scroll pane: the range the list laid out, for the overlay scroll bar.
         let range = self.scrollbar.read(cx).range();
         let horizontal_range = self.horizontal_scrollbar.read(cx).range();

@@ -12,6 +12,7 @@
 
 //! The Project tool window: a tree of the project's files.
 
+mod nesting_dialog;
 mod options;
 mod presentation;
 use presentation::Presentation;

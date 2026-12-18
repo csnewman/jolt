@@ -343,6 +343,13 @@ impl SettingsDialog {
         path
     }
 
+    pub(crate) fn apply_filter(&self, filter: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !filter.is_empty() {
+            self.search.update(cx, |field, cx| field.set_text(filter, cx));
+            jolt_ui::text_field::TextField::focus(&self.search, window, cx);
+        }
+    }
+
     pub(crate) fn select(&mut self, id: &'static str, cx: &mut Context<Self>) {
         if self.selected == id {
             return;

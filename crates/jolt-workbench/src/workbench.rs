@@ -1553,6 +1553,13 @@ impl Workbench {
                         tw.split = split;
                     }
                     this.show_tool_window(layout::PROJECT, window, cx);
+                } else if id == "ProjectView.CustomizeTrees" {
+                    jolt_settings::open_filtered(
+                        Some((this.toolbar.project_name.clone(), this.root.clone())),
+                        "preferences.lookFeel",
+                        "Tree Views",
+                        cx,
+                    )
                 } else if id == "RemoveStripeButton" {
                     this.hide_tool_window(layout::PROJECT, window, cx);
                     if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == layout::PROJECT) {

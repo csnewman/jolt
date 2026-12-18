@@ -20,6 +20,14 @@ impl ProjectView {
                 "ProjectView.ShowScratchesAndConsoles" if self.pane() == Pane::Project => !self.model.hide_scratches,
                 "ProjectView.CompactDirectories" => self.model.compact,
                 "ViewInplaceComments" => self.model.details,
+                "ProjectView.FileNesting" if self.pane() == Pane::Project => {
+                    item.enabled = true;
+                    return true;
+                }
+                "ProjectView.CustomizeTrees" => {
+                    item.enabled = true;
+                    return true;
+                }
                 "ProjectView.ShowExcludedFiles" => self.show_excluded(),
                 "ProjectView.SortByName" => self.sort() == Sort::Name,
                 "ProjectView.SortByType" => self.sort() == Sort::Type,
@@ -51,6 +59,7 @@ impl ProjectView {
     }
     pub fn option(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
+            "ProjectView.FileNesting" => return self.open_nesting(window, cx),
             "SpeedSearch" => return self.tree.update(cx, |tree, cx| tree.start_search("", window, cx)),
             "ProjectView.OpenInPreviewTab" => {
                 let enabled = !Self::preview_enabled(cx);
