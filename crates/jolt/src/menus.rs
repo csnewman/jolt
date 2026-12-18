@@ -16,7 +16,7 @@ pub use jolt_ui::PerformAction;
 const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
 
 /// Actions Jolt can run so far.
-const IMPLEMENTED: &[&str] = &["Exit", "ShowSettings", "OpenFile", "SaveAll"];
+const IMPLEMENTED: &[&str] = &["Exit", "ShowSettings", "OpenFile", "SaveAll", "Synchronize", "ChangeFileEncodingAction"];
 
 struct Actions(ActionSystem);
 

@@ -636,7 +636,7 @@ impl ContextMenu {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn show_list_with<V: 'static>(
+    pub fn show_list_with<V: 'static>(
         view: &mut V,
         menu: fn(&mut V) -> &mut ContextMenu,
         title: Option<SharedString>,

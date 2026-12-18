@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileDocumentManagerImpl.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/MemoryDiskConflictResolver.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/LineSeparatorPanel.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/EncodingPanel.java
 // - platform/configuration-store-impl/src/SaveAndSyncHandlerImpl.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/SaveAllAction.kt
 
@@ -215,7 +217,15 @@ impl EditorArea {
         cx.notify();
     }
 
+    pub(crate) fn synchronize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_files(&[], true, window, cx);
+    }
+
     pub(crate) fn reload(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_files(paths, false, window, cx);
+    }
+
+    fn refresh_files(&mut self, paths: &[PathBuf], force: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.prompting {
             return;
         }
@@ -225,7 +235,7 @@ impl EditorArea {
                 continue;
             }
             let current = stamp(&tab.path);
-            if current == tab.stamp {
+            if !force && current == tab.stamp {
                 continue;
             }
             if let Some(state) = &tab.file {
@@ -245,5 +255,61 @@ impl EditorArea {
             }
         }
         self.close_missing(cx);
+    }
+}
+
+impl EditorArea {
+    pub(crate) fn format_menu(&mut self, lines: bool, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_editor::document::{Encoding, Endings, FileFormat};
+        use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+        let Some(index) = self.active else { return };
+        let tab = &self.tabs[index];
+        let Some(file) = &tab.file else { return };
+        let path = tab.path.clone();
+        let fmt = file.format;
+        // ChangeLineSeparators in PlatformActions.xml, with ApplicationBundle's combobox.crlf labels.
+        let (title, options): (_, Vec<_>) = if lines {
+            (
+                "Line Separator",
+                [
+                    (Endings::Crlf, r"CRLF - Windows (\r\n)"),
+                    (Endings::Lf, r"LF - Unix and macOS (\n)"),
+                    (Endings::Cr, r"CR - Classic Mac OS (\r)"),
+                ]
+                .into_iter()
+                .map(|(endings, label)| (label, FileFormat { endings, ..fmt }))
+                .collect(),
+            )
+        } else {
+            (
+                "File Encoding",
+                [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Utf16Le, Encoding::Utf16Be]
+                    .into_iter()
+                    .map(|encoding| (encoding.label(), FileFormat { encoding, ..fmt }))
+                    .collect(),
+            )
+        };
+        let entries = options.iter().filter(|(_, f)| *f != fmt).map(|(label, _)| ListEntry::Item(ListItem::new(*label, *label))).collect();
+        let style = ListStyle { above: Some(origin.y.into()), ..Default::default() };
+        ContextMenu::show_list_with(
+            self,
+            |this| &mut this.context_menu,
+            Some(title.into()),
+            entries,
+            origin,
+            style,
+            move |this, id, window, cx| {
+                let Some((_, new)) = options.iter().find(|(label, _)| *label == id.as_ref()) else { return };
+                let Some(tab) = this.tabs.get_mut(index).filter(|t| t.path == path) else { return };
+                let Some(state) = &mut tab.file else { return };
+                state.format = *new;
+                tab.preview = false;
+                tab.record(this.recovery_dir.as_deref(), cx);
+                this.save_one(index, None, window, cx);
+                cx.notify();
+            },
+            window,
+            cx,
+        );
     }
 }

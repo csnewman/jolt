@@ -2785,7 +2785,7 @@ impl Workbench {
         } else {
             Vec::new()
         };
-        status_bar::render(crumbs, widgets, cx)
+        status_bar::render(crumbs, widgets, &self.editors, cx)
     }
 }
 
@@ -2903,6 +2903,14 @@ impl Render for Workbench {
                 // `BalloonImpl`'s `hideOnAction`.
                 this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
                 match action.id.as_ref() {
+                    "Synchronize" => {
+                        this.project_view.update(cx, |view, cx| view.refresh(cx));
+                        this.editors.update(cx, |ed, cx| ed.synchronize(window, cx));
+                        this.refresh_vcs(cx);
+                    }
+                    "ChangeFileEncodingAction" => {
+                        this.editors.update(cx, |ed, cx| ed.format_menu(false, window.mouse_position(), window, cx))
+                    }
                     "Git.Fetch" => {
                         if this.log_view.read(cx).has_remotes() {
                             this.fetch(window, cx);

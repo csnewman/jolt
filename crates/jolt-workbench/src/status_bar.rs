@@ -1,5 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/EditorBasedStatusBarPopup.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/IdeStatusBarImpl.kt (size and borders)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/TextPanel.kt (text widgets)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/WidgetEffectRenderer.kt (hover)
@@ -32,7 +33,12 @@ const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
 /// The corner arc of a hovered widget (`WidgetEffectRenderer.paintHover`).
 const HOVER_ARC: f32 = 4.;
 
-pub fn render(crumbs: Vec<Crumb>, widgets: Vec<SharedString>, cx: &App) -> impl IntoElement + use<> {
+pub fn render(
+    crumbs: Vec<Crumb>,
+    widgets: Vec<SharedString>,
+    editors: &gpui::Entity<crate::editor_area::EditorArea>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let font_size = theme.ui_font_size + px(theme.int("StatusBar.fontSizeOffset", 0) as f32);
     let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
@@ -54,12 +60,9 @@ pub fn render(crumbs: Vec<Crumb>, widgets: Vec<SharedString>, cx: &App) -> impl 
         .child(breadcrumbs(crumbs, &metrics, theme))
         .child(div().flex_1())
         // `rightPanel.border = JBUI.Borders.emptyLeft(1)`.
-        .child(
-            div()
-                .flex()
-                .pl(px(1.))
-                .children(widgets.into_iter().enumerate().map(|(index, text)| widget(index, text, content_height, &metrics, theme))),
-        )
+        .child(div().flex().pl(px(1.)).children(
+            widgets.into_iter().enumerate().map(|(index, text)| widget(index, text, content_height, &metrics, theme, editors.clone())),
+        ))
 }
 
 /// The breadcrumbs (`NewNavBarPanel`): a `FlowLayout(LEFT, 0, 0)` row inside
@@ -113,12 +116,24 @@ fn breadcrumbs(crumbs: Vec<Crumb>, metrics: &FontMetrics, theme: &Theme) -> Div 
 /// A text widget (`TextPanel`): the widget insets left and right, the text centered on its logical
 /// bounds over the full status bar height, and a rounded hover background inset by
 /// `StatusBar.Widget.hoverInsets`.
-fn widget(index: usize, text: SharedString, height: i32, metrics: &FontMetrics, theme: &Theme) -> impl IntoElement {
+fn widget(
+    index: usize,
+    text: SharedString,
+    height: i32,
+    metrics: &FontMetrics,
+    theme: &Theme,
+    editors: gpui::Entity<crate::editor_area::EditorArea>,
+) -> impl IntoElement + use<> {
     let hover_insets = theme.defaults().insets("StatusBar.Widget.hoverInsets").unwrap_or(Insets::new(3, 4, 1, 4));
     let hover_background = status_bar::widget_hover_background(theme);
     let hover_foreground = status_bar::widget_hover_foreground(theme);
     let group = SharedString::from(format!("status-widget-{index}"));
     div()
+        .when(matches!(index, 1 | 2), |d| {
+            jolt_ui::with_bounds(d, move |bounds, window, cx| {
+                editors.update(cx, |ed, cx| ed.format_menu(index == 1, bounds.origin, window, cx));
+            })
+        })
         .id(("status-widget", index))
         .group(group.clone())
         .relative()
