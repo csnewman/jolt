@@ -349,3 +349,14 @@ be rediscovered.
   Collapsing whole lines leaves the following line on its own row.
 - **Jolt** trims the line ending in `jolt_editor::editor::projection`, including both halves of CRLF.
 - **Fork** could offer a literal range fold when the line break is part of the intended selection.
+
+### The Project tree's expand and collapse buttons operate on different scopes
+
+- **IntelliJ** uses the Expand All icon for `ExpandRecursivelyAction.kt` in
+  `platform/lang-impl/src/com/intellij/ide/projectView/actions`. It expands only the selection.
+  The adjacent Collapse All uses `AbstractProjectViewPane.createTreeExpander` and
+  `platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java` to keep a lone root open
+  and move a deep selection up to its top-level ancestor.
+- **Jolt** follows these rules in `ProjectView::expand_selected` and `Tree::collapse_to_top`.
+- **Fork** could give branch expansion a distinct icon, disable it on files and offer a matching
+  collapse-branch action.

@@ -15,12 +15,26 @@ use crate::{ActiveTheme, icon};
 /// A component opening a popup underneath itself needs its laid-out bounds, even
 /// when opened from a keyboard. Record these without changing its preferred size.
 pub fn with_bounds(element: gpui::Div, click: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> gpui::Div {
+    let (element, bounds) = capture_bounds(element);
+    element.on_mouse_up(MouseButton::Left, move |_, window, cx| click(&bounds.get(), window, cx))
+}
+
+/// A combo opens on press (ContentComboLabel.handleMouseClick).
+pub fn on_press_with_bounds(element: gpui::Div, press: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> gpui::Div {
+    let (element, bounds) = capture_bounds(element);
+    element.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        cx.stop_propagation();
+        press(&bounds.get(), window, cx)
+    })
+}
+
+fn capture_bounds(element: gpui::Div) -> (gpui::Div, std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>) {
     let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
     let painted = bounds.clone();
-    element
+    let element = element
         .relative()
-        .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-        .on_mouse_up(MouseButton::Left, move |_, window, cx| click(&bounds.get(), window, cx))
+        .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
+    (element, bounds)
 }
 
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;

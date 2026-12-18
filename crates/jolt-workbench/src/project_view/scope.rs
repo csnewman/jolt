@@ -119,6 +119,7 @@ impl Model {
     pub fn set_paths(&mut self, root: &Path, paths: impl IntoIterator<Item = PathBuf>) {
         self.paths.clear();
         for file in paths {
+            let file = root.join(file);
             for path in file.ancestors().take_while(|p| p.starts_with(root)) {
                 if !self.paths.insert(path.to_owned()) {
                     break;
@@ -130,12 +131,13 @@ impl Model {
         let mut entries = list_dir(path);
         entries.retain(|(p, d)| self.accepts(p, *d));
         entries.sort_by_cached_key(|(path, dir)| {
-            let ext = (self.sort == Sort::Type).then(|| path.extension().map(|s| std::cmp::Reverse(s.to_owned())));
+            let ext = path.extension().filter(|_| self.sort == Sort::Type).map(|s| s.to_owned());
             let modified =
                 if matches!(self.sort, Sort::Newest | Sort::Oldest) { path.metadata().and_then(|m| m.modified()).ok() } else { None };
             (
                 !self.mix_folders && !dir,
-                std::cmp::Reverse(ext),
+                ext.is_none(),
+                ext,
                 (self.sort == Sort::Newest).then_some(std::cmp::Reverse(modified)),
                 modified,
                 path.file_name().map(|n| n.to_string_lossy().to_lowercase()),
@@ -152,7 +154,8 @@ mod tests {
     fn only_scope_members_and_ancestors() {
         let root = Path::new("/p");
         let mut m = Model { pane: Pane::Open, ..Default::default() };
-        m.set_paths(root, ["/p/a/b.rs", "/p/a/c.rs", "/other/d"].map(PathBuf::from));
+        m.set_paths(root, ["a/b.rs", "/p/a/c.rs", "/other/d"].map(PathBuf::from));
+        assert!(m.accepts(Path::new("/p/a/b.rs"), false));
         assert!(m.accepts(Path::new("/p/a"), true));
         assert!(m.accepts(Path::new("/p/a/c.rs"), false));
         assert!(!m.accepts(Path::new("/p/a/d.rs"), false));

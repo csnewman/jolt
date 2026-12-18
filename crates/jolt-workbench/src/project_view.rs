@@ -10,6 +10,7 @@
 
 //! The Project tool window: a tree of the project's files.
 
+mod options;
 mod scope;
 use scope::Model;
 pub(crate) use scope::{Pane, Sort};
@@ -36,9 +37,9 @@ pub struct ProjectView {
     root: PathBuf,
     model: Model,
     states: HashMap<Pane, (HashSet<PathBuf>, Option<PathBuf>)>,
-    pub follow: bool,
-    pub single_files: bool,
-    pub single_dirs: bool,
+    follow: bool,
+    single_files: bool,
+    single_dirs: bool,
     last_active: Option<PathBuf>,
     tree: Entity<Tree<PathBuf>>,
     expansion: Option<gpui::Task<()>>,
@@ -66,6 +67,7 @@ impl ProjectView {
         let layout = TreeLayout::from_theme(cx);
         let tree = cx.new(|cx| {
             let mut tree = Tree::new(layout, renderer, cx);
+            tree.set_search_text(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let root = root.clone();
             tree.set_cell_width(move |row, window, cx| project_cell(row, &root, &location, 0., cx).preferred_width(window, cx));
             tree
@@ -125,6 +127,9 @@ impl ProjectView {
 
     pub fn pane(&self) -> Pane {
         self.model.pane
+    }
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.tree.read(cx).rows().is_empty()
     }
     pub fn sort(&self) -> Sort {
         self.model.sort
@@ -189,6 +194,8 @@ impl ProjectView {
             let old = std::mem::take(&mut self.model.paths);
             self.model.set_paths(&self.root, editors.read(cx).tab_paths());
             if old != self.model.paths {
+                let added = self.model.paths.difference(&old).filter(|p| p.is_dir()).cloned();
+                self.tree.update(cx, |tree, cx| tree.expand_all_of(added, cx));
                 self.rebuild(cx)
             }
         }
@@ -213,6 +220,9 @@ impl ProjectView {
     /// visit the selected subtree on a background thread. Keep sibling state.
     pub fn expand_selected(&mut self, cx: &mut Context<Self>) {
         let Some(anchor) = self.selected(cx).map(Path::to_owned) else { return };
+        if !anchor.is_dir() {
+            return;
+        }
         let mut expanded = self.tree.read(cx).expanded().clone();
         let root = self.tree_root();
         let model = self.model.clone();
@@ -312,6 +322,10 @@ fn project_cell(row: &jolt_ui::tree::TreeRow<PathBuf>, root: &Path, location: &g
         nodes::MODULE
     } else if !row.leaf {
         nodes::FOLDER
+    } else if height == 0. {
+        // ColoredCell.preferred_width only needs icon presence. Sniff file
+        // contents for painted rows, never while measuring the entire tree.
+        file_types::ANY_TYPE
     } else {
         file_icon_for(&row.id)
     };

@@ -1,5 +1,10 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowHeader.kt
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/ToolWindowImpl.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/ToolWindowMoveAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/ResizeToolWindowAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/WindowAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/NewElementAction.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ComboContentLayout.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ContentComboLabel.java
@@ -1484,9 +1489,109 @@ impl Workbench {
         cx.notify();
     }
 
+    fn project_options(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::popup_menu::{ActionShortcuts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
+        // ToolWindowImpl.GearActionGroup adds the tool window's secondary actions first.
+        let Some(current) = self.tool_windows.iter().find(|tw| tw.id == layout::PROJECT) else { return };
+        let anchor = current.anchor;
+        let mut items = self.project_view.read(cx).options(cx);
+        let moves = [
+            ("Left Top", Anchor::Left, false),
+            ("Left Bottom", Anchor::Left, true),
+            ("Bottom Left", Anchor::Bottom, false),
+            ("Bottom Right", Anchor::Bottom, true),
+            ("Right Bottom", Anchor::Right, true),
+            ("Right Top", Anchor::Right, false),
+        ];
+        let mut dock = MenuItem::new("ToolWindowMove", "Move to");
+        dock.submenu = Some(
+            moves
+                .iter()
+                .map(|&(label, side, split)| {
+                    let mut item = MenuItem::new(label, label);
+                    item.icon = if side == anchor && split == current.split { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                    MenuEntry::Item(item)
+                })
+                .collect(),
+        );
+        items.push(MenuEntry::Item(dock));
+        let mut resize = MenuItem::new("Resize", "Resize");
+        resize.submenu = Some(
+            [
+                ("ResizeToolWindowLeft", "Stretch to Left", false),
+                ("ResizeToolWindowRight", "Stretch to Right", false),
+                ("ResizeToolWindowUp", "Stretch to Top", true),
+                ("ResizeToolWindowDown", "Stretch to Bottom", true),
+            ]
+            .into_iter()
+            .map(|(id, label, vertical)| {
+                let mut item = MenuItem::new(id, label);
+                item.shortcut = ActionShortcuts::text(id, cx);
+                item.enabled = vertical == (anchor == Anchor::Bottom);
+                MenuEntry::Item(item)
+            })
+            .collect(),
+        );
+        items.push(MenuEntry::Item(resize));
+        items.push(MenuEntry::Separator);
+        items.push(MenuEntry::Item(MenuItem::new("RemoveStripeButton", "Remove from Sidebar")));
+        ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            items,
+            position,
+            move |this, id, window, cx| {
+                if let Some(&(_, side, split)) = moves.iter().find(|m| m.0 == id.as_ref()) {
+                    this.hide_tool_window(layout::PROJECT, window, cx);
+                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == layout::PROJECT) {
+                        tw.anchor = side;
+                        tw.split = split;
+                    }
+                    this.show_tool_window(layout::PROJECT, window, cx);
+                } else if id == "RemoveStripeButton" {
+                    this.hide_tool_window(layout::PROJECT, window, cx);
+                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == layout::PROJECT) {
+                        tw.on_stripe = false
+                    }
+                } else if id.starts_with("ResizeToolWindow") {
+                    // WindowAction.getPreferredDelta uses a JLabel("W"). hScrollChars and vScrollChars both default to five.
+                    let theme = cx.theme();
+                    let delta = if anchor == Anchor::Bottom {
+                        jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).line_height()
+                    } else {
+                        jolt_ui::text_metrics::java_string_width(
+                            "W",
+                            &jolt_ui::fonts::ui_font(&theme.ui_font_family),
+                            theme.ui_font_size,
+                            window,
+                        )
+                    };
+                    let grow = match anchor {
+                        Anchor::Left => id.ends_with("Right"),
+                        Anchor::Right => id.ends_with("Left"),
+                        Anchor::Bottom => id.ends_with("Up"),
+                    };
+                    let (left, right, bottom) = this.fitted_sizes(window, cx);
+                    let size = match anchor {
+                        Anchor::Left => left,
+                        Anchor::Right => right,
+                        Anchor::Bottom => bottom,
+                    };
+                    this.resize_docked(anchor, size + delta * if grow { 5. } else { -5. }, window, cx)
+                } else {
+                    this.activate(layout::PROJECT, window, cx);
+                    this.project_view.update(cx, |view, cx| view.option(&id, window, cx));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
     fn project_panes(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::project_view::Pane;
         use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+        self.activate(layout::PROJECT, window, cx);
         let active = self.project_view.read(cx).pane().name();
         let entries = Pane::ALL.into_iter().map(|p| ListEntry::Item(ListItem::new(p.name(), p.name()))).collect();
         // ComboContentLayout.showContentPopup and ToolWindowContentUi.toggleContentPopup.
@@ -1511,7 +1616,8 @@ impl Workbench {
     /// NewElementAction.ProjectViewPopupHandler uses the tree selection as its context.
     fn project_new(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.project_view.read(cx).selected(cx).unwrap_or(&self.root);
-        let context = FileContext::read(path, false, crate::VcsSettings::get(cx).staging_area);
+        // NewGroup needs the destination only. Avoid querying Git on the UI thread.
+        let context = FileContext { path: path.to_owned(), is_directory: path.is_dir(), annotated: false, vcs: None };
         let items = context_menus::new_items(&context, cx);
         self.activate(layout::PROJECT, window, cx);
         jolt_ui::popup_menu::ContextMenu::show_list_styled(
@@ -2405,7 +2511,7 @@ impl Workbench {
                             .whitespace_nowrap()
                             .child(if is_project { SharedString::from(self.project_view.read(cx).pane().name()) } else { tw.title.clone() })
                             .when(is_project, |d| {
-                                jolt_ui::with_bounds(
+                                jolt_ui::on_press_with_bounds(
                                     d.h_full().child(icon(general::CHEVRON_DOWN)),
                                     cx.listener(|this, bounds, window, cx| this.project_panes(*bounds, window, cx)),
                                 )
@@ -2464,14 +2570,25 @@ impl Workbench {
                                     this.project_view.update(cx, |view, cx| view.expand_selected(cx))
                                 })),
                         )
-                        .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.activate(layout::PROJECT, window, cx);
-                                this.project_view.update(cx, |view, cx| view.collapse(cx))
-                            }),
-                        ))
+                        .child(
+                            ActionButton::new("project-collapse", general::COLLAPSE_ALL)
+                                .disabled(self.project_view.read(cx).is_empty(cx))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.activate(layout::PROJECT, window, cx);
+                                    this.project_view.update(cx, |view, cx| view.collapse(cx))
+                                })),
+                        )
                     })
-                    .child(ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL))
+                    .child({
+                        let button = ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL);
+                        if is_project {
+                            button.on_click(
+                                cx.listener(|this, event: &ClickEvent, window, cx| this.project_options(event.position(), window, cx)),
+                            )
+                        } else {
+                            button
+                        }
+                    })
                     .child(
                         ActionButton::new(SharedString::from(format!("{id}-hide")), general::HIDE)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.hide_tool_window(id, window, cx))),
@@ -2586,20 +2703,31 @@ impl Workbench {
         let position = event.event.position;
         let viewport = window.viewport_size();
         let stripe = tool_window::stripe::button_size(theme).width;
+        let size = match anchor {
+            Anchor::Left => position.x - stripe,
+            Anchor::Right => viewport.width - stripe - position.x,
+            Anchor::Bottom => viewport.height - status_bar_theme::height(theme) - position.y,
+        };
+        self.resize_docked(anchor, size, window, cx)
+    }
+
+    fn resize_docked(&mut self, anchor: Anchor, size: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let theme = cx.theme();
+        let viewport = window.viewport_size();
+        let stripe = tool_window::stripe::button_size(theme).width;
         let min = px(120.);
         match anchor {
             Anchor::Left => {
                 let max = viewport.width - stripe * 2. - self.right_width - px(200.);
-                self.left_width = (position.x - stripe).min(max).max(min);
+                self.left_width = size.min(max).max(min);
             }
             Anchor::Right => {
                 let max = viewport.width - stripe * 2. - self.left_width - px(200.);
-                self.right_width = (viewport.width - stripe - position.x).min(max).max(min);
+                self.right_width = size.min(max).max(min);
             }
             Anchor::Bottom => {
-                let bottom = viewport.height - status_bar_theme::height(theme);
                 let max = viewport.height - status_bar_theme::height(theme) - px(200.);
-                self.bottom_height = (bottom - position.y).min(max).max(min);
+                self.bottom_height = size.min(max).max(min);
             }
         }
         self.left_weight = self.left_width / viewport.width;

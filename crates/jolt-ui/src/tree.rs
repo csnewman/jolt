@@ -3,6 +3,8 @@
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/DefaultTreeUI.java (row and selection painting)
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java (control and renderer offsets)
 // - platform/platform-api/src/com/intellij/ui/treeStructure/Tree.java (selection on right click)
+// - platform/platform-impl/src/com/intellij/ui/TreeSpeedSearch.java
+// - platform/platform-impl/src/com/intellij/ui/SpeedSearchBase.java
 // - platform/util/ui/src/com/intellij/ui/SmartExpander.java
 // - platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java
 // - platform/platform-api/src/com/intellij/ide/DefaultTreeExpander.kt
@@ -234,6 +236,9 @@ pub struct Tree<T: TreeId> {
     always_focused: bool,
     /// `SmartExpander`: the only child of an expanded node expands too, and a collapsed node's
     /// expanded children collapse.
+    search_text: Option<Rc<dyn Fn(&T) -> String>>,
+    search: Option<Entity<crate::text_field::TextField>>,
+    single_click: (bool, bool),
     smart_expander: bool,
     empty_text: Option<SharedString>,
     /// The tree's bounds in the window at the last layout, for its status text and the popups
@@ -313,6 +318,9 @@ impl<T: TreeId> Tree<T> {
             style: TreeStyle::Default,
             hover_painting: false,
             always_focused: false,
+            search_text: None,
+            search: None,
+            single_click: (false, false),
             smart_expander: false,
             empty_text: None,
             size: gpui::Size::default(),
@@ -426,6 +434,94 @@ impl<T: TreeId> Tree<T> {
     pub fn always_focused(mut self, on: bool) -> Self {
         self.always_focused = on;
         self
+    }
+
+    /// JTree.setToggleClickCount and single-click file activation are independent.
+    pub fn set_single_click(&mut self, files: bool, directories: bool) {
+        self.single_click = (files, directories);
+    }
+
+    pub fn set_search_text(&mut self, text: impl Fn(&T) -> String + 'static) {
+        self.search_text = Some(Rc::new(text));
+    }
+
+    /// TreeSpeedSearch traverses visible paths from the current selection, wrapping once.
+    fn search_row(&mut self, query: &str, delta: isize, cx: &mut Context<Self>) {
+        let Some(text) = &self.search_text else { return };
+        if self.rows.is_empty() || query.is_empty() {
+            return;
+        }
+        let matcher = crate::name_matcher::build_matcher(&format!("*{query}"), crate::name_matcher::MatchingMode::IgnoreCase);
+        let first = self.selected_index().unwrap_or_default() as isize + delta;
+        let len = self.rows.len() as isize;
+        for n in 0..len {
+            let i = (first + if delta < 0 { -n } else { n }).rem_euclid(len) as usize;
+            if matcher.matches(&text(&self.rows[i].id)) {
+                self.select_index(i, cx);
+                break;
+            }
+        }
+    }
+
+    pub fn start_search(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::text_field::TextField;
+        let field = cx.new(TextField::new);
+        cx.subscribe(&field, |this, field, _, cx| {
+            let query = field.read(cx).text().to_owned();
+            this.search_row(&query, 0, cx);
+        })
+        .detach();
+        cx.on_blur(&field.focus_handle(cx), window, |this, _, cx| {
+            this.search = None;
+            cx.notify()
+        })
+        .detach();
+        self.search = Some(field.clone());
+        TextField::focus(&field, window, cx);
+        field.update(cx, |f, cx| {
+            f.set_text(initial, cx);
+            f.move_to_end(cx)
+        });
+        cx.notify();
+    }
+
+    fn search_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_some() || self.search_text.is_none() {
+            return;
+        }
+        let k = &e.keystroke;
+        if k.key == "f" && (k.modifiers.platform || k.modifiers.control) {
+            self.start_search("", window, cx);
+        } else if !k.modifiers.platform
+            && !k.modifiers.control
+            && !k.modifiers.alt
+            && let Some(ch) = k.key_char.as_deref().filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+        {
+            self.start_search(ch, window, cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+    fn search_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &self.search else { return cx.propagate() };
+        match action.id.as_ref() {
+            "EditorUp" | "EditorDown" => {
+                let query = field.read(cx).text().to_owned();
+                self.search_row(&query, if action.id == "EditorUp" { -1 } else { 1 }, cx)
+            }
+            "EditorEnter" | "EditorEscape" => {
+                self.search = None;
+                self.focus_handle.focus(window, cx);
+                if action.id == "EditorEnter"
+                    && let Some(index) = self.selected_index()
+                {
+                    self.activate(index, cx)
+                }
+                cx.notify()
+            }
+            _ => cx.propagate(),
+        }
     }
 
     pub fn smart_expander(mut self, on: bool) -> Self {
@@ -759,8 +855,11 @@ impl<T: TreeId> Tree<T> {
             } else {
                 self.toggle(&row.id, cx);
             }
-        } else if event.click_count == 2 {
-            self.activate(index, cx);
+        } else {
+            let single = if row.leaf { self.single_click.0 } else { self.single_click.1 };
+            if event.click_count == if single { 1 } else { 2 } {
+                self.activate(index, cx);
+            }
         }
     }
 
@@ -963,6 +1062,14 @@ impl<T: TreeId> Render for Tree<T> {
             .flex()
             .flex_col()
             .key_context(KEY_CONTEXT)
+            .on_key_down(cx.listener(Self::search_key))
+            .on_action(cx.listener(Self::search_action))
+            .children(self.search.clone().map(|field| {
+                div()
+                    .flex_none()
+                    .h(px(crate::search_field::HEIGHT))
+                    .child(crate::search_field::SearchFieldWithExtension::new("Speed Search").editor(field))
+            }))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
