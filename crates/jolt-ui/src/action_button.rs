@@ -41,6 +41,7 @@ type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'st
 
 #[derive(IntoElement, Clone)]
 pub struct ActionButton {
+    help: Option<SharedString>,
     id: ElementId,
     icon: SharedString,
     icon_size: Pixels,
@@ -59,6 +60,7 @@ pub struct ActionButton {
 impl ActionButton {
     pub fn new(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
         Self {
+            help: None,
             id: id.into(),
             icon: icon.into(),
             icon_size: px(16.),
@@ -75,6 +77,10 @@ impl ActionButton {
         }
     }
 
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.help = Some(text.into());
+        self
+    }
     pub fn icon_size(mut self, size: Pixels) -> Self {
         self.icon_size = size;
         self
@@ -176,6 +182,13 @@ impl RenderOnce for ActionButton {
         // (`ActionButton.paintButtonLook`, `getEnableOrDisable`).
         let dropdown = self.dropdown;
         let icon_size = self.icon_size;
+        if let Some(text) = self.help {
+            use gpui::{AppContext as _, StatefulInteractiveElement as _};
+            button = button.tooltip_show_delay(crate::help_tooltip::DELAY).tooltip(move |_, cx| {
+                let label = text.clone();
+                cx.new(|cx| crate::help_tooltip::Help::new(label, cx)).into()
+            });
+        }
         let disabled = self.disabled;
         let with_mark = move |icon: crate::Icon| -> gpui::AnyElement {
             if !dropdown {

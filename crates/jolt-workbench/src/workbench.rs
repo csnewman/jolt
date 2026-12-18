@@ -54,8 +54,10 @@ use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
+mod docking;
 mod transfers;
 pub struct Workbench {
+    floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
     file_clipboard: Option<(PathBuf, bool)>,
     root: PathBuf,
     toolbar: MainToolbarModel,
@@ -133,6 +135,12 @@ impl Workbench {
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), window, cx));
         cx.observe(&project_view, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
+        cx.on_release(|this, cx| {
+            for (_, float) in this.floating.drain() {
+                let _ = float.update(cx, |_, w, _| w.remove_window());
+            }
+        })
+        .detach();
         let weak = cx.weak_entity();
         cx.on_app_quit(|this, cx| {
             this.save_workspace(cx);
@@ -246,6 +254,7 @@ impl Workbench {
         editors.focus_handle(cx).focus(window, cx);
 
         let mut workbench = Self {
+            floating: Default::default(),
             file_clipboard: None,
             toolbar: MainToolbarModel {
                 project_name,
@@ -1532,12 +1541,12 @@ impl Workbench {
         cx.notify();
     }
 
-    fn project_options(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn tool_options(&mut self, tool: &'static str, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use jolt_ui::popup_menu::{ActionShortcuts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
         // ToolWindowImpl.GearActionGroup adds the tool window's secondary actions first.
-        let Some(current) = self.tool_windows.iter().find(|tw| tw.id == layout::PROJECT) else { return };
+        let Some(current) = self.tool_windows.iter().find(|tw| tw.id == tool) else { return };
         let anchor = current.anchor;
-        let mut items = self.project_view.read(cx).options(cx);
+        let mut items = if tool == layout::PROJECT { self.project_view.read(cx).options(cx) } else { vec![] };
         let moves = [
             ("Left Top", Anchor::Left, false),
             ("Left Bottom", Anchor::Left, true),
@@ -1557,6 +1566,19 @@ impl Workbench {
                 })
                 .collect(),
         );
+        let mut mode = MenuItem::new("ToolWindowViewMode", "View Mode");
+        mode.submenu = Some(
+            ["Docked", "Float"]
+                .into_iter()
+                .map(|label| {
+                    let mut item = MenuItem::new(label, label);
+                    item.icon =
+                        if (label == "Float") == self.floating.contains_key(tool) { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                    MenuEntry::Item(item)
+                })
+                .collect(),
+        );
+        items.push(MenuEntry::Item(mode));
         items.push(MenuEntry::Item(dock));
         let mut resize = MenuItem::new("Resize", "Resize");
         resize.submenu = Some(
@@ -1584,13 +1606,22 @@ impl Workbench {
             items,
             position,
             move |this, id, window, cx| {
+                if id == "Float" {
+                    this.float_tool(tool, window, cx);
+                    return;
+                }
+                if id == "Docked" {
+                    this.redock(tool, window, cx);
+                    return;
+                }
                 if let Some(&(_, side, split)) = moves.iter().find(|m| m.0 == id.as_ref()) {
-                    this.hide_tool_window(layout::PROJECT, window, cx);
-                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == layout::PROJECT) {
+                    this.redock(tool, window, cx);
+                    this.hide_tool_window(tool, window, cx);
+                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == tool) {
                         tw.anchor = side;
                         tw.split = split;
                     }
-                    this.show_tool_window(layout::PROJECT, window, cx);
+                    this.show_tool_window(tool, window, cx);
                 } else if id == "ProjectView.CustomizeTrees" {
                     jolt_settings::open_filtered(
                         Some((this.toolbar.project_name.clone(), this.root.clone())),
@@ -1599,8 +1630,9 @@ impl Workbench {
                         cx,
                     )
                 } else if id == "RemoveStripeButton" {
-                    this.hide_tool_window(layout::PROJECT, window, cx);
-                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == layout::PROJECT) {
+                    this.redock(tool, window, cx);
+                    this.hide_tool_window(tool, window, cx);
+                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == tool) {
                         tw.on_stripe = false
                     }
                 } else if id.starts_with("ResizeToolWindow") {
@@ -1629,7 +1661,7 @@ impl Workbench {
                     };
                     this.resize_docked(anchor, size + delta * if grow { 5. } else { -5. }, window, cx)
                 } else {
-                    this.activate(layout::PROJECT, window, cx);
+                    this.activate(tool, window, cx);
                     this.project_view.update(cx, |view, cx| view.option(&id, window, cx));
                 }
             },
@@ -2294,6 +2326,10 @@ impl Workbench {
     /// A stripe button click: shows and activates a hidden tool window (hiding the one sharing its
     /// place), activates a visible one, and hides the active one, returning focus to the editor.
     fn stripe_button_clicked(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(float) = self.floating.get(id) {
+            let _ = float.update(cx, |_, w, _| w.activate_window());
+            return;
+        }
         let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return };
         if target.visible && self.is_active(id, window, cx) {
             self.hide_tool_window(id, window, cx);
@@ -2411,7 +2447,12 @@ impl Workbench {
                     ),
             );
         }
-        stripe.child(div().flex_1()).children(bottom.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
+        stripe
+            .on_drop(cx.listener(move |this, drag: &docking::ToolDrag, window, cx| {
+                this.dock_at(drag.0, side, false, window, cx);
+            }))
+            .child(div().flex_1())
+            .children(bottom.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
     }
 
     /// `ShowMoreToolWindowsAction`: the tool windows without a stripe button
@@ -2474,7 +2515,18 @@ impl Workbench {
         let id = tw.id;
         let active = tw.visible && self.is_active(id, window, cx);
         let bounds = self.stripe_bounds.clone();
+        let (anchor, split) = (tw.anchor, tw.split);
         stripe_cell(theme, left)
+            .id(SharedString::from(format!("drag-{id}")))
+            .on_drag(docking::ToolDrag(id), |_, _, _, cx| cx.new(|_| DividerDrag))
+            .on_drop(cx.listener(move |this, drag: &docking::ToolDrag, window, cx| {
+                cx.stop_propagation();
+                this.dock_at(drag.0, anchor, split, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| this.tool_options(id, event.position, window, cx)),
+            )
             .relative()
             // Where the button is, for the balloons that point at it.
             .child(
@@ -2491,6 +2543,7 @@ impl Workbench {
             )
             .child(
                 ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
+                    .tooltip(tw.title.clone())
                     .size(stripe_button_size(theme, left))
                     .icon_size(tool_window::stripe::icon_size(theme))
                     .radius(tool_window::stripe::button_radius(theme))
@@ -2532,6 +2585,8 @@ impl Workbench {
         // away from its top.
         let bottom_line = tw.anchor == Anchor::Bottom || tw.top_toolbar || (is_project && self.project_view.read(cx).is_scrolled(cx));
         let header = div()
+            .id(SharedString::from(format!("drag-header-{id}")))
+            .on_drag(docking::ToolDrag(id), |_, _, _, cx| cx.new(|_| DividerDrag))
             .h(header_height)
             .flex_none()
             .relative()
@@ -2609,12 +2664,13 @@ impl Workbench {
                     .when(!icons_visible, |d| d.hidden())
                     .when(is_project, |d| {
                         d.child(jolt_ui::with_bounds(
-                            div().flex_none().child(ActionButton::new("project-new", general::ADD).dropdown(true)),
+                            div().flex_none().child(ActionButton::new("project-new", general::ADD).tooltip("New").dropdown(true)),
                             cx.listener(|this, bounds, window, cx| this.project_new(*bounds, window, cx)),
                         ))
                         .child(toolbar_separator(theme))
                         .child(
                             ActionButton::new("project-locate", general::LOCATE)
+                                .tooltip("Select Opened File")
                                 .disabled(self.editors.read(cx).active_path().is_none())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(path) = this.editors.read(cx).active_path().map(|path| this.root.join(path)) {
@@ -2625,6 +2681,7 @@ impl Workbench {
                         )
                         .child(
                             ActionButton::new("project-expand", general::EXPAND_ALL)
+                                .tooltip("Expand All")
                                 .disabled(self.project_view.read(cx).selected(cx).is_none())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.activate(layout::PROJECT, window, cx);
@@ -2633,6 +2690,7 @@ impl Workbench {
                         )
                         .child(
                             ActionButton::new("project-collapse", general::COLLAPSE_ALL)
+                                .tooltip("Collapse All")
                                 .disabled(self.project_view.read(cx).is_empty(cx))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.activate(layout::PROJECT, window, cx);
@@ -2641,17 +2699,15 @@ impl Workbench {
                         )
                     })
                     .child({
-                        let button = ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL);
-                        if is_project {
-                            button.on_click(
-                                cx.listener(|this, event: &ClickEvent, window, cx| this.project_options(event.position(), window, cx)),
-                            )
-                        } else {
-                            button
-                        }
+                        let button =
+                            ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL).tooltip("Options");
+                        button.on_click(
+                            cx.listener(move |this, event: &ClickEvent, window, cx| this.tool_options(id, event.position(), window, cx)),
+                        )
                     })
                     .child(
                         ActionButton::new(SharedString::from(format!("{id}-hide")), general::HIDE)
+                            .tooltip("Hide")
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.hide_tool_window(id, window, cx))),
                     ),
             );
