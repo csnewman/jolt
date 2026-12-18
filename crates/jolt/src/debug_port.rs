@@ -9,8 +9,9 @@
 //!   or dispatch a named action to the focused element.
 //! - `scroll X Y DX DY`: a precise (pixel) scroll at a point.
 //! - `key KEYSTROKE`: a key press such as `cmd-o` or `down`; `type TEXT`: types the text.
-//! - `capture PATH`: renders the current frame offscreen and saves it as a PNG, which works when
-//!   the screen is locked or the window is hidden. Every command draws a frame first, since none
+//! - `capture PATH [X Y WIDTH HEIGHT]`: renders the current frame offscreen and saves it as a PNG, which works when
+//!   the screen is locked or the window is hidden. Optional bounds crop in image pixels before
+//!   encoding, for animation sampling. Every command draws a frame first, since none
 //!   are drawn while the screen is locked.
 //! - `resize W H`: resizes the window's content; `size`: the window's content size.
 //! - `windows`: how many windows are open; `use N`: the window the commands act on, by the order
@@ -259,6 +260,18 @@ impl State {
                         window.draw(cx).clear(cx);
                     }
                     let image = window.render_to_image().map_err(|error| error.to_string())?;
+                    let image = match &args[1..] {
+                        [] => image,
+                        [x, y, w, h] => {
+                            let parse = |s: &str| s.parse::<u32>().map_err(|_| "expected pixel coordinates");
+                            let (x, y, w, h) = (parse(x)?, parse(y)?, parse(w)?, parse(h)?);
+                            if w == 0 || h == 0 || w > image.width().saturating_sub(x) || h > image.height().saturating_sub(y) {
+                                return Err("capture outside frame".into());
+                            }
+                            image::imageops::crop_imm(&image, x, y, w, h).to_image()
+                        }
+                        _ => return Err("expected PATH [X Y WIDTH HEIGHT]".into()),
+                    };
                     image.save(path).map_err(|error| error.to_string())?;
                     return Ok(format!("{}x{}", image.width(), image.height()));
                 }

@@ -2761,6 +2761,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "image",
  "jolt-actions",
  "jolt-editor",
  "jolt-icons",

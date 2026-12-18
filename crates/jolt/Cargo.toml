@@ -12,6 +12,7 @@ env_logger.workspace = true
 futures = "0.3"
 gpui.workspace = true
 gpui_platform.workspace = true
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 jolt-actions.workspace = true
 jolt-editor.workspace = true
 jolt-icons.workspace = true
@@ -31,4 +32,4 @@ raw-window-handle = "0.6"
 [features]
 # A control port for development (see `debug_port`): input events and frame captures over a Unix
 # socket named by `JOLT_DEBUG_SOCKET`. Not for release builds.
-debug-port = ["gpui_platform/test-support"]
+debug-port = ["gpui_platform/test-support", "dep:image"]
