@@ -69,6 +69,7 @@ impl EditorArea {
     }
     pub(super) fn select_group(&mut self, i: usize) {
         if let Some(t) = self.tabs.get(i) {
+            self.history.visit(&t.path);
             self.groups.selected[t.side as usize] = Some(t.path.clone());
             self.active = Some(i);
         }

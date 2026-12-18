@@ -121,6 +121,7 @@ impl Workbench {
                 this.editors.update(cx, |ed, cx| {
                     ed.save_all(true, window, cx);
                 });
+                this.save_workspace(cx);
                 crate::main_menu::set_editor(None, cx);
             }
         })
@@ -130,8 +131,22 @@ impl Workbench {
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), window, cx));
         cx.observe(&project_view, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
-        let weak = editors.downgrade();
-        window.on_window_should_close(cx, move |window, cx| weak.update(cx, |ed, cx| ed.save_all(false, window, cx)).unwrap_or(true));
+        let weak = cx.weak_entity();
+        cx.on_app_quit(|this, cx| {
+            this.save_workspace(cx);
+            async {}
+        })
+        .detach();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| {
+                let ok = this.editors.update(cx, |ed, cx| ed.save_all(false, window, cx));
+                if ok {
+                    this.save_workspace(cx);
+                }
+                ok
+            })
+            .unwrap_or(true)
+        });
         cx.defer_in(window, move |this, window, cx| this.editors.update(cx, |ed, cx| ed.recover(window, cx)));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
@@ -224,7 +239,7 @@ impl Workbench {
         });
         editors.focus_handle(cx).focus(window, cx);
 
-        Self {
+        let mut workbench = Self {
             toolbar: MainToolbarModel {
                 project_name,
                 branch: current_branch(&root).map(Into::into),
@@ -267,7 +282,9 @@ impl Workbench {
                 balloon_events,
                 balloon_keys,
             ],
-        }
+        };
+        workbench.restore_layout(window, cx);
+        workbench
     }
 
     /// `GitFetch.update`: Fetch is enabled with remotes, while no fetch runs.
@@ -2928,7 +2945,9 @@ impl Render for Workbench {
                         }
                     }
                     id => {
-                        if !this.editors.update(cx, |area, cx| area.active_tab_action(id, window, cx))
+                        if !this
+                            .editors
+                            .update(cx, |area, cx| area.navigation_action(id, window, cx) || area.active_tab_action(id, window, cx))
                             && !this.perform_vcs_action(id, window, cx)
                         {
                             cx.propagate();
@@ -3481,4 +3500,49 @@ pub fn save_all(cx: &mut App) -> bool {
         ok &= handle.update(cx, |this, window, cx| this.editors.update(cx, |ed, cx| ed.save_all(false, window, cx))).unwrap_or(false);
     }
     ok
+}
+
+impl Workbench {
+    fn save_workspace(&self, cx: &App) {
+        self.editors.read(cx).persist(cx);
+        let windows: Vec<_> = self
+            .tool_windows
+            .iter()
+            .map(|t| serde_json::json!([t.id, format!("{:?}", t.anchor), t.split, t.visible, t.on_stripe]))
+            .collect();
+        jolt_settings::ProjectProperties::set(
+            &self.root,
+            "layout",
+            serde_json::json!({"weights":[self.left_weight,self.right_weight,self.bottom_weight],"windows":windows}),
+        );
+    }
+    fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editors.update(cx, |ed, cx| ed.restore(window, cx));
+        let Some(data) = jolt_settings::ProjectProperties::get(&self.root, "layout") else { return };
+        if let Ok([l, r, b]) = serde_json::from_value::<[f32; 3]>(data["weights"].clone())
+            && [l, r, b].iter().all(|v| (0.0..=1.0).contains(v))
+        {
+            self.left_weight = l;
+            self.right_weight = r;
+            self.bottom_weight = b;
+            let size = window.viewport_size();
+            self.left_width = size.width * l;
+            self.right_width = size.width * r;
+            self.bottom_height = size.height * b;
+        }
+        if let Some(rows) = data["windows"].as_array() {
+            for row in rows {
+                if let Some(t) = self.tool_windows.iter_mut().find(|t| row[0] == t.id) {
+                    t.anchor = match row[1].as_str() {
+                        Some("Bottom") => Anchor::Bottom,
+                        Some("Right") => Anchor::Right,
+                        _ => Anchor::Left,
+                    };
+                    t.split = row[2] == true;
+                    t.visible = row[3] == true;
+                    t.on_stripe = row[4] == true;
+                }
+            }
+        }
+    }
 }

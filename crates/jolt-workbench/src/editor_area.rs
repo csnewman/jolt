@@ -29,6 +29,7 @@
 mod files;
 mod groups;
 mod storage;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 
@@ -109,6 +110,7 @@ enum OpenMode {
 
 pub struct EditorArea {
     groups: groups::Groups,
+    history: workspace::History,
     prompting: bool,
     recovery_dir: Option<PathBuf>,
     root: PathBuf,
@@ -152,6 +154,7 @@ impl EditorArea {
         cx.observe_global::<crate::commit_view::FileStatuses>(|_, cx| cx.notify()).detach();
         Self {
             groups: Default::default(),
+            history: Default::default(),
             prompting: false,
             recovery_dir: files::recovery_dir(&root),
             root,
