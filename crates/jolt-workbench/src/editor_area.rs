@@ -478,41 +478,7 @@ impl EditorArea {
                     cx,
                 );
             }
-            "PasteMultiple" => {
-                use jolt_ui::list_popup::{ListEntry, ListItem};
-                let TabContent::Editor(editor) = &tab.content else { return };
-                let position = editor.read(cx).popup_position(cx);
-                let history = jolt_ui::clipboard::entries(cx);
-                if history.is_empty() {
-                    editor.update(cx, |ed, cx| ed.information_hint("Clipboard is empty", cx));
-                    return;
-                }
-                let entries = history
-                    .iter()
-                    .enumerate()
-                    .map(|(i, text)| {
-                        let label = text.chars().take(100).collect::<String>().replace(['\n', '\r', '\t'], " ");
-                        ListEntry::Item(ListItem::new(i.to_string(), label))
-                    })
-                    .collect();
-                ContextMenu::show_list(
-                    self,
-                    |this| &mut this.context_menu,
-                    Some("Choose Content to Paste".into()),
-                    entries,
-                    position,
-                    move |_, id, window, cx| {
-                        if let Ok(i) = id.parse::<usize>()
-                            && let Some(text) = history.get(i)
-                        {
-                            jolt_ui::clipboard::write(text.to_string(), cx);
-                            window.dispatch_action(Box::new(jolt_ui::PerformAction { id: "$Paste".into() }), cx)
-                        }
-                    },
-                    window,
-                    cx,
-                )
-            }
+            "PasteMultiple" => jolt_ui::clipboard::choose(window, cx),
             "CompareClipboardWithSelection" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
                 self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, cx)));

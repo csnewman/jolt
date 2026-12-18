@@ -333,3 +333,19 @@ be rediscovered.
   before filtering them for the editor. `ActionStepBuilder` then inserts “Nothing here”.
 - **Jolt** shows the same selectable filler in `EditorArea::perform` via `list_popup::empty_menu`.
 - **Fork** could disable Generate when there are no applicable providers.
+
+### Clipboard history can paste a purge marker
+
+- **IntelliJ** counts UTF-16 units for string selections. When history exceeds its memory
+  budget, `CopyPasteManagerEx.deleteAfterAllowedMaximum` keeps the newest item and small entries.
+  `CopyPasteManagerWithHistory.createPurgedItem` replaces older large entries with the literal
+  string `<purged>`, which remains selectable in `ContentChooser`.
+- **Jolt** follows this rule in `jolt_ui::clipboard::History::remember`.
+- **Fork** could count retained bytes and remove purged entries or make them informational rows.
+
+### A manual fold drops a trailing line break
+
+- **IntelliJ** trims the final newline in `platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseSelectionHandler.java`.
+  Collapsing whole lines leaves the following line on its own row.
+- **Jolt** trims the line ending in `jolt_editor::editor::projection`, including both halves of CRLF.
+- **Fork** could offer a literal range fold when the line break is part of the intended selection.

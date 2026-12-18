@@ -1,7 +1,9 @@
-// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/CopyPasteManagerWithHistory.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/PasteFromHistoryAction.java
+// - platform/platform-impl/src/com/intellij/ide/CopyPasteManagerEx.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/ContentChooser.java
 
 //! Text copied in this application, shared across project windows and never persisted.
 use gpui::{App, ClipboardItem, Global, SharedString};
@@ -13,22 +15,27 @@ impl Global for History {}
 impl History {
     fn remember(&mut self, text: &str) {
         // registry.properties: clipboard.history.max.items and clipboard.history.max.memory
-        if text.is_empty() || text.len() > 10_000_000 {
+        self.remember_with_limits(text, 100, 10_000_000)
+    }
+    fn remember_with_limits(&mut self, text: &str, count: usize, limit: usize) {
+        if text.is_empty() {
             return;
         }
         self.0.retain(|s| s.as_ref() != text);
         self.0.insert(0, text.to_owned().into());
-        let mut bytes = 0;
-        let n = self
-            .0
-            .iter()
-            .take(100)
-            .take_while(|s| {
-                bytes += s.len();
-                bytes <= 10_000_000
-            })
-            .count();
-        self.0.truncate(n);
+        self.0.truncate(count);
+        // StringSelection uses Java String.length. Keep the newest and small items.
+        let mut total: usize = self.0.iter().map(|s| s.encode_utf16().count()).sum();
+        for item in self.0.iter_mut().skip(1).rev() {
+            if total <= limit {
+                break;
+            }
+            let units = item.encode_utf16().count();
+            if units > limit / count / 10 {
+                *item = "<purged>".into();
+                total = total - units + item.len();
+            }
+        }
     }
 }
 
@@ -54,4 +61,230 @@ fn history_deduplicates_and_bounds_entries() {
     assert_eq!(h.0.len(), 100);
     assert_eq!(h.0[0], "23");
     assert_eq!(h.0[1], "119");
+}
+
+use crate::{
+    ActiveTheme,
+    current_theme::{editor, list},
+    dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper},
+    splitter::Splitter,
+    uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list},
+};
+use gpui::{Context, FocusHandle, Window, div, prelude::*, size};
+use std::collections::BTreeSet;
+
+struct Chooser {
+    items: Vec<SharedString>,
+    selected: BTreeSet<usize>,
+    lead: usize,
+    anchor: usize,
+    preview: SharedString,
+    delay: Option<gpui::Task<()>>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+}
+
+fn normalize(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+impl Chooser {
+    fn text(&self) -> String {
+        self.selected.iter().map(|&i| normalize(&self.items[i])).collect::<Vec<_>>().join("\n")
+    }
+    fn select(&mut self, i: usize, extend: bool, toggle: bool, cx: &mut Context<Self>) {
+        self.lead = i;
+        if !toggle {
+            self.selected.clear()
+        }
+        if extend {
+            self.selected.extend(i.min(self.anchor)..=i.max(self.anchor));
+        } else {
+            self.anchor = i;
+            if !self.selected.remove(&i) {
+                self.selected.insert(i);
+            }
+        }
+        self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+        self.delay = Some(cx.spawn(async move |this, cx| {
+            // ContentChooser.valueChanged cancels the old alarm and waits 100 ms.
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            this.update(cx, |this, cx| {
+                this.preview = this.text().into();
+                cx.notify()
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&next) = self.selected.first() else { return };
+        for &i in self.selected.iter().rev() {
+            let value = self.items.remove(i);
+            let history = &mut cx.default_global::<History>().0;
+            if let Some(at) = history.iter().position(|v| *v == value) {
+                history.remove(at);
+                if at == 0 {
+                    let replacement = history.first().map(|s| s.to_string()).unwrap_or_default();
+                    if cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some(value.as_ref()) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(replacement));
+                    }
+                }
+            }
+        }
+        if self.items.is_empty() {
+            DialogWrapper::close_window(DialogResult::Cancel, window, cx)
+        } else {
+            self.select(next.min(self.items.len() - 1), false, false, cx)
+        }
+    }
+
+    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let last = self.items.len() - 1;
+        let i = match key.key.as_str() {
+            "up" => self.lead.saturating_sub(1),
+            "down" => (self.lead + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            "delete" | "backspace" => return self.delete(window, cx),
+            _ => {
+                let Ok(n) = key.key.parse::<usize>() else { return };
+                let i = if n == 0 { 9 } else { n - 1 };
+                if i <= last {
+                    self.select(i, false, false, cx);
+                    // Defer OK until the digit event is consumed.
+                    window.defer(cx, |window, cx| DialogWrapper::close_window(DialogResult::Button(2), window, cx));
+                }
+                cx.stop_propagation();
+                return;
+            }
+        };
+        self.select(i, key.modifiers.shift, false, cx);
+        cx.stop_propagation();
+    }
+}
+
+impl Render for Chooser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        // ContentChooser.componentResized uses the list width in character cells plus ten.
+        let cell = crate::text_metrics::java_string_width("i", &t.editor_font(), t.editor_font_size, window);
+        let limit = (window.viewport_size().width / cell).floor() as usize + 10;
+        let items = self.items.clone();
+        let selected = self.selected.clone();
+        let owner = cx.weak_entity();
+        let rows = uniform_list("history", items.len(), move |range, _, cx| {
+            let t = cx.theme();
+            let digits = items.len().to_string().len();
+            range
+                .map(|i| {
+                    let owner = owner.clone();
+                    let short = normalize(&items[i].chars().take(limit).collect::<String>()).replace('\n', "⏎");
+                    div()
+                        .id(("clip", i))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .h(list::row_height(t))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .when(selected.contains(&i), |d| d.bg(t.color_or("List.selectionBackground", 0x2E436E)))
+                        .child(crate::icon(crate::icons::file_types::TEXT))
+                        .child(div().text_color(crate::current_theme::window::info_foreground(t)).child(format!("{:<digits$}  ", i + 1)))
+                        .child(short)
+                        .on_mouse_down(gpui::MouseButton::Left, move |e, window, cx| {
+                            owner.update(cx, |this, cx| this.select(i, e.modifiers.shift, e.modifiers.platform, cx)).ok();
+                            if e.click_count == 2 {
+                                DialogWrapper::close_window(DialogResult::Button(2), window, cx)
+                            }
+                            cx.stop_propagation();
+                        })
+                })
+                .collect()
+        })
+        .track_scroll(&self.scroll)
+        .size_full();
+        let toolbar = div().flex().flex_none().child(
+            crate::ActionButton::new("delete-clip", crate::icons::general::REMOVE)
+                .disabled(self.selected.is_empty())
+                .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+        );
+        let rows = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().child(rows));
+        let pane = div().id("clip-preview").size_full().overflow_scroll().whitespace_nowrap().child(self.preview.clone());
+        let t = cx.theme();
+        div()
+            .size_full()
+            .bg(editor::background(t))
+            .text_color(editor::foreground(t))
+            .font(t.editor_font())
+            .text_size(t.editor_font_size)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .child(Splitter::new("clipboard-history", true, 0.3, rows, pane))
+    }
+}
+
+pub fn choose(window: &mut Window, cx: &mut App) {
+    let items = entries(cx);
+    let Some(first) = items.first() else { return };
+    let preview = normalize(first).into();
+    let chooser = cx.new(|cx| Chooser {
+        items,
+        selected: BTreeSet::from([0]),
+        lead: 0,
+        anchor: 0,
+        preview,
+        delay: None,
+        scroll: UniformListScrollHandle::new(),
+        focus: cx.focus_handle(),
+    });
+    let parent = window.window_handle();
+    let options = DialogOptions {
+        title: "Choose Content to Paste".into(),
+        content: chooser.clone().into(),
+        content_size: size(500., 500.),
+        buttons: vec![DialogButton::new("Cancel"), DialogButton::new("Paste as Plain Text"), DialogButton::default("Paste")],
+        focus: Some(chooser.read(cx).focus.clone()),
+        help: true,
+        content_border: true,
+        south_additional: None,
+        do_not_ask: None,
+        left_buttons: vec![],
+        pack: None,
+        error: None,
+        before_close: None,
+    };
+    DialogWrapper::open(
+        options,
+        window,
+        move |result, cx| {
+            let id = match result {
+                DialogResult::Button(1) => "EditorPasteSimple",
+                DialogResult::Button(2) => "$Paste",
+                _ => return,
+            };
+            let view = chooser.read(cx);
+            if view.selected.is_empty() {
+                return;
+            }
+            let value = if view.selected.len() == 1 { view.items[*view.selected.first().unwrap()].to_string() } else { view.text() };
+            write(value, cx);
+            cx.update_window(parent, |_, window, cx| window.dispatch_action(Box::new(crate::PerformAction { id: id.into() }), cx)).ok();
+        },
+        cx,
+    )
+}
+
+#[test]
+fn clipboard_budget_keeps_newest_and_small_items() {
+    let mut h = History::default();
+    h.remember("small");
+    h.remember_with_limits(&"😀".repeat(501), 10, 1000);
+    assert_eq!(h.0[0].encode_utf16().count(), 1002);
+    h.remember_with_limits("latest", 10, 1000);
+    assert_eq!(h.0[1], "<purged>");
+    assert_eq!(h.0[2], "small");
+    assert_eq!(normalize("a\r\nb\rc"), "a\nb\nc");
 }
