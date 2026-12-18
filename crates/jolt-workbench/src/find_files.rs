@@ -158,9 +158,17 @@ impl Drop for FindFiles {
 }
 
 impl FindFiles {
-    pub fn new(root: PathBuf, buffers: Buffers, query: String, replace: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        directory_root: Option<PathBuf>,
+        buffers: Buffers,
+        query: String,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let directory = cx.new(TextField::new);
-        directory.update(cx, |f, cx| f.set_text(&root.display().to_string(), cx));
+        directory.update(cx, |f, cx| f.set_text(&directory_root.as_ref().unwrap_or(&root).display().to_string(), cx));
         let replacement = cx.new(TextField::new);
         replacement.update(cx, |f, _| f.set_placeholder("Replace"));
         let field = cx.new(TextField::new);
@@ -192,7 +200,7 @@ impl FindFiles {
             replace,
             replacement,
             directory,
-            in_directory: false,
+            in_directory: directory_root.is_some(),
             confirm: false,
             root,
             buffers: Arc::new(buffers),

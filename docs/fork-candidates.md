@@ -392,3 +392,22 @@ be rediscovered.
   in `platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/tabActions/CloseTab.kt`.
 - **Jolt** uses that swap in `EditorArea::render_tab`, with marking enabled by default.
 - **Fork** could keep an independent marker visible while the pointer is over the tab.
+
+### Indent guides follow the enclosing indentation level
+
+- **IntelliJ** starts a guide at the preceding indentation when the next line increases by more
+  than one column. It skips column zero. See
+  `platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/indentGuide/IndentGuides.java`.
+- **Jolt** follows that rule for plain text in `jolt_editor::editor::indent_guides`. It avoids
+  extra guides on aligned text. A one-space nesting step also gets no guide.
+- **Fork** could support single-column indentation when the user explicitly selects that style.
+
+### Sticky lines without a language model
+
+- **IntelliJ** takes sticky regions from language support and limits visible parents in
+  `platform/platform-impl/src/com/intellij/openapi/editor/impl/stickyLines/VisualStickyLines.kt`.
+- **Jolt** uses the same five-line default limit in `jolt_editor::editor::sticky_parents`.
+  The opt-in plain-text fallback infers parents from indentation and can mistake aligned text
+  for a scope.
+- **Fork** could use LSP document symbols or folding ranges when available and let users choose
+  whether to use the indentation fallback.

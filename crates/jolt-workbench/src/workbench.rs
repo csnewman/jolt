@@ -3007,9 +3007,15 @@ impl Render for Workbench {
                     return;
                 }
                 match action.id.as_ref() {
-                    "FindInPath" | "ReplaceInPath" => this
-                        .editors
-                        .update(cx, |ed, cx| ed.find_in(this.root.clone(), String::new(), action.id == "ReplaceInPath", window, cx)),
+                    "FindInPath" | "ReplaceInPath" => {
+                        let root = if this.project_view.focus_handle(cx).contains_focused(window, cx) {
+                            this.project_view.read(cx).selected(cx).filter(|p| p.is_dir()).unwrap_or(&this.root)
+                        } else {
+                            &this.root
+                        }
+                        .to_owned();
+                        this.editors.update(cx, |ed, cx| ed.find_in(root, String::new(), action.id == "ReplaceInPath", window, cx));
+                    }
                     "Synchronize" => {
                         this.project_view.update(cx, |view, cx| view.refresh(cx));
                         this.editors.update(cx, |ed, cx| ed.synchronize(window, cx));

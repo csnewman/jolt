@@ -1175,7 +1175,8 @@ impl EditorArea {
                 _ => None,
             })
             .collect();
-        let popup = cx.new(|cx| FindFiles::new(root, open, query, replace, window, cx));
+        let directory = (root != self.root).then_some(root);
+        let popup = cx.new(|cx| FindFiles::new(self.root.clone(), directory, open, query, replace, window, cx));
         cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
             this.find_files = None;
             match event {

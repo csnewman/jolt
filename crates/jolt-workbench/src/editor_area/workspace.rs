@@ -220,3 +220,20 @@ impl EditorArea {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn visits_are_bounded_unique_and_most_recent_first() {
+        let mut history = History::default();
+        for i in 0..=RECENT_FILES {
+            history.visit(Path::new(&i.to_string()));
+        }
+        history.visit(Path::new("1"));
+        assert_eq!(history.recent.len(), RECENT_FILES);
+        assert_eq!(history.recent[0], Path::new("1"));
+        assert!(!history.recent.contains(&PathBuf::from("0")));
+        assert_eq!(history.recent.iter().filter(|p| p.as_path() == Path::new("1")).count(), 1);
+    }
+}

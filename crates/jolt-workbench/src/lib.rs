@@ -125,10 +125,15 @@ pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Re
         && let Ok([x, y, w, h]) = serde_json::from_value::<[f32; 4]>(layout["frame"].clone())
         && w >= 640.
         && h >= 400.
-        && cx.displays().iter().any(|d| d.bounds().contains(&point(px(x + w / 2.), px(y) + toolbar_height / 2.)))
+        && cx
+            .displays()
+            .into_iter()
+            .chain(cx.primary_display())
+            .any(|d| d.bounds().contains(&point(px(x + w / 2.), px(y) + toolbar_height / 2.)))
     {
         bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
     }
+    log::debug!("opening frame {bounds:?}");
     let options = WindowOptions {
         focus,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
