@@ -71,6 +71,8 @@ impl Comparison {
 
 pub(super) struct ClipboardDiff {
     pub title: SharedString,
+    left: String,
+    source: Option<(gpui::WeakEntity<jolt_editor::Editor>, Arc<jolt_editor::Document>)>,
     right: String,
     target: gpui::WeakEntity<jolt_editor::Editor>,
     snapshot: Arc<jolt_editor::Document>,
@@ -85,15 +87,56 @@ pub(super) struct ClipboardDiff {
 impl ClipboardDiff {
     pub fn new(name: &str, path: &std::path::Path, editor: &gpui::Entity<jolt_editor::Editor>, cx: &mut Context<Self>) -> Self {
         let left = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        Self::build(name, path, editor, left, "From clipboard".into(), None, cx)
+    }
+    pub fn files(
+        path: &std::path::Path,
+        editor: &gpui::Entity<jolt_editor::Editor>,
+        other: &std::path::Path,
+        source: &gpui::Entity<jolt_editor::Editor>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let left = source.read(cx).text();
+        let mut diff = Self::build(
+            &path.file_name().unwrap_or_default().to_string_lossy(),
+            path,
+            editor,
+            left,
+            other.display().to_string(),
+            Some((source.downgrade(), source.read(cx).document().clone())),
+            cx,
+        );
+        diff.title = format!(
+            "{} vs {}",
+            other.file_name().unwrap_or_default().to_string_lossy(),
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )
+        .into();
+        diff
+    }
+    fn build(
+        name: &str,
+        path: &std::path::Path,
+        editor: &gpui::Entity<jolt_editor::Editor>,
+        left: String,
+        label: String,
+        source: Option<(gpui::WeakEntity<jolt_editor::Editor>, Arc<jolt_editor::Document>)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let target = editor.downgrade();
         let editor = editor.read(cx);
         let snapshot = editor.document().clone();
-        let span = editor
+        let mut span = editor
             .selection()
             .map(|(a, b)| snapshot.char_index(a.line, a.column)..snapshot.char_index(b.line, b.column))
             .unwrap_or(0..snapshot.len_chars());
         let can_apply = (!editor.column_mode() && !editor.multiple_carets()) || !editor.has_selection();
-        let selection = editor.selected_text();
+        let selection = if source.is_some() {
+            span = 0..snapshot.len_chars();
+            None
+        } else {
+            editor.selected_text()
+        };
         let first = editor.selection().map_or(0, |(start, _)| start.line);
         let line = editor.caret().line.saturating_sub(first);
         let prefix = if selection.is_some() { "Selection from " } else { "" };
@@ -112,6 +155,8 @@ impl ClipboardDiff {
         })
         .detach();
         Self {
+            left: label,
+            source,
             target,
             snapshot,
             span,
@@ -131,6 +176,21 @@ impl ClipboardDiff {
         let Some(data) = self.data.as_ref() else { return };
         let mut sides = data.text.clone();
         sides[to] = data.patched(index, to);
+        if let Some((left, snapshot)) = &mut self.source {
+            if !left.upgrade().is_some_and(|ed| Arc::ptr_eq(ed.read(cx).document(), snapshot))
+                || !self.target.upgrade().is_some_and(|ed| Arc::ptr_eq(ed.read(cx).document(), &self.snapshot))
+            {
+                self.stale = true;
+                cx.notify();
+                return;
+            }
+            if to == 0 {
+                let _ = left.update(cx, |ed, cx| {
+                    ed.replace_range(0, snapshot.len_chars(), &sides[0], cx);
+                    *snapshot = ed.document().clone();
+                });
+            }
+        }
         if to == 1 {
             if !self.can_apply {
                 return;
@@ -359,20 +419,18 @@ impl Render for ClipboardDiff {
                     .child(div().flex_1().child(toolbar))
                     .child(status),
             )
-            .child(div().flex().border_b_1().border_color(divider).children(["From clipboard".to_string(), self.right.clone()].map(
-                |title| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(jolt_ui::current_theme::list::row_height(theme))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .child(title)
-                },
-            )))
+            .child(div().flex().border_b_1().border_color(divider).children([self.left.clone(), self.right.clone()].map(|title| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(jolt_ui::current_theme::list::row_height(theme))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(title)
+            })))
             .child(div().flex_1().min_h_0().children(rows))
     }
 }

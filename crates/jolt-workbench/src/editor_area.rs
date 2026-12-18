@@ -172,6 +172,18 @@ impl EditorArea {
         }
     }
 
+    pub(crate) fn compare(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if left.canonicalize().ok() == right.canonicalize().ok() {
+            return;
+        }
+        self.open(left.clone(), window, cx);
+        let Some(TabContent::Editor(a)) = self.active.map(|i| &self.tabs[i].content) else { return };
+        let a = a.clone();
+        self.open(right.clone(), window, cx);
+        let Some(TabContent::Editor(b)) = self.active.map(|i| &self.tabs[i].content) else { return };
+        self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::files(&right, b, &left, &a, cx)));
+        self.activate(self.tabs.len(), window, cx);
+    }
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.location(cx).is_some_and(|(p, _)| p != path) {
             self.remember(cx);

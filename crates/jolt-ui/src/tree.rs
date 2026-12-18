@@ -271,6 +271,7 @@ pub struct Tree<T: TreeId> {
     content_width: Option<f32>,
     /// A popup's tree (`GitBranchesPopupBase`'s): the selection follows the mouse, one click
     /// expands or opens (`toggleClickCount` 1), and the keys cycle round.
+    pub drag_rows: bool,
     popup: bool,
     /// Rows drawn as separators, which can't be selected (`createTreeSeparator`).
     separators: Option<Rc<RowCheck<T>>>,
@@ -288,6 +289,16 @@ struct MeasuredTree {
 }
 
 type CellWidth<T> = dyn Fn(&TreeRow<T>, &Window, &App) -> f32;
+
+pub struct TreeDrop<T>(pub T, pub T);
+struct DragRow<T>(T);
+struct RowImage;
+impl Render for RowImage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+impl<T: TreeId> EventEmitter<TreeDrop<T>> for Tree<T> {}
 
 impl<T: TreeId> EventEmitter<TreeEvent<T>> for Tree<T> {}
 
@@ -364,6 +375,7 @@ impl<T: TreeId> Tree<T> {
             cache_width: false,
             measured: None,
             content_width: None,
+            drag_rows: false,
             popup: false,
             separators: None,
             custom_controls: None,
@@ -1010,6 +1022,16 @@ impl<T: TreeId> Tree<T> {
         let chevron_id = row.id.clone();
         div()
             .id(("tree-row", index))
+            .when(self.drag_rows, |d| {
+                let target = row.id.clone();
+                d.on_drag(DragRow(row.id.clone()), |_, _, _, cx| cx.new(|_| RowImage)).on_drop(cx.listener(
+                    move |_, source: &DragRow<T>, _, cx| {
+                        if source.0 != target {
+                            cx.emit(TreeDrop(source.0.clone(), target.clone()));
+                        }
+                    },
+                ))
+            })
             .relative()
             .h(px(height))
             .w_full()

@@ -54,7 +54,9 @@ use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
+mod transfers;
 pub struct Workbench {
+    file_clipboard: Option<(PathBuf, bool)>,
     root: PathBuf,
     toolbar: MainToolbarModel,
     tool_windows: Vec<ToolWindowInfo>,
@@ -199,6 +201,10 @@ impl Workbench {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();
         });
+        cx.subscribe_in(&project_view, window, |this, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, window, cx| {
+            this.drop_path(&event.0, &event.1, window, cx);
+        })
+        .detach();
         let project_menu = cx.subscribe_in(&project_view, window, |this, _, event: &ShowContextMenu, window, cx| {
             if let Some(path) = &event.path {
                 this.show_file_menu(path.clone(), event.position, window, cx);
@@ -240,6 +246,7 @@ impl Workbench {
         editors.focus_handle(cx).focus(window, cx);
 
         let mut workbench = Self {
+            file_clipboard: None,
             toolbar: MainToolbarModel {
                 project_name,
                 branch: current_branch(&root).map(Into::into),
@@ -1928,7 +1935,7 @@ impl Workbench {
 
     /// Runs a file action from a popup menu.
     fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
-        if self.perform_vcs_action(id, window, cx) {
+        if self.file_operation(id, &context.path, window, cx) || self.perform_vcs_action(id, window, cx) {
             return;
         }
         match id {
@@ -2930,6 +2937,12 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 // `BalloonImpl`'s `hideOnAction`.
                 this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
+                if this.project_view.focus_handle(cx).contains_focused(window, cx)
+                    && let Some(path) = this.project_view.read(cx).selected(cx).map(Path::to_owned)
+                    && this.file_operation(&action.id, &path, window, cx)
+                {
+                    return;
+                }
                 match action.id.as_ref() {
                     "Synchronize" => {
                         this.project_view.update(cx, |view, cx| view.refresh(cx));

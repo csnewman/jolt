@@ -125,7 +125,8 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "Directory".into();
             item.enabled = true;
         }
-        "$Cut" | "$Copy" | "FindUsages" | "ReformatCode" | "OptimizeImports" => {}
+        "$Cut" | "$Copy" => item.enabled = true,
+        "FindUsages" | "ReformatCode" | "OptimizeImports" => {}
         // `SynchronizeCurrentFileAction`: the selected files read again from disk.
         "SynchronizeCurrentFile" => item.enabled = true,
         // `RenameElementAction` on a file or folder: the Rename dialog.
@@ -137,6 +138,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         }
         // The paste group shows as Paste when its other actions do not apply.
         "PasteGroup" => {
+            item.enabled = true;
             if let Some(paste) = paste_action(item) {
                 item.shortcut = paste.shortcut;
                 item.icon = paste.icon;
@@ -146,9 +148,16 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "ChangesView.ApplyPatch" => return matches!(extension.as_str(), "patch" | "diff"),
         // Find and Replace in Files act on a folder.
         "FindInPath" | "ReplaceInPath" => return !file,
-        "RefactoringMenu" => item.text = "Refactor".into(),
-        "Inline" | "CopyElement" | "SafeDelete" => {}
-        "Move" => item.text = if file { "Move File\u{2026}" } else { "Move Directory\u{2026}" }.into(),
+        "RefactoringMenu" => {
+            item.enabled = true;
+            item.text = "Refactor".into()
+        }
+        "CopyElement" => item.enabled = true,
+        "Inline" | "SafeDelete" => {}
+        "Move" => {
+            item.enabled = true;
+            item.text = if file { "Move File\u{2026}" } else { "Move Directory\u{2026}" }.into()
+        }
         "popup@ExpandableBookmarkContextMenu" => {}
         // A file without a bookmark gets one.
         "ToggleBookmark" => item.text = "Add Bookmark".into(),
@@ -172,7 +181,10 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "Git".into();
             item.submenu = Some(git_group.to_vec());
         }
-        "CompareTwoFiles" => item.text = "Compare With\u{2026}".into(),
+        "CompareTwoFiles" => {
+            item.enabled = true;
+            item.text = "Compare With\u{2026}".into()
+        }
         // The Git group's actions, under it.
         _ => return present_git(item, context),
     }

@@ -62,6 +62,7 @@ pub struct ProjectView {
     expansion: Option<gpui::Task<()>>,
 }
 
+impl EventEmitter<jolt_ui::tree::TreeDrop<PathBuf>> for ProjectView {}
 impl EventEmitter<OpenFile> for ProjectView {}
 impl EventEmitter<ShowContextMenu> for ProjectView {}
 
@@ -86,6 +87,7 @@ impl ProjectView {
         let layout = TreeLayout::from_theme(cx);
         let tree = cx.new(|cx| {
             let mut tree = Tree::new(layout, renderer, cx);
+            tree.drag_rows = true;
             tree.cache_row_width();
             let names = rows.clone();
             tree.set_search_text(move |p| names.borrow().name(p));
@@ -118,6 +120,10 @@ impl ProjectView {
                     .ok();
                 }));
             }
+        })
+        .detach();
+        cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, cx| {
+            cx.emit(jolt_ui::tree::TreeDrop(event.0.clone(), event.1.clone()))
         })
         .detach();
         cx.subscribe(&tree, |this, _, event: &TreeEvent<PathBuf>, cx| match event {
