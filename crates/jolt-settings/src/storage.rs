@@ -1,3 +1,6 @@
+// Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/editor-ui-api/src/com/intellij/ide/ui/UISettingsState.kt.
+
 //! The settings Jolt keeps between runs, where IntelliJ keeps its `options` files (`laf.xml`,
 //! `editor-font.xml`, `ui.lnf.xml`, `other.xml`): one JSON file in the configuration directory,
 //! written when settings are applied and read at startup.

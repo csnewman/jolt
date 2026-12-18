@@ -55,6 +55,46 @@ struct EditorTab {
     stamp: Option<(std::time::SystemTime, u64)>,
 }
 
+impl EditorTab {
+    /// Only load a document for a new tab. Explicitly opening a preview must
+    /// keep its editor, caret and undo stack.
+    fn open(tabs: &mut Vec<Self>, active: Option<usize>, path: PathBuf, preview: bool, load: impl FnOnce(&Path) -> TabContent) -> usize {
+        match tabs.iter().position(|tab| tab.path == path) {
+            Some(index) => {
+                // EditorWindow.shouldReservePreview never demotes a regular tab.
+                tabs[index].preview &= preview;
+                index
+            }
+            None => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let stamp = stamp(&path);
+                let content = load(&path);
+                // EditorWindow inserts a preview at the old preview's position,
+                // then trimToSize retires the previous preview on any new open.
+                let previous = tabs.iter().position(|tab| tab.preview);
+                let mut index = active.map_or(tabs.len(), |active| active + 1);
+                if let Some(old) = previous {
+                    tabs.remove(old);
+                    if preview {
+                        index = old;
+                    } else if old < index {
+                        index -= 1;
+                    }
+                }
+                tabs.insert(index, EditorTab { path, name: name.into(), content, stamp, preview });
+                index
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum OpenMode {
+    Focus,
+    Select,
+    Preview,
+}
+
 pub struct EditorArea {
     root: PathBuf,
     tabs: Vec<EditorTab>,
@@ -111,7 +151,7 @@ impl EditorArea {
         if self.location(cx).is_some_and(|(p, _)| p != path) {
             self.remember(cx);
         }
-        self.open_at_path(path, false, true, window, cx);
+        self.open_at_path(path, OpenMode::Focus, window, cx);
     }
 
     fn location(&self, cx: &App) -> Option<(PathBuf, usize)> {
@@ -138,7 +178,7 @@ impl EditorArea {
             if let Some(here) = current {
                 if back { self.forward.push(here) } else { self.back.push(here) }
             }
-            self.open_at_path(target.0, false, true, window, cx);
+            self.open_at_path(target.0, OpenMode::Focus, window, cx);
             if let Some(TabContent::Editor(editor)) = self.active.map(|i| &self.tabs[i].content) {
                 editor.update(cx, |ed, cx| ed.select_range(target.1, target.1, cx));
             }
@@ -148,37 +188,13 @@ impl EditorArea {
 
     /// EditorTabActivation.SELECT leaves focus in the Project tree.
     pub(crate) fn select_from_tree(&mut self, path: PathBuf, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_at_path(path, preview, false, window, cx)
+        self.open_at_path(path, if preview { OpenMode::Preview } else { OpenMode::Select }, window, cx)
     }
 
-    fn open_at_path(&mut self, path: PathBuf, preview: bool, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let index = match self.tabs.iter().position(|tab| tab.path == path) {
-            Some(index) => {
-                // EditorWindow.shouldReservePreview never demotes a regular tab.
-                self.tabs[index].preview &= preview;
-                index
-            }
-            None => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let stamp = stamp(&path);
-                let content = self.load(&path, window, cx);
-                // EditorWindow inserts a preview at the old preview's position,
-                // then trimToSize retires the previous preview on any new open.
-                let previous = self.tabs.iter().position(|tab| tab.preview);
-                let mut index = self.active.map_or(self.tabs.len(), |active| active + 1);
-                if let Some(old) = previous {
-                    self.tabs.remove(old);
-                    if preview {
-                        index = old;
-                    } else if old < index {
-                        index -= 1;
-                    }
-                }
-                self.tabs.insert(index, EditorTab { path, name: name.into(), content, stamp, preview });
-                index
-            }
-        };
-        if focus {
+    fn open_at_path(&mut self, path: PathBuf, mode: OpenMode, window: &mut Window, cx: &mut Context<Self>) {
+        let index =
+            EditorTab::open(&mut self.tabs, self.active, path, matches!(mode, OpenMode::Preview), |path| Self::load(path, window, cx));
+        if matches!(mode, OpenMode::Focus) {
             self.activate(index, window, cx);
         } else {
             self.comparison_active = false;
@@ -188,7 +204,7 @@ impl EditorArea {
     }
 
     /// A file's content for a tab: an editor, or why the file cannot have one.
-    fn load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
+    fn load(path: &Path, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
         match jolt_editor::document::open(path) {
             Opened::Text(document) => {
                 let editor = cx.new(|cx| Editor::new(document, window, cx));
@@ -238,7 +254,7 @@ impl EditorArea {
             if current.is_none() || current == self.tabs[index].stamp {
                 continue;
             }
-            let content = self.load(&path, window, cx);
+            let content = Self::load(&path, window, cx);
             let tab = &mut self.tabs[index];
             tab.content = content;
             tab.stamp = current;
@@ -1007,4 +1023,46 @@ pub(crate) fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
 fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     let metadata = std::fs::metadata(path).ok()?;
     Some((metadata.modified().ok()?, metadata.len()))
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    fn open(tabs: &mut Vec<EditorTab>, active: Option<usize>, path: &str, preview: bool) -> usize {
+        EditorTab::open(tabs, active, path.into(), preview, |_| TabContent::Notice("fixture".into()))
+    }
+
+    #[test]
+    fn preview_reuses_its_slot_even_when_another_tab_is_selected() {
+        let mut tabs = vec![];
+        open(&mut tabs, None, "a", false);
+        open(&mut tabs, Some(0), "c", false);
+        assert_eq!(open(&mut tabs, Some(0), "b", true), 1);
+        assert_eq!(open(&mut tabs, Some(2), "d", true), 1);
+        assert_eq!(tabs.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(), ["a", "d", "c"]);
+        assert!(tabs[1].preview);
+    }
+
+    #[test]
+    fn explicit_open_keeps_the_editor_and_preview_never_demotes_it() {
+        let mut tabs = vec![];
+        open(&mut tabs, None, "a", true);
+        for preview in [false, true] {
+            assert_eq!(EditorTab::open(&mut tabs, Some(0), "a".into(), preview, |_| panic!("reloaded existing editor")), 0);
+            assert!(!tabs[0].preview);
+        }
+        assert_eq!(open(&mut tabs, Some(0), "b", true), 1);
+        assert_eq!(tabs.len(), 2);
+    }
+
+    #[test]
+    fn new_regular_tab_retires_preview_and_accounts_for_removed_index() {
+        let mut tabs = vec![];
+        open(&mut tabs, None, "a", false);
+        open(&mut tabs, Some(0), "b", true);
+        assert_eq!(open(&mut tabs, Some(1), "c", false), 1);
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.iter().all(|tab| !tab.preview));
+    }
 }

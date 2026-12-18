@@ -360,3 +360,13 @@ be rediscovered.
 - **Jolt** follows these rules in `ProjectView::expand_selected` and `Tree::collapse_to_top`.
 - **Fork** could give branch expansion a distinct icon, disable it on files and offer a matching
   collapse-branch action.
+
+### Opening a new permanent tab also closes an unrelated preview
+
+- **IntelliJ** calls `trimToSize` after inserting any new tab in
+  `platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorWindow.kt`.
+  The previous preview closes even below the tab limit. Selecting an existing permanent tab
+  leaves the preview open.
+- **Jolt** follows that distinction in `jolt_workbench::editor_area::EditorTab::open`.
+- **Fork** could keep the preview until the next preview request, so opening a different file
+  explicitly never interrupts a comparison.
