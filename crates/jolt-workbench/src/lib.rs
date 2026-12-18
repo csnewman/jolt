@@ -51,7 +51,7 @@ use jolt_ui::ActiveTheme;
 use jolt_ui::current_theme::main_toolbar as toolbar_theme;
 
 pub use commit_view::VcsSettings;
-pub use workbench::Workbench;
+pub use workbench::{Workbench, save_all};
 
 /// The open projects, by their windows: what actions outside a window (the Settings dialog) need
 /// to know of the project they act on, readable while the window itself is being updated.

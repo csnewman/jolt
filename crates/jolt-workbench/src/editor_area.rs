@@ -1,5 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/tabActions/CloseTab.kt
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsTabPainter.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorEmptyTextPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorWindow.kt
@@ -25,6 +26,9 @@
 
 //! The editor area: editor tabs over the open file's editor.
 
+mod files;
+mod storage;
+
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -47,6 +51,7 @@ enum TabContent {
 }
 
 struct EditorTab {
+    file: Option<storage::FileState>,
     preview: bool,
     path: PathBuf,
     name: SharedString,
@@ -81,7 +86,7 @@ impl EditorTab {
                         index -= 1;
                     }
                 }
-                tabs.insert(index, EditorTab { path, name: name.into(), content, stamp, preview });
+                tabs.insert(index, EditorTab { file: None, path, name: name.into(), content, stamp, preview });
                 index
             }
         }
@@ -96,6 +101,8 @@ enum OpenMode {
 }
 
 pub struct EditorArea {
+    prompting: bool,
+    recovery_dir: Option<PathBuf>,
     root: PathBuf,
     tabs: Vec<EditorTab>,
     active: Option<usize>,
@@ -115,8 +122,12 @@ pub struct EditorArea {
 
 /// What the editor area asks of the window it is in.
 pub enum EditorAreaEvent {
+    Saved,
     /// A tab was right-clicked (`EditorTabbedContainer`'s popup, `EditorTabPopupMenu`).
-    TabContextMenu { index: usize, position: gpui::Point<Pixels> },
+    TabContextMenu {
+        index: usize,
+        position: gpui::Point<Pixels>,
+    },
 }
 
 impl gpui::EventEmitter<EditorAreaEvent> for EditorArea {}
@@ -132,6 +143,8 @@ impl EditorArea {
         // Tabs take their files' status colors as version control refreshes.
         cx.observe_global::<crate::commit_view::FileStatuses>(|_, cx| cx.notify()).detach();
         Self {
+            prompting: false,
+            recovery_dir: files::recovery_dir(&root),
             root,
             tabs: Vec::new(),
             active: None,
@@ -194,6 +207,7 @@ impl EditorArea {
     fn open_at_path(&mut self, path: PathBuf, mode: OpenMode, window: &mut Window, cx: &mut Context<Self>) {
         let index =
             EditorTab::open(&mut self.tabs, self.active, path, matches!(mode, OpenMode::Preview), |path| Self::load(path, window, cx));
+        self.tabs[index].attach(cx);
         if matches!(mode, OpenMode::Focus) {
             self.activate(index, window, cx);
         } else {
@@ -205,7 +219,10 @@ impl EditorArea {
 
     /// A file's content for a tab: an editor, or why the file cannot have one.
     fn load(path: &Path, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
-        match jolt_editor::document::open(path) {
+        Self::build_content(jolt_editor::document::open(path), window, cx)
+    }
+    fn build_content(opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
+        match opened {
             Opened::Text(document) => {
                 let editor = cx.new(|cx| Editor::new(document, window, cx));
                 // The status bar shows the caret position.
@@ -213,10 +230,9 @@ impl EditorArea {
                 cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
                     // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
                     EditorEvent::DocumentChanged => {
-                        if let Some(tab) =
-                            this.tabs.iter_mut().find(|tab| tab.preview && matches!(&tab.content, TabContent::Editor(e) if e == editor))
-                        {
+                        if let Some(tab) = this.tabs.iter_mut().find(|tab| matches!(&tab.content, TabContent::Editor(e) if e == editor)) {
                             tab.preview = false;
+                            tab.record(this.recovery_dir.as_deref(), cx);
                             cx.notify();
                         }
                     }
@@ -239,28 +255,6 @@ impl EditorArea {
             }
             Opened::Binary => TabContent::Notice("The file is not text".into()),
             Opened::Error(error) => TabContent::Notice(format!("Cannot open the file: {error}").into()),
-        }
-    }
-
-    /// Reads again the open files at or under `paths` that changed on disk since they were read
-    /// (`FileDocumentManager` reloading a document as the file system refresh finds its file changed).
-    pub(crate) fn reload(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        for index in 0..self.tabs.len() {
-            let path = self.tabs[index].path.clone();
-            if !paths.iter().any(|changed| path.starts_with(changed)) {
-                continue;
-            }
-            let current = stamp(&path);
-            if current.is_none() || current == self.tabs[index].stamp {
-                continue;
-            }
-            let content = Self::load(&path, window, cx);
-            let tab = &mut self.tabs[index];
-            tab.content = content;
-            tab.stamp = current;
-        }
-        if let Some(active) = self.active {
-            self.activate(active, window, cx);
         }
     }
 
@@ -320,6 +314,9 @@ impl EditorArea {
 
     /// `CloseEditorAction` on tab `index`.
     pub(crate) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.save_one(index, None, window, cx) {
+            return;
+        }
         self.close(index, cx);
         self.focus_active(window, cx);
     }
@@ -330,6 +327,9 @@ impl EditorArea {
             self.tabs.iter().enumerate().filter(|(index, tab)| close(*index, &tab.path)).map(|(_, tab)| tab.path.clone()).collect();
         for path in doomed {
             if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
+                if !self.save_one(index, None, window, cx) {
+                    break;
+                }
                 self.close(index, cx);
             }
         }
@@ -355,7 +355,7 @@ impl EditorArea {
 
     /// Closes the editors of files that are gone (`FileEditorManagerImpl` on a file's deletion).
     pub(crate) fn close_missing(&mut self, cx: &mut Context<Self>) {
-        while let Some(index) = self.tabs.iter().position(|tab| !tab.path.exists()) {
+        while let Some(index) = self.tabs.iter().position(|tab| !tab.dirty() && !tab.path.exists()) {
             self.close(index, cx);
         }
     }
@@ -366,6 +366,9 @@ impl EditorArea {
         for tab in &mut self.tabs {
             let Ok(rest) = tab.path.strip_prefix(old) else { continue };
             tab.path = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
+            if tab.dirty() {
+                tab.record(self.recovery_dir.as_deref(), cx);
+            }
             tab.name = tab.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
         }
         cx.notify();
@@ -484,6 +487,9 @@ impl EditorArea {
             self.comparison_active = false;
             self.focus_active(window, cx);
         } else {
+            if !self.save_one(index, None, window, cx) {
+                return;
+            }
             self.close(index, cx);
             if !self.comparison_active {
                 self.focus_active(window, cx)
@@ -502,6 +508,7 @@ impl EditorArea {
         }
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return cx.propagate() };
         match action.id.as_ref() {
+            "CloseContent" => self.close_tab(self.active.unwrap(), window, cx),
             "Annotate" => self.toggle_annotation(cx),
             "RevealIn" => crate::context_menus::reveal(&tab.path),
             "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
@@ -686,14 +693,29 @@ impl EditorArea {
         let alpha = editor_tabs::unselected_alpha(theme);
         let pill = jolt_ui::islands_tab::pill(editor_tabs::row_height(theme), active, selected, group.clone(), theme);
 
+        let dirty = tab.is_some_and(EditorTab::dirty);
         let close = div()
             .id(("close-tab", index))
             .absolute()
             .left(geometry.close_x)
             .top(geometry.icon_y)
             .size(px(16.))
-            .child(icon(general::CLOSE_SMALL))
-            .when(!selected, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+            .when(!dirty, |d| d.child(icon(general::CLOSE_SMALL)))
+            // CloseTab.kt replaces the close button with a six-pixel information dot until hovered.
+            .when(dirty, |d| {
+                d.flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(theme.color_or("IconBadge.infoBackground", if theme.is_dark() { 0x548AF7 } else { 0x588CF3 }))
+                            .group_hover(group.clone(), |s| s.invisible()),
+                    )
+                    .child(div().absolute().invisible().group_hover(group.clone(), |s| s.visible()).child(icon(general::CLOSE_SMALL)))
+            })
+            .when(!selected && !dirty, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.close_label(index, window, cx)));
 

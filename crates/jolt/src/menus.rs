@@ -16,7 +16,7 @@ pub use jolt_ui::PerformAction;
 const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
 
 /// Actions Jolt can run so far.
-const IMPLEMENTED: &[&str] = &["Exit", "ShowSettings", "OpenFile"];
+const IMPLEMENTED: &[&str] = &["Exit", "ShowSettings", "OpenFile", "SaveAll"];
 
 struct Actions(ActionSystem);
 
@@ -26,7 +26,7 @@ pub fn init(cx: &mut App) {
     let system = ActionSystem::load_bundled(MAC_KEYMAP);
     log::info!("loaded {} actions", system.registry.len());
 
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| perform("Exit", cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -133,7 +133,14 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::p
 
 fn perform(id: &str, cx: &mut App) {
     match id {
-        "Exit" => cx.quit(),
+        "Exit" | "SaveAll" => {
+            let quit = id == "Exit";
+            cx.defer(move |cx| {
+                if jolt_workbench::save_all(cx) && quit {
+                    cx.quit()
+                }
+            })
+        }
         // `OpenFileAction`: a folder chosen natively opens as a project.
         "OpenFile" => jolt_workbench::open_project_with_chooser(cx),
         "ShowSettings" => {

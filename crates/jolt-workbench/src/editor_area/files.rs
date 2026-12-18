@@ -1,0 +1,249 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileDocumentManagerImpl.java
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/MemoryDiskConflictResolver.java
+// - platform/configuration-store-impl/src/SaveAndSyncHandlerImpl.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/SaveAllAction.kt
+
+use super::*;
+use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+use storage::{Failure, FileState, Journal};
+
+pub(super) fn recovery_dir(root: &Path) -> Option<PathBuf> {
+    let mut hash = DefaultHasher::new();
+    root.hash(&mut hash);
+    Some(jolt_settings::config_dir()?.join("recovery").join(format!("{:016x}", hash.finish())))
+}
+
+impl EditorTab {
+    pub(super) fn attach(&mut self, cx: &App) {
+        if self.file.is_none()
+            && let TabContent::Editor(ed) = &self.content
+        {
+            self.file = Some(FileState::new(ed.read(cx).document().clone()));
+        }
+    }
+    pub(super) fn dirty(&self) -> bool {
+        self.file.as_ref().is_some_and(|s| s.dirty)
+    }
+    pub(super) fn record(&mut self, dir: Option<&Path>, cx: &App) {
+        let (Some(state), TabContent::Editor(ed)) = (&mut self.file, &self.content) else { return };
+        let doc = ed.read(cx).document();
+        state.changed(doc);
+        if state.dirty
+            && let Some(dir) = dir
+        {
+            match Journal::store(dir, state.journal.as_ref(), &self.path, &state.format.encode(doc)) {
+                Ok(j) => state.journal = Some(j),
+                Err(e) => log::warn!("Cannot save recovery snapshot: {e}"),
+            }
+        }
+    }
+}
+
+impl EditorArea {
+    pub(crate) fn format_labels(&self) -> (&'static str, &'static str) {
+        let fmt = self.active.and_then(|i| self.tabs.get(i)?.file.as_ref()).map(|s| s.format).unwrap_or_default();
+        (fmt.endings.label(), fmt.encoding.label())
+    }
+    pub(crate) fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dir) = &self.recovery_dir else { return };
+        for (path, doc, journal) in Journal::load(dir) {
+            if storage::read(&path).ok().flatten().is_some_and(|bytes| bytes == doc.format.encode(&doc)) {
+                journal.delete();
+                continue;
+            }
+            if self.tabs.iter().any(|tab| tab.path == path && tab.dirty()) {
+                continue;
+            }
+            self.open_at_path(path, OpenMode::Select, window, cx);
+            let index = self.active.unwrap();
+            let tab = &mut self.tabs[index];
+            tab.content = Self::build_content(Opened::Text(doc.clone()), window, cx);
+            let mut state = FileState::new(doc);
+            state.recovered = true;
+            state.dirty = true;
+            state.journal = Some(journal);
+            tab.file = Some(state);
+            if let TabContent::Editor(ed) = &tab.content {
+                ed.update(cx, |ed, cx| ed.information_hint("Recovered unsaved changes. Review before saving.", cx));
+            }
+            self.activate(index, window, cx);
+        }
+    }
+
+    pub(crate) fn save_all(&mut self, automatic: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.prompting {
+            return false;
+        }
+        let mut ok = true;
+        for i in 0..self.tabs.len() {
+            if automatic && self.tabs[i].file.as_ref().is_some_and(|s| s.recovered) {
+                continue;
+            }
+            ok &= self.save_one(i, None, window, cx);
+        }
+        ok
+    }
+
+    // An explicit conflict resolution authorizes replacing only the version the user saw.
+    pub(super) fn save_one(&mut self, i: usize, approved: Option<Option<Vec<u8>>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get_mut(i) else { return false };
+        if !tab.dirty() {
+            return true;
+        }
+        let (Some(state), TabContent::Editor(ed)) = (&mut tab.file, &tab.content) else { return false };
+        let doc = ed.read(cx).document().clone();
+        let bytes = state.format.encode(&doc);
+        let result = if state.recovered && approved.is_none() {
+            storage::read(&tab.path).map_err(Failure::Write).and_then(|current| Err(Failure::Conflict(current)))
+        } else {
+            let expected = approved.unwrap_or_else(|| Some(state.original.encode(&state.saved)));
+            storage::write(&tab.path, expected.as_deref(), &bytes)
+        };
+        if let Err(error) = result {
+            self.warn(i, error, window, cx);
+            return false;
+        }
+        state.saved = doc;
+        state.original = state.format;
+        state.recovered = false;
+        state.dirty = false;
+        state.clear();
+        tab.stamp = stamp(&tab.path);
+        cx.emit(EditorAreaEvent::Saved);
+        cx.notify();
+        true
+    }
+
+    fn warn(&mut self, i: usize, error: Failure, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompting {
+            return;
+        }
+        let tab = &self.tabs[i];
+        let TabContent::Editor(ed) = &tab.content else { return };
+        let snapshot = ed.read(cx).document().clone();
+        let path = tab.path.clone();
+        let (title, message, options, approved) = match error {
+            Failure::Conflict(current) => {
+                let (message, keep) = if current.is_none() {
+                    ("The file has been deleted from disk.", "Recreate File")
+                } else if tab.file.as_ref().unwrap().recovered {
+                    ("The recovered document differs from the file on disk.", "Keep Memory Changes")
+                } else {
+                    ("Changes have been made to this file both in memory and on disk.", "Keep Memory Changes")
+                };
+                (
+                    "File Cache Conflict",
+                    message.to_owned(),
+                    vec![if current.is_none() { "Discard Changes" } else { "Load File System Changes" }, keep, "Cancel"],
+                    Some(current),
+                )
+            }
+            Failure::Write(err) => ("Cannot Save File", err.to_string(), vec!["Discard Changes", "Cancel"], None),
+        };
+        let weak = cx.weak_entity();
+        let handle = window.window_handle();
+        self.prompting = true;
+        AlertDialog::show(
+            AlertOptions {
+                title: title.into(),
+                message: format!("{}\n{}", path.display(), message).into(),
+                default: options.len() - 1,
+                options: options.into_iter().map(Into::into).collect(),
+                icon: AlertIcon::Warning,
+                help: false,
+                do_not_ask: None,
+            },
+            window,
+            move |choice, cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.prompting = false;
+                        let Some(index) = this.tabs.iter().position(|t| {
+                            t.path == path && matches!(&t.content,TabContent::Editor(e) if Arc::ptr_eq(e.read(cx).document(),&snapshot))
+                        }) else {
+                            return;
+                        };
+                        match choice {
+                            Some(0) => {
+                                this.tabs[index].file.as_mut().unwrap().clear();
+                                if !path.exists() {
+                                    this.close(index, cx);
+                                    this.focus_active(window, cx);
+                                } else {
+                                    this.replace(index, window, cx);
+                                }
+                            }
+                            Some(1) if approved.is_some() => {
+                                this.save_one(index, approved, window, cx);
+                            }
+                            _ => {}
+                        }
+                    })
+                });
+            },
+            cx,
+        );
+    }
+
+    fn replace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[index];
+        let (focused, offset) = match &tab.content {
+            TabContent::Editor(ed) => (ed.focus_handle(cx).is_focused(window), ed.read(cx).caret_offset()),
+            _ => (false, 0),
+        };
+        tab.stamp = stamp(&tab.path);
+        tab.content = Self::load(&tab.path, window, cx);
+        tab.file = None;
+        tab.attach(cx);
+        if let TabContent::Editor(ed) = &tab.content {
+            if offset > 0 {
+                ed.update(cx, |ed, cx| {
+                    let pos = offset.min(ed.document().len_chars());
+                    ed.select_range(pos, pos, cx);
+                });
+            }
+            if focused {
+                window.focus(&ed.focus_handle(cx), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reload(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompting {
+            return;
+        }
+        for index in 0..self.tabs.len() {
+            let tab = &self.tabs[index];
+            if !paths.is_empty() && !paths.iter().any(|p| tab.path.starts_with(p)) {
+                continue;
+            }
+            let current = stamp(&tab.path);
+            if current == tab.stamp {
+                continue;
+            }
+            if let Some(state) = &tab.file {
+                let Ok(bytes) = storage::read(&tab.path) else { continue };
+                if bytes.as_deref() == Some(&state.original.encode(&state.saved)) {
+                    self.tabs[index].stamp = current;
+                    continue;
+                }
+                if state.dirty {
+                    self.tabs[index].stamp = current;
+                    self.warn(index, Failure::Conflict(bytes), window, cx);
+                    break;
+                }
+            }
+            if current.is_some() {
+                self.replace(index, window, cx);
+            }
+        }
+        self.close_missing(cx);
+    }
+}

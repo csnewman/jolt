@@ -1,0 +1,214 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileDocumentManagerImpl.java
+// - platform/util/src/com/intellij/util/io/SafeFileOutputStream.java
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/MemoryDiskConflictResolver.java
+
+use jolt_editor::{
+    Document,
+    document::{CONTENT_LOAD_LIMIT, FileFormat, decode},
+};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tempfile::NamedTempFile;
+
+#[derive(Debug)]
+pub(super) enum Failure {
+    Conflict(Option<Vec<u8>>),
+    Write(io::Error),
+}
+
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self::Write(e)
+    }
+}
+
+/// Check the actual file even when a process preserved timestamps or byte length.
+pub(super) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::metadata(path) {
+        Ok(m) if !m.is_file() => Err(io::Error::other("Not a regular file")),
+        Ok(m) if m.len() > CONTENT_LOAD_LIMIT => Err(io::Error::other("File exceeds the editor size limit")),
+        Ok(_) => fs::read(path).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Stage beside the target, flush, then replace. Resolve symlinks rather than
+/// replacing the link. Never silently split hard links or elevate permissions.
+pub(super) fn write(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result<(), Failure> {
+    if data.len() as u64 > CONTENT_LOAD_LIMIT {
+        return Err(io::Error::other("File exceeds the editor size limit").into());
+    }
+    let current = read(path)?;
+    if current.as_deref() == Some(data) {
+        return Ok(());
+    }
+    if current.as_deref() != expected {
+        return Err(Failure::Conflict(current));
+    }
+    let target = if expected.is_some() { path.canonicalize()? } else { path.to_owned() };
+    let parent = target.parent().ok_or_else(|| io::Error::other("Missing parent directory"))?;
+    let mut staged = NamedTempFile::new_in(parent)?;
+    staged.write_all(data)?;
+    if expected.is_some() {
+        let meta = target.metadata()?;
+        if meta.permissions().readonly() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "File is read-only").into());
+        }
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
+            return Err(io::Error::other("Cannot safely replace a file with multiple hard links").into());
+        }
+        fs::OpenOptions::new().write(true).open(&target)?;
+        staged.as_file().set_permissions(meta.permissions())?;
+    }
+    staged.as_file().sync_all()?;
+    if expected.is_some() {
+        let current = read(&target)?;
+        if current.as_deref() != expected || path.canonicalize()? != target {
+            return Err(Failure::Conflict(current));
+        }
+        staged.persist(&target).map_err(|e| e.error)?;
+    } else {
+        staged.persist_noclobber(&target).map_err(|e| e.error)?;
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+pub(super) struct FileState {
+    pub saved: Arc<Document>,
+    pub original: FileFormat,
+    pub format: FileFormat,
+    pub dirty: bool,
+    pub recovered: bool,
+    pub journal: Option<Journal>,
+}
+
+impl FileState {
+    pub fn new(saved: Arc<Document>) -> Self {
+        Self { original: saved.format, format: saved.format, saved, dirty: false, recovered: false, journal: None }
+    }
+    pub fn changed(&mut self, doc: &Document) {
+        self.dirty = self.recovered || self.original != self.format || !self.saved.same_text(doc);
+        if !self.dirty {
+            self.clear();
+        }
+    }
+    pub fn clear(&mut self) {
+        if let Some(journal) = self.journal.take() {
+            journal.delete();
+        }
+    }
+}
+
+/// A private unsaved snapshot, never written back to the original during
+/// recovery. Keep the inode locked so concurrent instances skip live sessions.
+pub(super) struct Journal {
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+impl Journal {
+    pub fn store(dir: &Path, previous: Option<&Self>, path: &Path, bytes: &[u8]) -> io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        let mut temp = NamedTempFile::new_in(dir)?;
+        temp.as_file().try_lock()?;
+        serde_json::to_writer(&mut temp, path)?;
+        temp.write_all(b"\n")?;
+        temp.write_all(bytes)?;
+        let target = previous.map(|j| j.path.clone()).unwrap_or_else(|| temp.path().with_extension("recovery"));
+        let file = temp.persist(&target).map_err(|e| e.error)?;
+        Ok(Self { path: target, _lock: file })
+    }
+    pub fn load(dir: &Path) -> Vec<(PathBuf, Arc<Document>, Self)> {
+        use std::io::Read;
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if !entry.file_type().ok()?.is_file() || path.extension()? != "recovery" {
+                    return None;
+                }
+                let mut file = fs::OpenOptions::new().read(true).write(true).open(&path).ok()?;
+                file.try_lock().ok()?;
+                let mut bytes = vec![];
+                file.read_to_end(&mut bytes).ok()?;
+                let n = bytes.iter().position(|b| *b == b'\n')?;
+                let target: PathBuf = serde_json::from_slice(&bytes[..n]).ok()?;
+                if !target.is_absolute() {
+                    return None;
+                }
+                let doc = Arc::new(decode(&bytes[n + 1..])?);
+                Some((target, doc, Self { path, _lock: file }))
+            })
+            .collect()
+    }
+    pub fn delete(self) {
+        if let Err(e) = fs::remove_file(&self.path) {
+            log::warn!("Cannot remove recovery record: {e}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn detects_same_size_and_deleted_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("text");
+        fs::write(&path, b"two").unwrap();
+        assert!(matches!(write(&path, Some(b"one"), b"new"), Err(Failure::Conflict(Some(_)))));
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        write(&path, Some(b"two"), b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(write(&path, Some(b"new"), b"more"), Err(Failure::Conflict(None))));
+        assert!(!path.exists());
+        write(&path, None, b"restore").unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn preserves_symlinks_and_modes_and_rejects_readonly() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script");
+        let link = dir.path().join("link");
+        fs::write(&path, b"a").unwrap();
+        symlink(&path, &link).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+        write(&link, Some(b"a"), b"b").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o750);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(write(&link, Some(b"b"), b"c").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"b");
+    }
+    #[test]
+    fn recovery_skips_live_editors_and_retains_latest_snapshot() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("doc");
+        let a = Journal::store(d.path(), None, &path, b"one").unwrap();
+        let b = Journal::store(d.path(), Some(&a), &path, b"two").unwrap();
+        assert!(Journal::load(d.path()).is_empty());
+        drop(b);
+        let (file, doc, journal) = Journal::load(d.path()).pop().unwrap();
+        assert_eq!(file, path);
+        assert_eq!(doc.contents(), "two");
+        assert!(!path.exists());
+        journal.delete();
+        assert!(Journal::load(d.path()).is_empty());
+    }
+}

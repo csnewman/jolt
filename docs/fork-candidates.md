@@ -385,3 +385,10 @@ be rediscovered.
   enabled, in `platform/lang-impl/src/com/intellij/ide/projectView/impl/FileNestingInProjectViewDialog.java`.
 - **Jolt** follows that split in `ProjectView::open_nesting`, including when Reset to Default was clicked.
 - **Fork** could separate editing the shared rules from enabling them in a project.
+
+### Modified tabs lose their dot on hover
+
+- **IntelliJ** replaces the modified marker with the close action on hover when marking is enabled,
+  in `platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/tabActions/CloseTab.kt`.
+- **Jolt** uses that swap in `EditorArea::render_tab`, with marking enabled by default.
+- **Fork** could keep an independent marker visible while the pointer is over the tab.

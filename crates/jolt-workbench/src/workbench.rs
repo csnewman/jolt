@@ -112,11 +112,15 @@ impl Workbench {
         crate::main_menu::refresh(root.clone(), cx);
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                this.editors.update(cx, |ed, cx| ed.reload(&[], window, cx));
                 crate::main_menu::refresh(this.root.clone(), cx);
                 // Files, nesting and last-modified details can change outside the IDE.
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
                 crate::main_menu::set_editor(this.editors.read(cx).edit_menu_state(window, cx), cx);
             } else {
+                this.editors.update(cx, |ed, cx| {
+                    ed.save_all(true, window, cx);
+                });
                 crate::main_menu::set_editor(None, cx);
             }
         })
@@ -126,6 +130,9 @@ impl Workbench {
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), window, cx));
         cx.observe(&project_view, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
+        let weak = editors.downgrade();
+        window.on_window_should_close(cx, move |window, cx| weak.update(cx, |ed, cx| ed.save_all(false, window, cx)).unwrap_or(true));
+        cx.defer_in(window, move |this, window, cx| this.editors.update(cx, |ed, cx| ed.recover(window, cx)));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
         let stripe_bounds = StripeBounds::default();
@@ -209,6 +216,10 @@ impl Workbench {
             this.show_stage_menu(event.position, window, cx);
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
+            crate::editor_area::EditorAreaEvent::Saved => {
+                this.refresh_vcs(cx);
+                this.project_view.update(cx, |view, cx| view.refresh(cx));
+            }
             crate::editor_area::EditorAreaEvent::TabContextMenu { index, position } => this.show_tab_menu(*index, *position, window, cx),
         });
         editors.focus_handle(cx).focus(window, cx);
@@ -2764,7 +2775,13 @@ impl Workbench {
         // The editor widgets: caret position, line separator, encoding, indent.
         let widgets = if active_path.is_some() {
             let position = self.editors.read(cx).position_text(cx).unwrap_or_default();
-            [position.as_str(), "LF", "UTF-8", "4 spaces"].into_iter().map(|text| SharedString::from(text.to_owned())).collect()
+            {
+                let (lf, encoding) = self.editors.read(cx).format_labels();
+                [position.as_str(), lf, encoding, "4 spaces"]
+            }
+            .into_iter()
+            .map(|text| SharedString::from(text.to_owned()))
+            .collect()
         } else {
             Vec::new()
         };
@@ -3435,4 +3452,12 @@ mod splitter_tests {
         let (left, right) = fit_splitter(px(424.), px(0.), px(374.));
         assert_eq!((left, right), (px(344.), px(0.)));
     }
+}
+
+pub fn save_all(cx: &mut App) -> bool {
+    let mut ok = true;
+    for handle in cx.windows().into_iter().filter_map(|h| h.downcast::<Workbench>()) {
+        ok &= handle.update(cx, |this, window, cx| this.editors.update(cx, |ed, cx| ed.save_all(false, window, cx))).unwrap_or(false);
+    }
+    ok
 }
