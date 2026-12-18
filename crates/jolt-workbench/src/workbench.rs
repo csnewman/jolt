@@ -1690,7 +1690,11 @@ impl Workbench {
         let Some(path) = tabs.get(index).cloned() else { return };
         let annotated = self.editors.read(cx).is_annotated(&path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
-        let context = context_menus::TabContext::read(index, tabs, has_closed, annotated, staging);
+        let mut context = context_menus::TabContext::read(index, tabs, has_closed, annotated, staging);
+        let area = self.editors.read(cx);
+        context.pinned = area.pinned(index);
+        context.has_pins = (0..context.tabs.len()).any(|i| area.pinned(i));
+        context.split = area.split();
         let entries = context_menus::editor_tab_menu(&context, cx);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
@@ -1714,6 +1718,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let index = context.index;
+        if self.editors.update(cx, |area, cx| area.tab_action(id, index, window, cx)) {
+            return;
+        }
         let changed = context.changed.clone();
         self.editors.update(cx, |editors, cx| match id {
             "CloseContent" => editors.close_tab(index, window, cx),
@@ -1908,6 +1915,10 @@ impl Workbench {
             return;
         }
         match id {
+            "OpenInRightSplit" => self.editors.update(cx, |area, cx| {
+                area.open(context.path.clone(), window, cx);
+                area.active_tab_action("SplitVertically", window, cx);
+            }),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {
@@ -2917,7 +2928,9 @@ impl Render for Workbench {
                         }
                     }
                     id => {
-                        if !this.perform_vcs_action(id, window, cx) {
+                        if !this.editors.update(cx, |area, cx| area.active_tab_action(id, window, cx))
+                            && !this.perform_vcs_action(id, window, cx)
+                        {
                             cx.propagate();
                         }
                     }

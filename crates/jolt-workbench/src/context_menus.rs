@@ -156,7 +156,11 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "Delete\u{2026}".into();
             item.enabled = true;
         }
-        "OverrideFileTypeAction" | "OpenInRightSplit" => return file,
+        "OpenInRightSplit" => {
+            item.enabled = file;
+            return file;
+        }
+        "OverrideFileTypeAction" => return file,
         "OpenInAssociatedApplication" if !file => return false,
         "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item),
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {}
@@ -254,6 +258,9 @@ pub(crate) struct TabContext {
     pub changed: Vec<PathBuf>,
     /// Whether a closed tab can open again.
     pub has_closed: bool,
+    pub pinned: bool,
+    pub split: bool,
+    pub has_pins: bool,
 }
 
 impl TabContext {
@@ -269,7 +276,7 @@ impl TabContext {
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        Self { file, index, tabs, changed, has_closed }
+        Self { file, index, tabs, changed, has_closed, pinned: false, split: false, has_pins: false }
     }
 
     fn is_read_only(path: &Path) -> bool {
@@ -298,8 +305,10 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
             item.enabled = context.file.vcs.is_some() && closes(&|_, path| !context.changed.iter().any(|changed| changed == path));
             return item.enabled;
         }
-        // Pinned tabs are not ported, so none is pinned.
-        "CloseAllUnpinnedEditors" => return false,
+        "CloseAllUnpinnedEditors" => {
+            item.enabled = context.has_pins;
+            return item.enabled;
+        }
         "CloseAllToTheLeft" => {
             item.enabled = context.index > 0;
             return item.enabled;
@@ -317,14 +326,19 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
             return false;
         }
         id if id.starts_with("Vcs.Diff.") || id.starts_with("Vcs.CombinedDiff.") => return false,
-        // Splitting is not ported; moving a tab into a split needs other tabs, and the rest a split.
-        "SplitVertically" | "SplitHorizontally" => {}
-        "MoveTabRight" | "MoveTabDown" => return count > 1,
-        "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => {
-            return false;
+        "SplitVertically" | "SplitHorizontally" => item.enabled = true,
+        "MoveTabRight" | "MoveTabDown" => {
+            item.enabled = count > 1;
+            return item.enabled;
         }
-        // `PinActiveTabAction` (pinning is not ported) and a preview tab's Keep Tab Open.
-        "PinActiveEditorTab" => item.text = "Pin Tab".into(),
+        "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => {
+            item.enabled = context.split;
+            return item.enabled;
+        }
+        "PinActiveEditorTab" => {
+            item.enabled = true;
+            item.text = if context.pinned { "Unpin Tab" } else { "Pin Tab" }.into()
+        }
         "KeepTabOpen" => return false,
         "EditSourceInNewWindow" | "ConfigureEditorTabs" => {}
         "ReopenClosedTab" => {

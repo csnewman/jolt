@@ -472,6 +472,31 @@ impl Editor {
         }
     }
 
+    pub fn viewport(&self) -> (usize, f32, f32) {
+        (self.caret_offset(), self.scroll.x.into(), self.scroll.y.into())
+    }
+    pub fn restore_viewport(&mut self, (offset, x, y): (usize, f32, f32), cx: &mut Context<Self>) {
+        self.caret = self.position_of(offset);
+        self.anchor = None;
+        self.secondary.clear();
+        self.scroll = point(px(x.max(0.)), px(y.max(0.)));
+        cx.notify();
+    }
+
+    /// EditorWindow.split shares the document and undo history, with independent carets and scroll positions.
+    pub fn sync_document(&mut self, source: &gpui::Entity<Self>, cx: &mut Context<Self>) {
+        let source = source.read(cx);
+        let view = self.viewport();
+        self.document = source.document.clone();
+        self.undo.clone_from(&source.undo);
+        self.redo.clone_from(&source.redo);
+        self.layout = Default::default();
+        if let Some(state) = self.search.as_mut() {
+            state.matches = state.search.find_all(&self.document, MATCHES_LIMIT);
+        }
+        self.restore_viewport(view, cx);
+    }
+
     pub fn document(&self) -> &Arc<Document> {
         &self.document
     }

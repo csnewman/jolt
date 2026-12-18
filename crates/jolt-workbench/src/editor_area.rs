@@ -27,6 +27,7 @@
 //! The editor area: editor tabs over the open file's editor.
 
 mod files;
+mod groups;
 mod storage;
 
 use std::path::{Path, PathBuf};
@@ -51,6 +52,9 @@ enum TabContent {
 }
 
 struct EditorTab {
+    side: bool,
+    pinned: bool,
+    twin: Option<TabContent>,
     file: Option<storage::FileState>,
     preview: bool,
     path: PathBuf,
@@ -86,7 +90,10 @@ impl EditorTab {
                         index -= 1;
                     }
                 }
-                tabs.insert(index, EditorTab { file: None, path, name: name.into(), content, stamp, preview });
+                tabs.insert(
+                    index,
+                    EditorTab { side: false, pinned: false, twin: None, file: None, path, name: name.into(), content, stamp, preview },
+                );
                 index
             }
         }
@@ -101,6 +108,7 @@ enum OpenMode {
 }
 
 pub struct EditorArea {
+    groups: groups::Groups,
     prompting: bool,
     recovery_dir: Option<PathBuf>,
     root: PathBuf,
@@ -143,6 +151,7 @@ impl EditorArea {
         // Tabs take their files' status colors as version control refreshes.
         cx.observe_global::<crate::commit_view::FileStatuses>(|_, cx| cx.notify()).detach();
         Self {
+            groups: Default::default(),
             prompting: false,
             recovery_dir: files::recovery_dir(&root),
             root,
@@ -205,14 +214,23 @@ impl EditorArea {
     }
 
     fn open_at_path(&mut self, path: PathBuf, mode: OpenMode, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.side();
+        let existing = self.tabs.iter().any(|t| t.path == path);
         let index =
             EditorTab::open(&mut self.tabs, self.active, path, matches!(mode, OpenMode::Preview), |path| Self::load(path, window, cx));
+        if !existing {
+            self.tabs[index].side = side;
+        }
         self.tabs[index].attach(cx);
+        if self.tabs[index].twin.is_some() {
+            self.choose_side(index, side);
+        }
+        self.normalize_groups();
         if matches!(mode, OpenMode::Focus) {
             self.activate(index, window, cx);
         } else {
             self.comparison_active = false;
-            self.active = Some(index);
+            self.select_group(index);
             cx.notify();
         }
     }
@@ -231,6 +249,9 @@ impl EditorArea {
                     // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
                     EditorEvent::DocumentChanged => {
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| matches!(&tab.content, TabContent::Editor(e) if e == editor)) {
+                            if let Some(TabContent::Editor(other)) = &tab.twin {
+                                other.update(cx, |other, cx| other.sync_document(editor, cx));
+                            }
                             tab.preview = false;
                             tab.record(this.recovery_dir.as_deref(), cx);
                             cx.notify();
@@ -266,7 +287,7 @@ impl EditorArea {
             cx.notify();
             return;
         }
-        self.active = Some(index);
+        self.select_group(index);
         match self.tabs.get(index).map(|tab| &tab.content) {
             Some(TabContent::Editor(editor)) => window.focus(&editor.focus_handle(cx), cx),
             _ => window.focus(&self.focus_handle, cx),
@@ -291,6 +312,7 @@ impl EditorArea {
             Some(active) => Some(active.min(self.tabs.len() - 1)),
             None => None,
         };
+        self.normalize_groups();
         cx.notify();
     }
 
@@ -314,6 +336,9 @@ impl EditorArea {
 
     /// `CloseEditorAction` on tab `index`.
     pub(crate) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_twin(index, window, cx) {
+            return;
+        }
         if !self.save_one(index, None, window, cx) {
             return;
         }
@@ -323,8 +348,13 @@ impl EditorArea {
 
     /// Closes the tabs `close` picks by index, keeping the others' order (`CloseAllEditorsAction.closeTabs`).
     pub(crate) fn close_where(&mut self, close: impl Fn(usize, &Path) -> bool, window: &mut Window, cx: &mut Context<Self>) {
-        let doomed: Vec<PathBuf> =
-            self.tabs.iter().enumerate().filter(|(index, tab)| close(*index, &tab.path)).map(|(_, tab)| tab.path.clone()).collect();
+        let doomed: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(index, tab)| !tab.pinned && close(*index, &tab.path))
+            .map(|(_, tab)| tab.path.clone())
+            .collect();
         for path in doomed {
             if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
                 if !self.save_one(index, None, window, cx) {
@@ -487,6 +517,9 @@ impl EditorArea {
             self.comparison_active = false;
             self.focus_active(window, cx);
         } else {
+            if self.close_twin(index, window, cx) {
+                return;
+            }
             if !self.save_one(index, None, window, cx) {
                 return;
             }
@@ -670,14 +703,14 @@ impl EditorArea {
     /// A tab label (`EditorTabLabel`): the Islands rounded rectangle behind the file icon, name and
     /// close button. The label fills the tab row; its insets are negative vertically, and the
     /// content is centered in what they give (`Centerizer`).
-    fn render_tab(&self, index: usize, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab(&self, index: usize, side: bool, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
         let name = match tab {
             Some(t) => t.name.clone(),
             None => self.comparison.as_ref().expect("diff tab").read(cx).title.clone(),
         };
-        let selected = if self.comparison_active { tab.is_none() } else { self.active == Some(index) };
+        let selected = if self.comparison_active && side == self.side() { tab.is_none() } else { self.selected(side) == Some(index) };
         let group = SharedString::from(format!("editor-tab-{index}"));
         let preview = tab.is_some_and(|t| t.preview);
         let geometry = TabGeometry::new(&name, preview, window, cx);
@@ -693,14 +726,15 @@ impl EditorArea {
         let alpha = editor_tabs::unselected_alpha(theme);
         let pill = jolt_ui::islands_tab::pill(editor_tabs::row_height(theme), active, selected, group.clone(), theme);
 
-        let dirty = tab.is_some_and(EditorTab::dirty);
+        let pinned = tab.is_some_and(|t| t.pinned);
+        let dirty = !pinned && tab.is_some_and(EditorTab::dirty);
         let close = div()
             .id(("close-tab", index))
             .absolute()
             .left(geometry.close_x)
             .top(geometry.icon_y)
             .size(px(16.))
-            .when(!dirty, |d| d.child(icon(general::CLOSE_SMALL)))
+            .when(!dirty, |d| d.child(icon(if pinned { "expui/general/pin.svg" } else { general::CLOSE_SMALL })))
             // CloseTab.kt replaces the close button with a six-pixel information dot until hovered.
             .when(dirty, |d| {
                 d.flex()
@@ -715,12 +749,27 @@ impl EditorArea {
                     )
                     .child(div().absolute().invisible().group_hover(group.clone(), |s| s.visible()).child(icon(general::CLOSE_SMALL)))
             })
-            .when(!selected && !dirty, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+            .when(!selected && !dirty && !pinned, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.close_label(index, window, cx)));
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.choose_side(index, side);
+                if pinned {
+                    this.tab_action("PinActiveEditorTab", index, window, cx);
+                } else {
+                    this.close_label(index, window, cx)
+                }
+            }));
 
         div()
             .id(("editor-tab", index))
+            .when(tab.is_some(), |d| {
+                d.on_drag(groups::DragTab(index), |_, _, _, cx| cx.new(|_| groups::DragImage)).on_drop(cx.listener(
+                    move |this, drag: &groups::DragTab, window, cx| {
+                        cx.stop_propagation();
+                        this.reorder(drag.0, index, side, window, cx)
+                    },
+                ))
+            })
             .group(group.clone())
             .relative()
             .flex_none()
@@ -756,6 +805,7 @@ impl EditorArea {
                     if index >= this.tabs.len() {
                         return;
                     }
+                    this.choose_side(index, side);
                     cx.emit(EditorAreaEvent::TabContextMenu { index, position: event.position });
                 }),
             )
@@ -769,6 +819,7 @@ impl EditorArea {
                 if index < this.tabs.len() && Some(index) != this.active {
                     this.remember(cx)
                 }
+                this.choose_side(index, side);
                 this.activate(index, window, cx)
             }))
     }
@@ -776,14 +827,16 @@ impl EditorArea {
     /// The tab row: the labels from `FIRST_TAB_OFFSET`, overlapping by the border thickness
     /// (`JBTabsImpl.tabHGap`), the entry point button (⋮) at the right end, and the border lines
     /// of `JBEditorTabsBorder`.
-    fn render_tab_row(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab_row(&self, side: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let active = window.is_window_active() && self.focus_handle.contains_focused(window, cx);
+        let active = side == self.side() && window.is_window_active() && self.focus_handle.contains_focused(window, cx);
         let row_height = editor_tabs::row_height(theme);
         let actions = editor_tabs::actions_insets(theme);
         let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
-        let tabs: Vec<_> =
-            (0..self.tabs.len() + usize::from(self.comparison.is_some())).map(|index| self.render_tab(index, active, window, cx)).collect();
+        let tabs: Vec<_> = (0..self.tabs.len() + usize::from(self.comparison.is_some()))
+            .filter(|&i| self.tabs.get(i).map_or(self.side() == side, |t| t.in_side(side)))
+            .map(|index| self.render_tab(index, side, active, window, cx))
+            .collect();
         div()
             .id("editor-tabs")
             .relative()
@@ -827,11 +880,16 @@ impl EditorArea {
             )
             // `getEntryPointRect` then `centerEntryPointToolbarPosition`, which moves it 2px right.
             .child(
-                div()
-                    .absolute()
-                    .right(actions.right - px(2.))
-                    .top(editor_tabs::TOP_BORDER + ((row_height - button) / 2.).floor())
-                    .child(ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL)),
+                div().absolute().right(actions.right - px(2.)).top(editor_tabs::TOP_BORDER + ((row_height - button) / 2.).floor()).child(
+                    ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).on_click(cx.listener(
+                        move |this, event: &ClickEvent, _, cx| {
+                            if let Some(index) = this.selected(side) {
+                                this.choose_side(index, side);
+                                cx.emit(EditorAreaEvent::TabContextMenu { index, position: event.position() });
+                            }
+                        },
+                    )),
+                ),
             )
     }
 
@@ -869,16 +927,6 @@ impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window: &Window = window;
         let cx: &Context<Self> = cx;
-        let content = if let Some(diff) = self.comparison.as_ref().filter(|_| self.comparison_active) {
-            diff.clone().into_any_element()
-        } else {
-            match self.active.and_then(|index| self.tabs.get(index)).map(|tab| &tab.content) {
-                Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
-                Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
-                None => self.render_empty(cx).into_any_element(),
-            }
-        };
-
         // The editor starts below the tab row (`JBTabsImpl.layoutComp`: the layout insets plus the
         // header height).
         div()
@@ -896,8 +944,7 @@ impl Render for EditorArea {
             .size_full()
             .flex()
             .flex_col()
-            .when(!self.tabs.is_empty(), |d| d.child(self.render_tab_row(window, cx)))
-            .child(div().flex_1().min_h_0().child(content))
+            .child(self.render_groups(window, cx))
             .children(self.context_menu.render(window))
             .children(self.find_files.clone().map(|popup| {
                 jolt_ui::popup_menu::window_overlay(

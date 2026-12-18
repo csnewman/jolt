@@ -72,6 +72,9 @@ impl EditorArea {
             let index = self.active.unwrap();
             let tab = &mut self.tabs[index];
             tab.content = Self::build_content(Opened::Text(doc.clone()), window, cx);
+            if tab.twin.take().is_some() {
+                tab.mirror(window, cx);
+            }
             let mut state = FileState::new(doc);
             state.recovered = true;
             state.dirty = true;
@@ -209,6 +212,9 @@ impl EditorArea {
         tab.content = Self::load(&tab.path, window, cx);
         tab.file = None;
         tab.attach(cx);
+        if tab.twin.take().is_some() {
+            tab.mirror(window, cx);
+        }
         if let TabContent::Editor(ed) = &tab.content {
             if offset > 0 {
                 ed.update(cx, |ed, cx| {

@@ -16,7 +16,26 @@ pub use jolt_ui::PerformAction;
 const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
 
 /// Actions Jolt can run so far.
-const IMPLEMENTED: &[&str] = &["Exit", "ShowSettings", "OpenFile", "SaveAll", "Synchronize", "ChangeFileEncodingAction"];
+const IMPLEMENTED: &[&str] = &[
+    "Exit",
+    "ShowSettings",
+    "OpenFile",
+    "SaveAll",
+    "Synchronize",
+    "ChangeFileEncodingAction",
+    "PreviousTab",
+    "NextTab",
+    "SplitVertically",
+    "SplitHorizontally",
+    "MoveTabRight",
+    "MoveTabDown",
+    "MoveEditorToOppositeTabGroup",
+    "OpenEditorInOppositeTabGroup",
+    "PinActiveEditorTab",
+    "Unsplit",
+    "UnsplitAll",
+    "ChangeSplitOrientation",
+];
 
 struct Actions(ActionSystem);
 
