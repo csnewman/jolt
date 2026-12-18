@@ -12,6 +12,8 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/ShowIntentionActionsHandler.kt
 // - platform/scratch/backend/src/com/intellij/ide/scratch/ScratchFromSelectionIntention.java
 // - platform/platform-impl/src/com/intellij/ide/actions/SearchWebAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/BackAction.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/ForwardAction.java
 // - platform/platform-impl/src/com/intellij/ide/util/GotoLineNumberDialog.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/history/IdeDocumentHistoryImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/PasteFromHistoryAction.java
@@ -316,7 +318,10 @@ impl EditorArea {
 
     pub(crate) fn edit_menu_state(&self, window: &Window, cx: &App) -> Option<jolt_editor::EditMenuState> {
         let TabContent::Editor(editor) = &self.tabs.get(self.active?)?.content else { return None };
-        editor.read(cx).edit_menu_state(window, cx)
+        let mut state = editor.read(cx).edit_menu_state(window, cx)?;
+        state.back = !self.back.is_empty();
+        state.forward = !self.forward.is_empty();
+        Some(state)
     }
 
     /// The caret position widget's text for the active editor.
@@ -675,7 +680,12 @@ impl EditorArea {
                     cx.emit(EditorAreaEvent::TabContextMenu { index, position: event.position });
                 }),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(index, window, cx)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if index < this.tabs.len() && Some(index) != this.active {
+                    this.remember(cx)
+                }
+                this.activate(index, window, cx)
+            }))
     }
 
     /// The tab row: the labels from `FIRST_TAB_OFFSET`, overlapping by the border thickness

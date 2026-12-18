@@ -5,6 +5,7 @@
 // - platform/platform-impl/src/com/intellij/ui/popup/PopupFactoryImpl.java (guessBestPopupLocation)
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintManagerImpl.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintUtil.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/CaretData.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorCaretPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (caret metrics)
@@ -157,6 +158,8 @@ pub struct Position {
 /// blink or a move within a selection must not rebuild the native menu bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditMenuState {
+    pub back: bool,
+    pub forward: bool,
     pub soft_wraps: bool,
     pub can_fold: bool,
     pub column_mode: bool,
@@ -180,10 +183,12 @@ pub enum EditorEvent {
 impl gpui::EventEmitter<EditorEvent> for Editor {}
 
 pub struct Editor {
+    whole_occurrence: bool,
+    wrap_occurrence: bool,
     layout: projection::Layout,
     secondary: Vec<Span>,
     column_mode: bool,
-    hint: Option<SharedString>,
+    hint: Option<(SharedString, gpui::Anchor)>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
@@ -434,6 +439,8 @@ impl Editor {
         });
         Self {
             document,
+            whole_occurrence: false,
+            wrap_occurrence: false,
             layout: Default::default(),
             column_mode: false,
             hint: None,
@@ -879,6 +886,8 @@ impl Editor {
         }
         let selection = self.selection();
         Some(EditMenuState {
+            back: false,
+            forward: false,
             soft_wraps: self.soft_wraps(),
             can_fold: self.can_fold_selection(),
             column_mode: self.column_mode,
@@ -934,7 +943,7 @@ impl Editor {
     }
 
     pub fn information_hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.hint = Some(text.into());
+        self.hint = Some((text.into(), gpui::Anchor::BottomLeft));
         cx.notify();
     }
 
@@ -1002,6 +1011,8 @@ impl Editor {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let position = self.position_at(event.position, window, cx);
+        self.whole_occurrence = false;
+        self.wrap_occurrence = false;
         if event.modifiers.alt && event.modifiers.shift && self.embedded.is_none() {
             self.click_caret(position, cx);
             return;
@@ -1230,6 +1241,8 @@ impl Editor {
     fn apply(&mut self, start: usize, end: usize, text: &str, after: Option<(Position, Option<Position>)>, cx: &mut Context<Self>) {
         self.secondary.clear();
         let (first_line, last_line) = (self.position_of(start).line, self.position_of(end).line);
+        self.whole_occurrence = false;
+        self.wrap_occurrence = false;
         self.layout.edit(start, end, text);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         if let Some((annotation, _)) = self.annotation.as_mut() {
@@ -1303,6 +1316,10 @@ impl Editor {
         };
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
+        if !matches!(base, "SelectNextOccurrence" | "SelectAllOccurrences" | "UnselectPreviousOccurrence" | "FindNext" | "FindPrevious") {
+            self.whole_occurrence = false;
+            self.wrap_occurrence = false;
+        }
         if self.embedded.is_none() && self.view_action(base, cx) {
             return;
         }
@@ -1699,14 +1716,16 @@ impl Render for Editor {
         let embedded = self.embedded.clone();
         let dragging = self.drag.is_some();
         // HintManagerImpl.showInformationHint, HintUtil.createHintBorder.
-        let hint = self.hint.clone().map(|message| {
+        let hint = self.hint.clone().map(|(message, anchor)| {
             let theme = cx.theme();
             let mut at = self.popup_position(cx);
-            at.y -= self.metrics(cx).line_height_px();
+            if matches!(anchor, gpui::Anchor::BottomLeft) {
+                at.y -= self.metrics(cx).line_height_px();
+            }
             let border =
                 theme.scheme_color("HINT_BORDER").unwrap_or_else(|| gpui::rgb(if theme.is_dark() { 0x5A5D63 } else { 0xC9CCD6 }).into());
             gpui::deferred(
-                gpui::anchored().position(at).anchor(gpui::Anchor::BottomLeft).position_mode(gpui::AnchoredPositionMode::Window).child(
+                gpui::anchored().position(at).anchor(anchor).position_mode(gpui::AnchoredPositionMode::Window).child(
                     div()
                         .bg(theme.color_or("Editor.ToolTip.background", 0x26282C))
                         .border_1()
@@ -1878,15 +1897,14 @@ impl Frame {
 
         // The caret row, across the gutter and the text (`paintCaretRowBackground` and the caret
         // row attributes of `IterationState`).
-        let has_caret = |line: usize| {
-            self.block
-                .map_or(line == self.caret.line || self.secondary.iter().any(|s| s.1.line == line), |b| (b.first..=b.last).contains(&line))
-        };
-        if let Some(color) = self.colors.caret_row.filter(|_| !embedded) {
-            for line in (first..last).filter(|&line| has_caret(line)) {
-                window.paint_quad(fill(Bounds::new(point(bounds.origin.x, line_top(line)), size(bounds.size.width, line_height)), color));
-            }
+        // CaretData.createCaretData has one visual caret row and arrays for all selections.
+        if let Some(color) = self.colors.caret_row.filter(|_| !embedded && (first..last).contains(&self.caret.line)) {
+            window.paint_quad(fill(
+                Bounds::new(point(bounds.origin.x, line_top(self.caret.line)), size(bounds.size.width, line_height)),
+                color,
+            ));
         }
+        let caret_logical = self.projection.as_ref().map_or(self.caret.line, |p| p.logical(self.caret).line);
 
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
         // with rounded, hugging highlighting; the selection's layer is above the matches').
@@ -1967,7 +1985,7 @@ impl Frame {
             let Some(number) = self.projection.as_ref().map_or(Some(line), |p| p.number(line)) else { continue };
             let text: SharedString = (number + 1).to_string().into();
             let color = match self.colors.line_number_on_caret_row {
-                Some(color) if has_caret(line) => color,
+                Some(color) if number == caret_logical => color,
                 _ => self.colors.line_numbers,
             };
             let shaped = self.shape(text, self.number_font_size, color, window);
@@ -1995,7 +2013,7 @@ impl Frame {
                         caret_x.push((line, x + display.x_for_column(p.column, &shaped, &self.metrics)));
                     }
                 }
-                if self.caret_visible && (line == self.caret.line || self.block.is_some() && has_caret(line)) {
+                if self.caret_visible && (line == self.caret.line || self.block.is_some_and(|b| (b.first..=b.last).contains(&line))) {
                     let col = self.block.map_or(self.caret.column, |b| crate::column::position(&self.document, line, b.lead).column);
                     caret_x.push((line, x + display.x_for_column(col, &shaped, &self.metrics)));
                 }

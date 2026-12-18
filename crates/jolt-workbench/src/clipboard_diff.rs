@@ -3,7 +3,6 @@
 // - platform/diff-impl/src/com/intellij/diff/actions/CompareClipboardWithSelectionAction.java
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewer.java
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewerHighlighters.kt
-
 // - platform/diff-impl/src/com/intellij/diff/util/TextDiffTypeFactory.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDrawUtil.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/DiffSplitter.java

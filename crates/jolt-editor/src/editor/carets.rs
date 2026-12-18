@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/CaretModelImpl.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/CloneCaretActionHandler.java
+// - platform/lang-impl/src/com/intellij/openapi/editor/actions/SelectOccurrencesActionHandler.java
 // - platform/lang-impl/src/com/intellij/openapi/editor/actions/SelectNextOccurrenceAction.java
 // - platform/lang-impl/src/com/intellij/openapi/editor/actions/SelectAllOccurrencesAction.java
 // - platform/platform-api/src/com/intellij/openapi/editor/EditorModificationUtil.java
@@ -51,8 +52,9 @@ impl Editor {
     }
 
     fn occurrences(&mut self, all: bool, cx: &mut Context<Self>) {
-        let whole = self.selection().is_none();
-        if whole {
+        let retry = std::mem::take(&mut self.wrap_occurrence);
+        if self.selection().is_none() {
+            self.whole_occurrence = true;
             let (a, b) = self.word_at(self.caret);
             if a == b {
                 return;
@@ -65,16 +67,37 @@ impl Editor {
         }
         let (start, end) = self.selected_chars();
         let query = self.document.text(start, end);
-        let Some(Ok(search)) = Search::new(&query, SearchOptions { case_sensitive: true, whole_words: whole, regex: false }) else {
+        let Some(Ok(search)) =
+            Search::new(&query, SearchOptions { case_sensitive: true, whole_words: self.whole_occurrence, regex: false })
+        else {
             return;
         };
         let mut matches = search.find_all(&self.document, MATCHES_LIMIT);
-        let split = matches.partition_point(|&(a, _)| a < end);
-        matches.rotate_left(split);
+        if all && let Some((a, b)) = matches.pop() {
+            self.secondary = matches.into_iter().map(|(a, b)| (self.position_of(a), self.position_of(b))).collect();
+            self.anchor = Some(self.position_of(a));
+            self.move_caret(self.position_of(b), cx);
+            return;
+        }
+        if !all {
+            let from = if retry { 0 } else { end };
+            let first = matches.partition_point(|&(a, _)| a < from);
+            if first == matches.len() {
+                self.wrap_occurrence = true;
+                // SelectOccurrencesActionHandler.showHint requests HintManager.UNDER.
+                self.hint = Some(("Not found, try again to search from top".into(), gpui::Anchor::TopLeft));
+                cx.notify();
+                return;
+            }
+            matches = vec![matches[first]];
+        }
         let existing = self.ranges();
         for (a, b) in matches {
             let span = (self.position_of(a), self.position_of(b));
             if existing.iter().any(|&(x, y)| x < span.1 && span.0 < y) {
+                if retry {
+                    self.wrap_occurrence = true
+                }
                 continue;
             }
             self.promote(span, cx);
@@ -93,8 +116,19 @@ impl Editor {
             let mut insert = if parts.len() == ranges.len() { parts[i].trim_end_matches('\r').to_string() } else { text.to_string() };
             if a == b {
                 match id {
+                    "EditorBackSpace" if a.column == 0 && a.line > 0 => {
+                        start = self.document.char_index(a.line - 1, self.document.line_len(a.line - 1))
+                    }
                     "EditorBackSpace" => start = start.saturating_sub(1),
+                    "EditorDelete" | "$Delete" if b.column == self.document.line_len(b.line) && b.line + 1 < self.document.line_count() => {
+                        end = self.document.char_index(b.line + 1, 0)
+                    }
                     "EditorDelete" | "$Delete" => end = (end + 1).min(self.document.len_chars()),
+                    "EditorToggleCase" => {
+                        let (x, y) = self.word_at(a);
+                        start = self.char_index(x);
+                        end = self.char_index(y);
+                    }
                     "EditorDeleteToWordStart" => start = self.char_index(self.previous_word(a)),
                     "EditorDeleteToWordEnd" => end = self.char_index(self.next_word(b)),
                     _ => {}
@@ -117,8 +151,10 @@ impl Editor {
                 insert = if value == value.to_lowercase() { value.to_uppercase() } else { value.to_lowercase() };
             }
             if id == "EditorDuplicate" {
-                insert = self.document.text(start, end);
-                start = end;
+                let change = crate::line_actions::duplicate(&self.document, b, (a != b).then_some((a, b)));
+                start = change.start;
+                end = change.end;
+                insert = change.text;
             }
             changes.push((start, end, insert));
         }

@@ -6,7 +6,6 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/SortLinesAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ReverseLinesAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleCaseAction.java
-
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/moveUpDown/MoveLineHandler.java
 // - platform/lang-api/src/com/intellij/codeInsight/editorActions/moveUpDown/LineMover.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/IndentSelectionAction.java

@@ -74,7 +74,9 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorIndentSelection"
         | "EditorUnindentSelection"
         | "EditorIndentLineOrSelection" => {}
-        "PasteMultiple" | "GotoLine" | "Back" | "Forward" => {}
+        "PasteMultiple" | "GotoLine" => {}
+        "Back" => item.enabled = editor.back,
+        "Forward" => item.enabled = editor.forward,
         "EditorCloneCaretAbove"
         | "EditorCloneCaretBelow"
         | "SelectNextOccurrence"
@@ -142,6 +144,8 @@ mod tests {
     #[test]
     fn edit_actions_follow_selection_and_history() {
         let mut state = jolt_editor::EditMenuState {
+            back: true,
+            forward: false,
             soft_wraps: false,
             can_fold: false,
             column_mode: false,
@@ -154,6 +158,11 @@ mod tests {
         };
         let item = |id, state| present_edit_menu(id, "", state).unwrap();
         assert_eq!(item("EditorDuplicate", state).text, "Duplicate Line");
+        assert!(item("Back", state).enabled);
+        assert!(!item("Forward", state).enabled);
+        assert!(!item("CollapseSelection", state).enabled);
+        state.soft_wraps = true;
+        assert!(item("EditorToggleUseSoftWraps", state).checked);
         assert!(item("$Cut", state).enabled);
         assert!(!item("$Undo", state).enabled);
         assert!(item("$Redo", state).enabled);
