@@ -67,6 +67,7 @@ impl ProjectView {
         let layout = TreeLayout::from_theme(cx);
         let tree = cx.new(|cx| {
             let mut tree = Tree::new(layout, renderer, cx);
+            tree.cache_row_width();
             tree.set_search_text(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let root = root.clone();
             tree.set_cell_width(move |row, window, cx| project_cell(row, &root, &location, 0., cx).preferred_width(window, cx));

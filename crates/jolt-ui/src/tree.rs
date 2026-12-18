@@ -253,6 +253,8 @@ pub struct Tree<T: TreeId> {
     /// The renderer's preferred width for a row, which makes the tree as wide as its widest row and
     /// scroll sideways when that is wider than the view (`BasicTreeUI.getPreferredSize`).
     cell_width: Option<Rc<CellWidth<T>>>,
+    cache_width: bool,
+    measured: Option<MeasuredTree>,
     /// The rows' width at the last render, the widest row's.
     content_width: Option<f32>,
     /// A popup's tree (`GitBranchesPopupBase`'s): the selection follows the mouse, one click
@@ -265,6 +267,12 @@ pub struct Tree<T: TreeId> {
     /// `RenderingUtil.CUSTOM_SELECTION_BACKGROUND` set to the focused selection: painted so
     /// whatever has the focus.
     selection_always_focused: bool,
+}
+
+struct MeasuredTree {
+    family: SharedString,
+    size: Pixels,
+    widest: (usize, f32),
 }
 
 type CellWidth<T> = dyn Fn(&TreeRow<T>, &Window, &App) -> f32;
@@ -331,6 +339,8 @@ impl<T: TreeId> Tree<T> {
             scrollbar,
             horizontal_scrollbar,
             cell_width: None,
+            cache_width: false,
+            measured: None,
             content_width: None,
             popup: false,
             separators: None,
@@ -348,6 +358,13 @@ impl<T: TreeId> Tree<T> {
     /// sideways when the view is narrower.
     pub fn set_cell_width(&mut self, width: impl Fn(&TreeRow<T>, &Window, &App) -> f32 + 'static) {
         self.cell_width = Some(Rc::new(width));
+        self.measured = None;
+    }
+
+    /// Opt in only for renderers whose widths depend exclusively on the rows,
+    /// tree layout and UI font. Other trees may show changing badges or labels.
+    pub fn cache_row_width(&mut self) {
+        self.cache_width = true;
     }
 
     /// While the tree scrolls sideways, the visible part of it: where it starts in the rows and how
@@ -361,9 +378,17 @@ impl<T: TreeId> Tree<T> {
 
     /// The widest row and the rows' width: the renderer's start, its preferred width and the
     /// right inset, as `BasicTreeUI.getPreferredSize` sums the rows' bounds.
-    fn widest_row(&self, window: &Window, cx: &App) -> Option<(usize, f32)> {
+    fn widest_row(&mut self, window: &Window, cx: &App) -> Option<(usize, f32)> {
         let width = self.cell_width.as_ref()?;
-        self.rows
+        let theme = cx.theme();
+        if let Some(measured) = &self.measured
+            && measured.family == theme.ui_font_family
+            && measured.size == theme.ui_font_size
+        {
+            return Some(measured.widest);
+        }
+        let widest = self
+            .rows
             .iter()
             .enumerate()
             .map(|(index, row)| {
@@ -375,7 +400,11 @@ impl<T: TreeId> Tree<T> {
                 };
                 (index, start + width(row, window, cx) + self.layout.inset_right)
             })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        if self.cache_width {
+            self.measured = Some(MeasuredTree { family: theme.ui_font_family.clone(), size: theme.ui_font_size, widest });
+        }
+        Some(widest)
     }
 
     /// Replaces the renderer, as an owner does once it can hand the renderer itself.
@@ -390,6 +419,7 @@ impl<T: TreeId> Tree<T> {
 
     pub fn style(mut self, style: TreeStyle) -> Self {
         self.style = style;
+        self.measured = None;
         self
     }
 
@@ -504,6 +534,12 @@ impl<T: TreeId> Tree<T> {
         cx.stop_propagation();
     }
     fn search_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_text.is_some() && matches!(action.id.as_ref(), "SpeedSearch" | "Find") {
+            if self.search.is_none() {
+                self.start_search("", window, cx);
+            }
+            return;
+        }
         let Some(field) = &self.search else { return cx.propagate() };
         match action.id.as_ref() {
             "EditorUp" | "EditorDown" => {
@@ -532,6 +568,7 @@ impl<T: TreeId> Tree<T> {
     pub fn set_layout(&mut self, layout: TreeLayout, cx: &mut Context<Self>) {
         if self.layout != layout {
             self.layout = layout;
+            self.measured = None;
             cx.notify();
         }
     }
@@ -737,6 +774,7 @@ impl<T: TreeId> Tree<T> {
         }
         let mut rows = Vec::new();
         walk(&self.roots, 1, &self.expanded, &mut rows);
+        self.measured = None;
         self.rows = rows;
     }
 

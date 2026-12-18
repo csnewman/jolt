@@ -162,6 +162,26 @@ mod tests {
         assert!(!m.accepts(Path::new("/other/d"), false));
     }
     #[test]
+    fn type_order_and_folder_grouping() {
+        let root = std::env::temp_dir().join(format!("jolt-sort-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        for file in ["b.rs", "a.txt"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let mut model = Model::default();
+        let order = |m: &Model| {
+            m.children(&root).into_iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&model), ["folder", "a.txt", "b.rs"]);
+        model.sort = Sort::Type;
+        assert_eq!(order(&model), ["folder", "b.rs", "a.txt"]);
+        model.sort = Sort::Name;
+        model.mix_folders = true;
+        assert_eq!(order(&model), ["a.txt", "b.rs", "folder"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn deepest_source_root_wins() {
         let mut m =
             Model { pane: Pane::Production, sources: vec![("/p/src".into(), false), ("/p/src/test".into(), true)], ..Default::default() };
