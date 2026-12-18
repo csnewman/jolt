@@ -39,10 +39,16 @@ impl EditorTab {
         if state.dirty
             && let Some(dir) = dir
         {
-            match Journal::store(dir, state.journal.as_ref(), &self.path, &state.format.encode(doc)) {
-                Ok(j) => state.journal = Some(j),
-                Err(e) => log::warn!("Cannot save recovery snapshot: {e}"),
-            }
+            let recovery = state.recovery.clone();
+            let revision = recovery.next();
+            let (dir, path, format, doc) = (dir.to_owned(), self.path.clone(), state.format, doc.clone());
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(e) = recovery.store(revision, &dir, &path, format, &doc) {
+                        log::warn!("Cannot save recovery snapshot: {e}");
+                    }
+                })
+                .detach();
         }
     }
 }
@@ -69,7 +75,7 @@ impl EditorArea {
             let mut state = FileState::new(doc);
             state.recovered = true;
             state.dirty = true;
-            state.journal = Some(journal);
+            state.recovery = Arc::new(storage::Recovery::resume(journal));
             tab.file = Some(state);
             if let TabContent::Editor(ed) = &tab.content {
                 ed.update(cx, |ed, cx| ed.information_hint("Recovered unsaved changes. Review before saving.", cx));

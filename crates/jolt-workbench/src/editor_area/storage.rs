@@ -12,7 +12,10 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tempfile::NamedTempFile;
 
@@ -91,12 +94,12 @@ pub(super) struct FileState {
     pub format: FileFormat,
     pub dirty: bool,
     pub recovered: bool,
-    pub journal: Option<Journal>,
+    pub recovery: Arc<Recovery>,
 }
 
 impl FileState {
     pub fn new(saved: Arc<Document>) -> Self {
-        Self { original: saved.format, format: saved.format, saved, dirty: false, recovered: false, journal: None }
+        Self { original: saved.format, format: saved.format, saved, dirty: false, recovered: false, recovery: Arc::default() }
     }
     pub fn changed(&mut self, doc: &Document) {
         self.dirty = self.recovered || self.original != self.format || !self.saved.same_text(doc);
@@ -105,7 +108,39 @@ impl FileState {
         }
     }
     pub fn clear(&mut self) {
-        if let Some(journal) = self.journal.take() {
+        self.recovery.clear();
+    }
+}
+
+// Keep disk I/O and encoding off the typing path. Each task owns an immutable
+// rope snapshot. An intervening edit, undo or save invalidates queued work.
+#[derive(Default)]
+pub(super) struct Recovery {
+    revision: AtomicU64,
+    journal: Mutex<Option<Journal>>,
+}
+
+impl Recovery {
+    pub fn resume(journal: Journal) -> Self {
+        Self { journal: Mutex::new(Some(journal)), ..Default::default() }
+    }
+    pub fn next(&self) -> u64 {
+        self.revision.fetch_add(1, Ordering::SeqCst) + 1
+    }
+    pub fn store(&self, revision: u64, dir: &Path, path: &Path, format: FileFormat, doc: &Document) -> io::Result<()> {
+        if self.revision.load(Ordering::SeqCst) != revision {
+            return Ok(());
+        }
+        let bytes = format.encode(doc);
+        let mut slot = self.journal.lock().unwrap();
+        if self.revision.load(Ordering::SeqCst) == revision {
+            *slot = Some(Journal::store(dir, slot.as_ref(), path, &bytes)?);
+        }
+        Ok(())
+    }
+    fn clear(&self) {
+        self.next();
+        if let Some(journal) = self.journal.lock().unwrap().take() {
             journal.delete();
         }
     }
@@ -165,6 +200,26 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_recovery_tasks_cannot_restore_undone_or_saved_edits() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("doc");
+        let original = Arc::new(Document::from_text("saved"));
+        let mut file = FileState::new(original.clone());
+        let edit = Document::from_text("new");
+        file.changed(&edit);
+        assert!(file.dirty);
+        let stale = file.recovery.next();
+        let latest = file.recovery.next();
+        file.recovery.store(latest, d.path(), &path, file.format, &edit).unwrap();
+        file.recovery.store(stale, d.path(), &path, file.format, &original).unwrap();
+        file.changed(&original);
+        assert!(!file.dirty);
+        file.recovery.store(latest, d.path(), &path, file.format, &edit).unwrap();
+        drop(file);
+        assert!(Journal::load(d.path()).is_empty());
+    }
+
     #[test]
     fn detects_same_size_and_deleted_conflicts() {
         let dir = tempfile::tempdir().unwrap();
