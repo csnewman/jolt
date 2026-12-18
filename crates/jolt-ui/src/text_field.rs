@@ -321,7 +321,9 @@ impl Render for TextField {
         if !self.enabled {
             style.color = theme.color_or("TextField.inactiveForeground", 0x6F737A);
         }
-        let focused = self.focus_handle.is_focused(window);
+        use gpui::prelude::FluentBuilder as _;
+        let enabled = self.enabled;
+        let focused = enabled && self.focus_handle.is_focused(window);
         let entity = cx.entity();
         let text = self.text.clone();
         let placeholder = self.placeholder.clone();
@@ -336,19 +338,24 @@ impl Render for TextField {
         let focus_handle = self.focus_handle.clone();
         div()
             .id("text-field")
-            .key_context("Editor")
-            .track_focus(&self.focus_handle)
             .size_full()
             .overflow_hidden()
-            .on_action(cx.listener(Self::perform))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+            .when(enabled, |field| {
+                field
+                    .key_context("Editor")
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::perform))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+            })
             .child(
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
-                        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity.clone()), cx);
+                        if enabled {
+                            window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity.clone()), cx);
+                        }
                         let family = style.font.family.clone();
                         let metrics = FontMetrics::new(&family, style.font_size, style.font.weight, cx);
                         let show_placeholder = text.is_empty() && (focused || !style.placeholder_only_focused);

@@ -321,7 +321,14 @@ impl ProjectView {
     /// DefaultTreeExpander.expandSelected and TreeUtil.promiseExpandRecursively
     /// visit the selected subtree on a background thread. Keep sibling state.
     pub fn expand_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(anchor) = self.selected(cx).map(Path::to_owned) else { return };
+        // ScratchTreeStructureProvider excludes the synthetic root from a
+        // project expansion, but it can itself be the explicit anchor.
+        let Some(mut anchor) = self.tree.read(cx).selected().cloned() else { return };
+        if anchor.as_os_str().is_empty() {
+            let Some(dir) = scratch_dir() else { return };
+            self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+            anchor = dir;
+        }
         if !anchor.is_dir() && !self.rows.borrow().files_with_children.contains(&anchor) {
             return;
         }
@@ -395,10 +402,11 @@ impl ProjectView {
             let mut expanded = tree.expanded().clone();
             let roots = if empty { vec![] } else { rows.build(root, &mut expanded, None, &self.model) };
             let selected = tree.selected().cloned();
-            if let Some(p) = selected.as_ref().and_then(|p| rows.parents.get(p))
-                && !self.rows.borrow().parents.contains_key(selected.as_ref().unwrap())
+            if let Some(id) = selected.as_ref()
+                && let Some(parent) = rows.parents.get(id)
+                && self.rows.borrow().parents.get(id) != Some(parent)
             {
-                expanded.insert(p.clone());
+                expanded.insert(parent.clone());
             }
             let compacted = selected.and_then(|p| rows.compacted.get(&p).cloned());
             *self.rows.borrow_mut() = rows;

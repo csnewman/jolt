@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/table/JBTable.java
+// - platform/platform-api/src/com/intellij/ui/table/TableView.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/DarculaTableHeaderUI.java
 // - platform/core-ui/src/ui/TableCellState.java
 // - platform/platform-api/src/com/intellij/ui/hover/TableHoverListener.java
@@ -221,8 +222,8 @@ impl Table {
             height * self.visible_row_count as f32 + (height / 2.).floor()
         } else {
             let row_height = self.effective_height(cx);
-            row_height * self.row_count.min(self.visible_row_count) as f32
-                + self.visible_row_count.saturating_sub(self.row_count) as f32 * row_height
+            row_height * self.visible_row_count as f32
+                + if self.row_count > self.visible_row_count { (row_height / 2.).floor() } else { 0. }
         };
         gpui::size(self.viewport_width, Self::header_height(cx) + rows)
     }

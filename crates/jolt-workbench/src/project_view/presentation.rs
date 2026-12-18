@@ -213,6 +213,33 @@ mod tests {
         );
     }
     #[test]
+    fn compact_rows_keep_real_paths_and_stop_at_files() {
+        let root = std::env::temp_dir().join(format!("jolt-compact-{}", std::process::id()));
+        let last = root.join("src/a/b");
+        std::fs::create_dir_all(last.join("other")).unwrap();
+        std::fs::write(last.join("demo.txt"), "demo").unwrap();
+        let mut state = HashSet::from([root.clone(), last.clone()]);
+        let mut rows = Presentation::default();
+        let mut model = Model::default();
+        model.compact = true;
+        model.hide_scratches = true;
+        let roots = rows.build(root.clone(), &mut state, None, &model);
+        let compact = &roots[0].children[0];
+        assert_eq!(compact.id, last);
+        assert_eq!(rows.name(&last), "src/a/b");
+        assert_eq!(rows.compacted[&root.join("src")], last);
+        assert_eq!(compact.children.len(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cycles_leave_files_visible() {
+        let rules = closure(&[(".a".into(), ".b".into()), (".b".into(), ".a".into())]);
+        let files = ["foo.a", "foo.b"].map(|s| (PathBuf::from(s), false));
+        assert!(groups(&files, &rules).is_empty());
+    }
+
+    #[test]
     fn size_uses_metric_units() {
         assert_eq!(file_size(0), "0 B");
         assert_eq!(file_size(1000), "1 kB");

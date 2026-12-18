@@ -83,6 +83,12 @@ impl ProjectView {
                 self.save_presentation();
             }
             "ProjectView.CompactDirectories" => {
+                if self.model.compact {
+                    // Restore the intermediate directories hidden behind each
+                    // compact row before resolving its selected descendant.
+                    let rows = self.rows.borrow();
+                    self.tree.update(cx, |tree, cx| tree.expand_all_of(rows.compacted.keys().cloned(), cx));
+                }
                 self.model.compact = !self.model.compact;
                 self.save_presentation();
             }

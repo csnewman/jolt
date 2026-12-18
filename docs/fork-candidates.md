@@ -370,3 +370,18 @@ be rediscovered.
 - **Jolt** follows that distinction in `jolt_workbench::editor_area::EditorTab::open`.
 - **Fork** could keep the preview until the next preview request, so opening a different file
   explicitly never interrupts a comparison.
+
+### File nesting flattens chains and treats suffixes differently from names
+
+- **IntelliJ** matches suffixes without regard to case, but keys the remaining filename
+  by its exact spelling. In `platform/lang-impl/src/com/intellij/ide/projectView/impl/FileNestingBuilder.java`,
+  a child loses its own children and transitive rules group descendants under the outermost file.
+- **Jolt** follows this in `project_view::presentation` when building the suffix rules and grouping siblings.
+- **Fork** could follow the volume's case sensitivity and offer a recursive grouping mode with cycle detection.
+
+### Disabling file nesting ignores edits to the rule table
+
+- **IntelliJ** saves the enable flag for the project but only writes the application-wide rules when
+  enabled, in `platform/lang-impl/src/com/intellij/ide/projectView/impl/FileNestingInProjectViewDialog.java`.
+- **Jolt** follows that split in `ProjectView::open_nesting`, including when Reset to Default was clicked.
+- **Fork** could separate editing the shared rules from enabling them in a project.

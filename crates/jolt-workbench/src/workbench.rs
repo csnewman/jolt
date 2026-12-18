@@ -6,6 +6,7 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/ResizeToolWindowAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/WindowAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/NewElementAction.java
+// - platform/lang-impl/src/com/intellij/ide/projectView/impl/CustomizeTreesAction.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ComboContentLayout.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ContentComboLabel.java
 // - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowPane.kt (the layout)
@@ -112,6 +113,8 @@ impl Workbench {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 crate::main_menu::refresh(this.root.clone(), cx);
+                // Files, nesting and last-modified details can change outside the IDE.
+                this.project_view.update(cx, |view, cx| view.refresh(cx));
                 crate::main_menu::set_editor(this.editors.read(cx).edit_menu_state(window, cx), cx);
             } else {
                 crate::main_menu::set_editor(None, cx);
