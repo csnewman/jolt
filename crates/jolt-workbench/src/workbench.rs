@@ -176,7 +176,8 @@ impl Workbench {
             }
         })
         .detach();
-        let editors_changed = cx.observe_in(&editors, window, |_, editors, window, cx| {
+        let editors_changed = cx.observe_in(&editors, window, |this, editors, window, cx| {
+            this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
             if window.is_window_active() {
                 crate::main_menu::set_editor(editors.read(cx).edit_menu_state(window, cx), cx);
             }
@@ -1483,6 +1484,30 @@ impl Workbench {
         cx.notify();
     }
 
+    fn project_panes(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::project_view::Pane;
+        use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+        let active = self.project_view.read(cx).pane().name();
+        let entries = Pane::ALL.into_iter().map(|p| ListEntry::Item(ListItem::new(p.name(), p.name()))).collect();
+        // ComboContentLayout.showContentPopup and ToolWindowContentUi.toggleContentPopup.
+        jolt_ui::popup_menu::ContextMenu::show_list_styled(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            bounds.bottom_left(),
+            ListStyle { initial: Some(active), min_width: f32::from(bounds.size.width), ..Default::default() },
+            |this, id, window, cx| {
+                if let Some(pane) = Pane::ALL.into_iter().find(|p| p.name() == id.as_ref()) {
+                    let tabs = this.editors.read(cx).tab_paths();
+                    this.project_view.update(cx, |view, cx| view.switch(pane, tabs, cx));
+                    this.activate(layout::PROJECT, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
     /// NewElementAction.ProjectViewPopupHandler uses the tree selection as its context.
     fn project_new(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.project_view.read(cx).selected(cx).unwrap_or(&self.root);
@@ -2378,8 +2403,13 @@ impl Workbench {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tool_window::header_foreground(theme))
                             .whitespace_nowrap()
-                            .child(tw.title.clone())
-                            .when(is_project, |d| d.child(icon(general::CHEVRON_DOWN))),
+                            .child(if is_project { SharedString::from(self.project_view.read(cx).pane().name()) } else { tw.title.clone() })
+                            .when(is_project, |d| {
+                                jolt_ui::with_bounds(
+                                    d.h_full().child(icon(general::CHEVRON_DOWN)),
+                                    cx.listener(|this, bounds, window, cx| this.project_panes(*bounds, window, cx)),
+                                )
+                            }),
                     )
                     // The Git tool window's content tabs (`ContentTabLabel`), the Log tab alone, then
                     // its tab toolbar (`Vcs.Log.ToolWindow.TabActions`): open another log tab, and the

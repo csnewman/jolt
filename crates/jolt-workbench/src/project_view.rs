@@ -10,7 +10,10 @@
 
 //! The Project tool window: a tree of the project's files.
 
-use std::collections::HashSet;
+mod scope;
+use scope::Model;
+pub(crate) use scope::{Pane, Sort};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
@@ -31,6 +34,12 @@ pub struct ShowContextMenu {
 
 pub struct ProjectView {
     root: PathBuf,
+    model: Model,
+    states: HashMap<Pane, (HashSet<PathBuf>, Option<PathBuf>)>,
+    pub follow: bool,
+    pub single_files: bool,
+    pub single_dirs: bool,
+    last_active: Option<PathBuf>,
     tree: Entity<Tree<PathBuf>>,
     expansion: Option<gpui::Task<()>>,
 }
@@ -71,8 +80,26 @@ impl ProjectView {
         })
         .detach();
         // Files take their status's color as version control refreshes (`FileStatusListener`).
-        cx.observe_global::<crate::commit_view::FileStatuses>(|this, cx| this.tree.update(cx, |_, cx| cx.notify())).detach();
-        let view = Self { root: root.clone(), tree, expansion: None };
+        cx.observe_global::<crate::commit_view::FileStatuses>(|this, cx| {
+            if this.pane() == Pane::Changed {
+                this.changed_paths(cx);
+                this.rebuild(cx)
+            } else {
+                this.tree.update(cx, |_, cx| cx.notify())
+            }
+        })
+        .detach();
+        let view = Self {
+            root: root.clone(),
+            tree,
+            expansion: None,
+            model: Model::read(&root),
+            states: HashMap::new(),
+            follow: false,
+            single_files: false,
+            single_dirs: false,
+            last_active: None,
+        };
         view.tree.update(cx, |tree, cx| {
             tree.expand_all_of([root.clone()], cx);
             tree.select(Some(root.clone()), cx);
@@ -96,6 +123,86 @@ impl ProjectView {
         self.tree.read(cx).selected().map(PathBuf::as_path)
     }
 
+    pub fn pane(&self) -> Pane {
+        self.model.pane
+    }
+    pub fn sort(&self) -> Sort {
+        self.model.sort
+    }
+    pub fn folders_first(&self) -> bool {
+        !self.model.mix_folders
+    }
+    pub fn show_excluded(&self) -> bool {
+        !self.model.hide_excluded
+    }
+    fn changed_paths(&mut self, cx: &App) {
+        let files = cx
+            .try_global::<crate::commit_view::FileStatuses>()
+            .into_iter()
+            .flat_map(|s| s.0.iter())
+            .filter(|(_, s)| s.is_some())
+            .map(|(p, _)| p.clone());
+        self.model.set_paths(&self.root, files);
+    }
+
+    fn tree_root(&self) -> PathBuf {
+        if self.pane() == Pane::Scratches
+            && let Some(config) = jolt_settings::config_dir()
+        {
+            return config.join("scratches");
+        }
+        self.root.clone()
+    }
+    pub fn switch(&mut self, pane: Pane, tabs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.pane() == pane {
+            return;
+        }
+        let tree = self.tree.read(cx);
+        self.states.insert(self.pane(), (tree.expanded().clone(), tree.selected().cloned()));
+        self.model.pane = pane;
+        self.model.paths.clear();
+        if pane == Pane::Open {
+            self.model.set_paths(&self.root, tabs)
+        }
+        if pane == Pane::Changed {
+            self.changed_paths(cx)
+        }
+        let root = self.tree_root();
+        let (expanded, selection) = self.states.remove(&pane).unwrap_or_else(|| {
+            let mut expanded = HashSet::from([root.clone()]);
+            if matches!(pane, Pane::Open | Pane::Changed) {
+                expanded.extend(self.model.paths.iter().filter(|p| p.is_dir()).cloned())
+            }
+            (expanded, Some(root))
+        });
+        self.tree.update(cx, |tree, cx| tree.set_expanded_set(expanded, cx));
+        self.rebuild(cx);
+        self.tree.update(cx, |tree, cx| {
+            let selection =
+                selection.filter(|p| tree.rows().iter().any(|r| r.id == *p)).or_else(|| tree.rows().first().map(|r| r.id.clone()));
+            tree.select(selection, cx);
+        });
+        cx.notify();
+    }
+    pub fn editors_changed(&mut self, editors: &Entity<crate::editor_area::EditorArea>, cx: &mut Context<Self>) {
+        if self.pane() == Pane::Open {
+            let old = std::mem::take(&mut self.model.paths);
+            self.model.set_paths(&self.root, editors.read(cx).tab_paths());
+            if old != self.model.paths {
+                self.rebuild(cx)
+            }
+        }
+        let active = editors.read(cx).active_path().map(|p| self.root.join(p));
+        if active != self.last_active {
+            self.last_active = active.clone();
+            if self.follow
+                && let Some(path) = active
+            {
+                self.select(&path, cx)
+            }
+        }
+    }
+
     pub fn collapse(&mut self, cx: &mut Context<Self>) {
         self.expansion = None;
         self.tree.update(cx, |tree, cx| tree.collapse_to_top(cx));
@@ -107,11 +214,12 @@ impl ProjectView {
     pub fn expand_selected(&mut self, cx: &mut Context<Self>) {
         let Some(anchor) = self.selected(cx).map(Path::to_owned) else { return };
         let mut expanded = self.tree.read(cx).expanded().clone();
-        let root = self.root.clone();
+        let root = self.tree_root();
+        let model = self.model.clone();
         self.expansion = Some(cx.spawn(async move |this, cx| {
             let (expanded, roots) = cx
                 .background_spawn(async move {
-                    let roots = vec![build_node(root, true, &mut expanded, Some(&anchor))];
+                    let roots = vec![build_node(root, true, &mut expanded, Some(&anchor), &model)];
                     (expanded, roots)
                 })
                 .await;
@@ -127,11 +235,12 @@ impl ProjectView {
 
     /// Reads the folders again and selects `path`, its folders expanded (`ProjectView.selectPsiElement`).
     pub fn select(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if !path.starts_with(&self.root) {
+        let root = self.tree_root();
+        if !path.starts_with(&root) || !self.model.accepts(path, path.is_dir()) {
             return;
         }
         let folders: Vec<PathBuf> =
-            path.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.root)).map(Path::to_path_buf).collect();
+            path.ancestors().skip(1).take_while(|folder| folder.starts_with(&root)).map(Path::to_path_buf).collect();
         self.tree.update(cx, |tree, cx| tree.expand_all_of(folders, cx));
         self.rebuild(cx);
         self.tree.update(cx, |tree, cx| {
@@ -149,13 +258,21 @@ impl ProjectView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.expansion = None;
         self.tree.update(cx, |tree, cx| {
-            let roots = vec![build_node(self.root.clone(), true, &mut tree.expanded().clone(), None)];
+            let root = self.tree_root();
+            let empty = match self.pane() {
+                Pane::Open | Pane::Changed => self.model.paths.is_empty(),
+                Pane::Packages | Pane::Production | Pane::Tests => !self.model.accepts(&root, true),
+                Pane::Scratches => !root.is_dir(),
+                _ => false,
+            };
+            let roots = if empty { vec![] } else { vec![build_node(root, true, &mut tree.expanded().clone(), None, &self.model)] };
             tree.set_roots(roots, cx);
+            tree.set_empty_text(empty.then(|| "Nothing to show".into()), cx);
         });
     }
 }
 
-fn build_node(path: PathBuf, dir: bool, expanded: &mut HashSet<PathBuf>, anchor: Option<&Path>) -> TreeNode<PathBuf> {
+fn build_node(path: PathBuf, dir: bool, expanded: &mut HashSet<PathBuf>, anchor: Option<&Path>, model: &Model) -> TreeNode<PathBuf> {
     if !dir {
         return TreeNode::leaf(path);
     }
@@ -167,7 +284,7 @@ fn build_node(path: PathBuf, dir: bool, expanded: &mut HashSet<PathBuf>, anchor:
         expanded.insert(path.clone());
     }
     let children = if expanded.contains(&path) {
-        list_dir(&path).into_iter().map(|(p, d)| build_node(p, d, expanded, anchor)).collect()
+        model.children(&path).into_iter().map(|(p, d)| build_node(p, d, expanded, anchor, model)).collect()
     } else {
         vec![]
     };
@@ -240,10 +357,10 @@ pub(crate) fn is_ignored(name: &str) -> bool {
     })
 }
 
-/// The entries of `dir`, folders first, then files, each sorted case-insensitively.
+/// The visible entries, before scope filtering and sorting.
 fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut entries: Vec<(PathBuf, bool)> = entries
+    let entries: Vec<(PathBuf, bool)> = entries
         .filter_map(Result::ok)
         .filter(|entry| !is_ignored(&entry.file_name().to_string_lossy()))
         .map(|entry| {
@@ -251,7 +368,6 @@ fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
             (entry.path(), is_dir)
         })
         .collect();
-    entries.sort_by_key(|(path, is_dir)| (!is_dir, path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()));
     entries
 }
 
@@ -321,7 +437,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&root, selected.join("cycle")).unwrap();
         let mut state = HashSet::from([root.clone()]);
-        build_node(root.clone(), true, &mut state, Some(&selected));
+        build_node(root.clone(), true, &mut state, Some(&selected), &Model::default());
         assert_eq!(state, HashSet::from([root.clone(), selected.clone(), selected.join("nested")]));
         std::fs::remove_dir_all(root).unwrap();
     }

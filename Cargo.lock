@@ -2867,6 +2867,7 @@ dependencies = [
  "jolt-ui",
  "log",
  "regex",
+ "roxmltree",
  "serde_json",
  "similar",
  "trash",
