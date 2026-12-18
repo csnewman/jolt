@@ -12,6 +12,7 @@ impl ProjectView {
     pub fn options(&self, cx: &App) -> Vec<MenuEntry> {
         let mut entries = present(ActionGroups::entries("ProjectView.ToolWindow.SecondaryActions", cx), &|item| {
             let selected = match item.id.as_ref() {
+                "ProjectView.OpenInPreviewTab" => Self::preview_enabled(cx),
                 "ProjectView.AutoscrollToSource" => self.single_files,
                 "ProjectView.OpenDirectoriesWithSingleClick" => self.single_dirs,
                 "ProjectView.AutoscrollFromSource" => self.follow,
@@ -48,6 +49,12 @@ impl ProjectView {
     pub fn option(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             "SpeedSearch" => return self.tree.update(cx, |tree, cx| tree.start_search("", window, cx)),
+            "ProjectView.OpenInPreviewTab" => {
+                let enabled = !Self::preview_enabled(cx);
+                cx.set_global(jolt_settings::PreviewTabs(enabled));
+                jolt_settings::save(cx);
+                return;
+            }
             "ProjectView.AutoscrollToSource" => self.single_files = !self.single_files,
             "ProjectView.OpenDirectoriesWithSingleClick" => self.single_dirs = !self.single_dirs,
             "ProjectView.AutoscrollFromSource" => {
@@ -66,7 +73,7 @@ impl ProjectView {
             "ProjectView.SortByTimeAscending" => self.model.sort = Sort::Oldest,
             _ => return,
         }
-        self.tree.update(cx, |tree, _| tree.set_single_click(self.single_files, self.single_dirs));
+        self.tree.update(cx, |tree, _| tree.set_single_click_dirs(self.single_dirs));
         self.rebuild(cx);
         self.tree.read(cx).reveal_selection(false);
         cx.notify();

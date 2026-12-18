@@ -120,7 +120,7 @@ impl Workbench {
         .detach();
         let project_name: SharedString =
             root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()).into();
-        let project_view = cx.new(|cx| ProjectView::new(root.clone(), cx));
+        let project_view = cx.new(|cx| ProjectView::new(root.clone(), window, cx));
         cx.observe(&project_view, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
@@ -165,6 +165,11 @@ impl Workbench {
             this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
         });
 
+        cx.subscribe_in(&project_view, window, |this, _, event: &crate::project_view::SelectFile, window, cx| {
+            this.editors.update(cx, |editors, cx| editors.select_from_tree(event.path.clone(), event.preview, window, cx));
+            cx.notify();
+        })
+        .detach();
         let subscription = cx.subscribe_in(&project_view, window, |this, _, event: &OpenFile, window, cx| {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();

@@ -2,6 +2,9 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsTabPainter.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorEmptyTextPainter.java
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorWindow.kt
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileEditorManagerImpl.kt
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorTabbedContainer.kt (EditorTabLabel)
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/TabLabel.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (layoutComp, entry point position)
@@ -44,6 +47,7 @@ enum TabContent {
 }
 
 struct EditorTab {
+    preview: bool,
     path: PathBuf,
     name: SharedString,
     content: TabContent,
@@ -107,7 +111,7 @@ impl EditorArea {
         if self.location(cx).is_some_and(|(p, _)| p != path) {
             self.remember(cx);
         }
-        self.open_at_path(path, window, cx);
+        self.open_at_path(path, false, true, window, cx);
     }
 
     fn location(&self, cx: &App) -> Option<(PathBuf, usize)> {
@@ -134,7 +138,7 @@ impl EditorArea {
             if let Some(here) = current {
                 if back { self.forward.push(here) } else { self.back.push(here) }
             }
-            self.open_at_path(target.0, window, cx);
+            self.open_at_path(target.0, false, true, window, cx);
             if let Some(TabContent::Editor(editor)) = self.active.map(|i| &self.tabs[i].content) {
                 editor.update(cx, |ed, cx| ed.select_range(target.1, target.1, cx));
             }
@@ -142,19 +146,45 @@ impl EditorArea {
         }
     }
 
-    fn open_at_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// EditorTabActivation.SELECT leaves focus in the Project tree.
+    pub(crate) fn select_from_tree(&mut self, path: PathBuf, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at_path(path, preview, false, window, cx)
+    }
+
+    fn open_at_path(&mut self, path: PathBuf, preview: bool, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let index = match self.tabs.iter().position(|tab| tab.path == path) {
-            Some(index) => index,
+            Some(index) => {
+                // EditorWindow.shouldReservePreview never demotes a regular tab.
+                self.tabs[index].preview &= preview;
+                index
+            }
             None => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let stamp = stamp(&path);
                 let content = self.load(&path, window, cx);
-                let insert_at = self.active.map_or(self.tabs.len(), |active| active + 1);
-                self.tabs.insert(insert_at, EditorTab { path, name: name.into(), content, stamp });
-                insert_at
+                // EditorWindow inserts a preview at the old preview's position,
+                // then trimToSize retires the previous preview on any new open.
+                let previous = self.tabs.iter().position(|tab| tab.preview);
+                let mut index = self.active.map_or(self.tabs.len(), |active| active + 1);
+                if let Some(old) = previous {
+                    self.tabs.remove(old);
+                    if preview {
+                        index = old;
+                    } else if old < index {
+                        index -= 1;
+                    }
+                }
+                self.tabs.insert(index, EditorTab { path, name: name.into(), content, stamp, preview });
+                index
             }
         };
-        self.activate(index, window, cx);
+        if focus {
+            self.activate(index, window, cx);
+        } else {
+            self.comparison_active = false;
+            self.active = Some(index);
+            cx.notify();
+        }
     }
 
     /// A file's content for a tab: an editor, or why the file cannot have one.
@@ -165,6 +195,15 @@ impl EditorArea {
                 // The status bar shows the caret position.
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
+                    // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
+                    EditorEvent::DocumentChanged => {
+                        if let Some(tab) =
+                            this.tabs.iter_mut().find(|tab| tab.preview && matches!(&tab.content, TabContent::Editor(e) if e == editor))
+                        {
+                            tab.preview = false;
+                            cx.notify();
+                        }
+                    }
                     EditorEvent::ContentPopup { position } => {
                         let entries = crate::context_menus::editor_menu(
                             editor.read(cx).can_fold_selection(),
@@ -617,7 +656,8 @@ impl EditorArea {
         };
         let selected = if self.comparison_active { tab.is_none() } else { self.active == Some(index) };
         let group = SharedString::from(format!("editor-tab-{index}"));
-        let geometry = TabGeometry::new(&name, window, cx);
+        let preview = tab.is_some_and(|t| t.preview);
+        let geometry = TabGeometry::new(&name, preview, window, cx);
 
         let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
         // `EditorTabPresentationUtil.getFileForegroundColor`: the file's status color, if changed.
@@ -662,6 +702,7 @@ impl EditorArea {
                     .absolute()
                     .left(geometry.text_x)
                     .top(geometry.text_top)
+                    .when(preview, |label| label.italic())
                     .line_height(geometry.text_line_height)
                     .whitespace_nowrap()
                     .text_color(if selected { text } else { dimmed })
@@ -680,7 +721,13 @@ impl EditorArea {
                     cx.emit(EditorAreaEvent::TabContextMenu { index, position: event.position });
                 }),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // EditorTabbedContainer.doProcessDoubleClick
+                if event.click_count() == 2
+                    && let Some(tab) = this.tabs.get_mut(index)
+                {
+                    tab.preview = false;
+                }
                 if index < this.tabs.len() && Some(index) != this.active {
                     this.remember(cx)
                 }
@@ -905,7 +952,7 @@ struct TabGeometry {
 }
 
 impl TabGeometry {
-    fn new(name: &SharedString, window: &Window, cx: &App) -> Self {
+    fn new(name: &SharedString, preview: bool, window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let row_height = editor_tabs::row_height(theme);
@@ -924,7 +971,10 @@ impl TabGeometry {
 
         // `SimpleColoredComponent.computePreferredSize` rounds the icon, gap and text width up; the
         // text's width comes from integer metrics.
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let mut font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        if preview {
+            font.style = gpui::FontStyle::Italic;
+        }
         let text_width = jolt_ui::text_metrics::java_string_width(name, &font, theme.ui_font_size, window);
 
         // The label's own text border (`SimpleColoredComponent.border`, `JBUI.Borders.empty(1)`,

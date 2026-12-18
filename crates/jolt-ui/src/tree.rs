@@ -3,6 +3,7 @@
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/DefaultTreeUI.java (row and selection painting)
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java (control and renderer offsets)
 // - platform/platform-api/src/com/intellij/ui/treeStructure/Tree.java (selection on right click)
+// - platform/platform-api/src/com/intellij/ui/AutoScrollToSourceHandler.kt
 // - platform/platform-impl/src/com/intellij/ui/TreeSpeedSearch.java
 // - platform/platform-impl/src/com/intellij/ui/SpeedSearchBase.java
 // - platform/util/ui/src/com/intellij/ui/SmartExpander.java
@@ -238,7 +239,7 @@ pub struct Tree<T: TreeId> {
     /// expanded children collapse.
     search_text: Option<Rc<dyn Fn(&T) -> String>>,
     search: Option<Entity<crate::text_field::TextField>>,
-    single_click: (bool, bool),
+    single_click_dirs: bool,
     smart_expander: bool,
     empty_text: Option<SharedString>,
     /// The tree's bounds in the window at the last layout, for its status text and the popups
@@ -278,6 +279,14 @@ struct MeasuredTree {
 type CellWidth<T> = dyn Fn(&TreeRow<T>, &Window, &App) -> f32;
 
 impl<T: TreeId> EventEmitter<TreeEvent<T>> for Tree<T> {}
+
+/// AutoScrollToSourceHandler distinguishes an explicit click from keyboard
+/// navigation. Programmatic selections and context clicks do neither.
+pub struct AutoScrollToSource<T> {
+    pub id: T,
+    pub clicked: bool,
+}
+impl<T: TreeId> EventEmitter<AutoScrollToSource<T>> for Tree<T> {}
 
 impl<T: TreeId> Focusable for Tree<T> {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -328,7 +337,7 @@ impl<T: TreeId> Tree<T> {
             always_focused: false,
             search_text: None,
             search: None,
-            single_click: (false, false),
+            single_click_dirs: false,
             smart_expander: false,
             empty_text: None,
             size: gpui::Size::default(),
@@ -467,8 +476,8 @@ impl<T: TreeId> Tree<T> {
     }
 
     /// JTree.setToggleClickCount and single-click file activation are independent.
-    pub fn set_single_click(&mut self, files: bool, directories: bool) {
-        self.single_click = (files, directories);
+    pub fn set_single_click_dirs(&mut self, directories: bool) {
+        self.single_click_dirs = directories;
     }
 
     pub fn set_search_text(&mut self, text: impl Fn(&T) -> String + 'static) {
@@ -781,6 +790,9 @@ impl<T: TreeId> Tree<T> {
     fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(index.min(self.rows.len().saturating_sub(1))) {
             let id = row.id.clone();
+            if row.leaf && !self.popup && self.selected.as_ref() != Some(&id) {
+                cx.emit(AutoScrollToSource { id: id.clone(), clicked: false });
+            }
             self.select(Some(id), cx);
         }
     }
@@ -894,7 +906,7 @@ impl<T: TreeId> Tree<T> {
                 self.toggle(&row.id, cx);
             }
         } else {
-            let single = if row.leaf { self.single_click.0 } else { self.single_click.1 };
+            let single = !row.leaf && self.single_click_dirs;
             if event.click_count == if single { 1 } else { 2 } {
                 self.activate(index, cx);
             }
@@ -1037,6 +1049,15 @@ impl<T: TreeId> Tree<T> {
                 }
                 cx.notify();
             }))
+            .when(row.leaf && !self.popup, |d| {
+                d.on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    if event.click_count() == 1
+                        && let Some(row) = this.rows.get(index)
+                    {
+                        cx.emit(AutoScrollToSource { id: row.id.clone(), clicked: true });
+                    }
+                }))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)),

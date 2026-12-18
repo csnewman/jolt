@@ -173,6 +173,8 @@ pub struct EditMenuState {
 
 /// What an editor tells its owner.
 pub enum EditorEvent {
+    /// Text has changed, including via undo or redo.
+    DocumentChanged,
     /// A right click in the gutter at a window position, on a line: its popup menu
     /// (`EditorGutterComponentImpl.invokePopup` with `IdeActions.GROUP_EDITOR_GUTTER`).
     GutterPopup { position: Point<Pixels>, line: usize },
@@ -1245,6 +1247,7 @@ impl Editor {
         self.wrap_occurrence = false;
         self.layout.edit(start, end, text);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
+        cx.emit(EditorEvent::DocumentChanged);
         if let Some((annotation, _)) = self.annotation.as_mut() {
             Rc::make_mut(annotation).edit(first_line, last_line, text.matches('\n').count());
         }

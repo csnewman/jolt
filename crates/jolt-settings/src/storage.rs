@@ -13,6 +13,11 @@ use jolt_editor::EditorSettings;
 use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GitOptions};
 use crate::theme_sync::ThemeSync;
 
+/// UISettings.openInPreviewTabIfPossible is shared across project windows.
+#[derive(Default)]
+pub struct PreviewTabs(pub bool);
+impl gpui::Global for PreviewTabs {}
+
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
 /// Linux, `%APPDATA%\Jolt` on Windows.
 pub fn config_dir() -> Option<PathBuf> {
@@ -53,6 +58,7 @@ pub fn saved_theme() -> Option<String> {
 /// options.
 pub fn load(cx: &mut App) {
     let options = read();
+    cx.set_global(PreviewTabs(options.get("openInPreviewTabIfPossible").and_then(Value::as_bool).unwrap_or(false)));
     if let Some(Value::Object(editor)) = options.get("editorFont") {
         cx.update_global::<Theme, _>(|theme, _| {
             if let Some(family) = editor.get("family").and_then(Value::as_str) {
@@ -193,6 +199,7 @@ impl ProjectProperties {
 pub fn save(cx: &App) {
     let theme = cx.theme();
     let mut options = Map::new();
+    options.insert("openInPreviewTabIfPossible".into(), json!(cx.try_global::<PreviewTabs>().is_some_and(|v| v.0)));
     options.insert("theme".into(), json!(theme.id()));
     let sync = ThemeSync::get(cx);
     options.insert(

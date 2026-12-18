@@ -7,6 +7,8 @@
 // - platform/lang-impl/src/com/intellij/ide/projectView/actions/SelectFileAction.kt
 // - platform/lang-impl/src/com/intellij/ide/projectView/actions/ExpandRecursivelyAction.kt
 // - platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java
+// - platform/platform-api/src/com/intellij/ui/AutoScrollToSourceHandler.kt
+// - platform/lang-impl/src/com/intellij/ide/projectView/impl/ProjectViewImpl.java
 
 //! The Project tool window: a tree of the project's files.
 
@@ -27,6 +29,12 @@ use jolt_ui::tree::{Tree, TreeEvent, TreeLayout, TreeNode};
 /// Emitted when the user opens a file from the tree.
 pub struct OpenFile(pub PathBuf);
 
+pub struct SelectFile {
+    pub path: PathBuf,
+    pub preview: bool,
+}
+impl EventEmitter<SelectFile> for ProjectView {}
+
 /// Emitted for a right click: the node it selected, if any, and where (`PopupHandler`).
 pub struct ShowContextMenu {
     pub path: Option<PathBuf>,
@@ -42,6 +50,7 @@ pub struct ProjectView {
     single_dirs: bool,
     last_active: Option<PathBuf>,
     tree: Entity<Tree<PathBuf>>,
+    navigation: Option<gpui::Task<()>>,
     expansion: Option<gpui::Task<()>>,
 }
 
@@ -55,7 +64,7 @@ impl Focusable for ProjectView {
 }
 
 impl ProjectView {
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
         let location: gpui::SharedString = format!(" \u{2009}{}", display_location(&root)).into();
         let renderer = {
@@ -73,10 +82,35 @@ impl ProjectView {
             tree.set_cell_width(move |row, window, cx| project_cell(row, &root, &location, 0., cx).preferred_width(window, cx));
             tree
         });
+        cx.subscribe_in(&tree, window, |this, _, request: &jolt_ui::tree::AutoScrollToSource<PathBuf>, window, cx| {
+            this.navigation = None;
+            if !this.single_files && !Self::preview_enabled(cx) {
+                return;
+            }
+            let path = request.id.clone();
+            if request.clicked {
+                this.scroll_to_source(path, cx);
+            } else {
+                // AutoScrollToSourceHandler.getOrCreateAutoScrollAlarm, ide.autoscroll.to.source.delay.
+                this.navigation = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                    this.update_in(cx, |this, window, cx| {
+                        if this.focus_handle(cx).contains_focused(window, cx) && this.selected(cx) == Some(path.as_path()) {
+                            this.scroll_to_source(path, cx);
+                        }
+                    })
+                    .ok();
+                }));
+            }
+        })
+        .detach();
         cx.subscribe(&tree, |this, _, event: &TreeEvent<PathBuf>, cx| match event {
             // Folders load their children when they expand.
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
-            TreeEvent::Activated(path) => cx.emit(OpenFile(path.clone())),
+            TreeEvent::Activated(path) => {
+                this.navigation = None;
+                cx.emit(OpenFile(path.clone()))
+            }
             TreeEvent::ContextMenu { id, position } => cx.emit(ShowContextMenu { path: id.clone(), position: *position }),
             TreeEvent::SelectionChanged(_) => cx.notify(),
             TreeEvent::Opened(_) => {}
@@ -95,6 +129,7 @@ impl ProjectView {
         let view = Self {
             root: root.clone(),
             tree,
+            navigation: None,
             expansion: None,
             model: Model::read(&root),
             states: HashMap::new(),
@@ -110,6 +145,20 @@ impl ProjectView {
         let mut view = view;
         view.rebuild(cx);
         view
+    }
+
+    fn preview_enabled(cx: &App) -> bool {
+        cx.try_global::<jolt_settings::PreviewTabs>().is_some_and(|v| v.0)
+    }
+
+    fn scroll_to_source(&self, path: PathBuf, cx: &mut Context<Self>) {
+        let preview = Self::preview_enabled(cx);
+        if (preview || self.single_files)
+            && path.metadata().is_ok_and(|m| m.is_file() && m.len() <= jolt_editor::document::INTELLISENSE_LIMIT)
+            && file_icon_for(&path) != file_types::ANY_TYPE
+        {
+            cx.emit(SelectFile { path, preview });
+        }
     }
 
     /// Whether the tree is scrolled away from its top, which draws the header's bottom line.
