@@ -4,6 +4,9 @@
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewer.java
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewerHighlighters.kt
 
+// - platform/diff-impl/src/com/intellij/diff/util/DiffDrawUtil.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/DiffSplitter.java
+
 //! A snapshot comparison. Aligned rows give the two sides a shared scroll position.
 use gpui::{Context, SharedString, Window, div, prelude::*, px};
 use jolt_ui::{
@@ -24,6 +27,7 @@ struct Comparison {
     offsets: [Vec<usize>; 2],
     rows: Vec<Row>,
     changes: Vec<usize>,
+    hunks: Vec<[std::ops::Range<usize>; 2]>,
 }
 
 impl Comparison {
@@ -32,19 +36,32 @@ impl Comparison {
         let offsets = text.each_ref().map(|s| std::iter::once(0).chain(s.match_indices('\n').map(|(i, _)| i + 1)).collect());
         let mut rows = Vec::new();
         let mut changes = Vec::new();
+        let mut hunks = Vec::new();
         let diff = TextDiff::configure().timeout(std::time::Duration::from_secs(1)).diff_lines(&text[0], &text[1]);
         for op in diff.ops() {
             let kind = op.tag();
             if kind != DiffTag::Equal {
-                changes.push(rows.len())
+                changes.push(rows.len());
+                hunks.push([op.old_range(), op.new_range()]);
             }
             let ranges = [op.old_range(), op.new_range()];
             for i in 0..ranges[0].len().max(ranges[1].len()) {
                 rows.push(Row { sides: ranges.each_ref().map(|range| (i < range.len()).then_some(range.start + i)), kind });
             }
         }
-        Self { text, offsets, rows, changes }
+        Self { text, offsets, rows, changes, hunks }
     }
+    fn patched(&self, index: usize, to: usize) -> String {
+        let h = &self.hunks[index];
+        let range = |s: usize| {
+            let at = |n| self.offsets[s].get(n).copied().unwrap_or(self.text[s].len());
+            at(h[s].start)..at(h[s].end)
+        };
+        let mut text = self.text[to].clone();
+        text.replace_range(range(to), &self.text[1 - to][range(1 - to)]);
+        text
+    }
+
     fn line(&self, side: usize, i: usize) -> &str {
         let offsets = &self.offsets[side];
         let end = offsets.get(i + 1).copied().unwrap_or(self.text[side].len());
@@ -55,6 +72,11 @@ impl Comparison {
 pub(super) struct ClipboardDiff {
     pub title: SharedString,
     right: String,
+    target: gpui::WeakEntity<jolt_editor::Editor>,
+    snapshot: Arc<jolt_editor::Document>,
+    span: std::ops::Range<usize>,
+    can_apply: bool,
+    stale: bool,
     data: Option<Arc<Comparison>>,
     selected: usize,
     scroll: UniformListScrollHandle,
@@ -63,7 +85,14 @@ pub(super) struct ClipboardDiff {
 impl ClipboardDiff {
     pub fn new(name: &str, path: &std::path::Path, editor: &gpui::Entity<jolt_editor::Editor>, cx: &mut Context<Self>) -> Self {
         let left = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        let target = editor.downgrade();
         let editor = editor.read(cx);
+        let snapshot = editor.document().clone();
+        let span = editor
+            .selection()
+            .map(|(a, b)| snapshot.char_index(a.line, a.column)..snapshot.char_index(b.line, b.column))
+            .unwrap_or(0..snapshot.len_chars());
+        let can_apply = !editor.column_mode() || !editor.has_selection();
         let selection = editor.selected_text();
         let first = editor.selection().map_or(0, |(start, _)| start.line);
         let line = editor.caret().line.saturating_sub(first);
@@ -83,12 +112,74 @@ impl ClipboardDiff {
         })
         .detach();
         Self {
+            target,
+            snapshot,
+            span,
+            can_apply,
+            stale: false,
             title: format!("Clipboard vs {name}").into(),
             right: format!("{prefix}{name} ({})", path.parent().unwrap_or(path).display()),
             data: None,
             selected: 0,
             scroll: Default::default(),
         }
+    }
+
+    // SimpleDiffViewer.replaceChange: copy one changed range from the opposite side.
+    // The left document is the comparison scratch buffer, not the system clipboard.
+    fn apply(&mut self, index: usize, to: usize, cx: &mut Context<Self>) {
+        let Some(data) = self.data.as_ref() else { return };
+        let mut sides = data.text.clone();
+        sides[to] = data.patched(index, to);
+        if to == 1 {
+            if !self.can_apply {
+                return;
+            }
+            let result = self
+                .target
+                .update(cx, |editor, cx| {
+                    if !Arc::ptr_eq(editor.document(), &self.snapshot) {
+                        return false;
+                    }
+                    let original = self.snapshot.text(self.span.start, self.span.end);
+                    let value = if original.contains("\r\n") { sides[1].replace('\n', "\r\n") } else { sides[1].clone() };
+                    // Narrow to the hunk so markers elsewhere in a large file survive.
+                    let prefix = original.chars().zip(value.chars()).take_while(|(a, b)| a == b).count();
+                    let suffix = original
+                        .chars()
+                        .rev()
+                        .zip(value.chars().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                        .min((self.span.len().min(value.chars().count())).saturating_sub(prefix));
+                    let len = value.chars().count();
+                    let insert: String = value.chars().skip(prefix).take(len - prefix - suffix).collect();
+                    editor.replace_range(self.span.start + prefix, self.span.end - suffix, &insert, cx);
+                    self.span.end = self.span.start + len;
+                    self.snapshot = editor.document().clone();
+                    true
+                })
+                .unwrap_or(false);
+            if !result {
+                self.stale = true;
+                cx.notify();
+                return;
+            }
+        }
+        let [left, right] = sides;
+        self.data = None;
+        cx.notify();
+        let task = cx.background_spawn(async move { Comparison::new(left, right) });
+        cx.spawn(async move |this, cx| {
+            let data = task.await;
+            this.update(cx, |this, cx| {
+                this.selected = index.min(data.changes.len().saturating_sub(1));
+                this.data = Some(Arc::new(data));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn step(&mut self, next: bool, cx: &mut Context<Self>) {
@@ -115,6 +206,7 @@ impl Render for ClipboardDiff {
             Some(1) => "1 difference".to_string(),
             Some(n) => format!("{n} differences"),
         };
+        let status = if self.stale { "Editor changed. Reopen comparison.".to_owned() } else { status };
         let disabled = self.data.as_ref().is_none_or(|d| d.changes.is_empty());
         let toolbar = ActionToolbar::new("diff-nav")
             .button(
@@ -127,6 +219,8 @@ impl Render for ClipboardDiff {
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
             );
+        let owner = cx.entity().downgrade();
+        let can_apply = self.can_apply && !self.stale;
         let rows = self.data.clone().map(|data| {
             uniform_list("diff-rows", data.rows.len(), move |range, _, cx| {
                 let t = cx.theme();
@@ -149,6 +243,13 @@ impl Render for ClipboardDiff {
                             DiffTag::Equal => "",
                         };
                         let color = t.scheme_attributes(key).and_then(|a| a.background).map(jolt_ui::hsla).unwrap_or(background);
+                        let change = data.changes.binary_search(&idx).ok();
+                        let owner = owner.clone();
+                        let height = f32::from(metrics.line_height_px());
+                        let bridge = change.map(|i| {
+                            let lengths = data.hunks[i].each_ref().map(|r| r.len() as f32 * height);
+                            lengths
+                        });
                         div()
                             .flex()
                             .w_full()
@@ -157,19 +258,58 @@ impl Render for ClipboardDiff {
                             .font(gpui::font(t.editor_font_family.clone()))
                             .text_size(t.editor_font_size)
                             .text_color(fg)
-                            .children(row.sides.into_iter().enumerate().map(|(side, line)| {
+                            .children(row.sides.into_iter().enumerate().flat_map(|(side, line)| {
+                                let arrow = change.map(|i| {
+                                    let owner = owner.clone();
+                                    let icon = if side == 0 { "expui/vcs/arrowRight.svg" } else { "expui/vcs/arrowLeft.svg" };
+                                    ActionButton::new(("apply-diff", idx * 2 + side), icon).disabled(side == 0 && !can_apply).on_click(
+                                        move |_, _, cx| {
+                                            owner.update(cx, |this, cx| this.apply(i, 1 - side, cx)).ok();
+                                        },
+                                    )
+                                });
                                 let number = line.map(|i| format!("{:>digits$}", i + 1)).unwrap_or_default();
                                 let value =
                                     line.map(|i| data.line(side, i).trim_end_matches('\n').replace('\t', "    ")).unwrap_or_default();
+                                let value = if row.kind == DiffTag::Replace && row.sides.iter().all(Option::is_some) {
+                                    let other =
+                                        data.line(1 - side, row.sides[1 - side].unwrap()).trim_end_matches('\n').replace('\t', "    ");
+                                    let strong = t
+                                        .scheme_attributes(if side == 0 { "DIFF_DELETED" } else { "DIFF_INSERTED" })
+                                        .and_then(|a| a.background)
+                                        .map(jolt_ui::hsla)
+                                        .unwrap_or(color);
+                                    let mut offset = 0;
+                                    let mut marks = vec![];
+                                    let diff =
+                                        TextDiff::configure().timeout(std::time::Duration::from_millis(2)).diff_words(&other, &value);
+                                    for change in diff.iter_all_changes() {
+                                        if change.tag() != similar::ChangeTag::Delete {
+                                            let end = offset + change.value().len();
+                                            if change.tag() == similar::ChangeTag::Insert {
+                                                marks.push((
+                                                    offset..end,
+                                                    gpui::HighlightStyle { background_color: Some(strong), ..Default::default() },
+                                                ))
+                                            }
+                                            offset = end;
+                                        }
+                                    }
+                                    gpui::StyledText::new(value).with_highlights(marks)
+                                } else {
+                                    gpui::StyledText::new(value)
+                                };
                                 let number_color = if row.kind == DiffTag::Equal { muted } else { fg };
-                                div()
+                                let cell = div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .h_full()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .when(side == 0, |d| d.border_r_1().border_color(divider))
+                                    .when(side == 1, |d| {
+                                        d.child(div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).children(arrow.clone()))
+                                    })
                                     .when(line.is_some(), |d| d.bg(color))
                                     .child(div().w(gutter).flex_none().text_color(number_color).child(number))
                                     .child(
@@ -180,6 +320,15 @@ impl Render for ClipboardDiff {
                                             .overflow_x_scroll()
                                             .child(div().whitespace_nowrap().child(value)),
                                     )
+                                    .when(side == 0, |d| d.child(div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).children(arrow)));
+                                std::iter::once(cell).chain((side == 0).then(|| {
+                                    div()
+                                        .relative()
+                                        .h_full()
+                                        .w(px(24.))
+                                        .flex_none()
+                                        .children(bridge.map(|lengths| connector(lengths, color)))
+                                }))
                             }))
                     })
                     .collect()
@@ -217,6 +366,37 @@ impl Render for ClipboardDiff {
             )))
             .child(div().flex_1().min_h_0().children(rows))
     }
+}
+
+// DiffSplitter's diff.divider.width and DiffDrawUtil.makeCurvePath, CTRL_PROXIMITY_X.
+fn connector([left, right]: [f32; 2], color: gpui::Hsla) -> impl IntoElement {
+    use jolt_ui::java2d::{self, Segment::*};
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let x = f32::from(bounds.origin.x);
+            let y = f32::from(bounds.origin.y);
+            let width = f32::from(bounds.size.width);
+            let path = [
+                Move(x, y),
+                Line(x + width, y),
+                Line(x + width, y + right),
+                Cubic([x + width * 0.7, y + right, x + width * 0.3, y + left, x, y + left]),
+                Close,
+            ];
+            java2d::paint_path(&path, java2d::Paint { fill: Some(color), stroke: None, normalize: false }, bounds, window, cx);
+        },
+    )
+    .absolute()
+    .w_full()
+    .h(px(left.max(right)))
+}
+
+#[test]
+fn apply_both_directions() {
+    let diff = Comparison::new("a\nβ\nc".into(), "a\nc".into());
+    assert_eq!(diff.patched(0, 1), diff.text[0]);
+    assert_eq!(diff.patched(0, 0), diff.text[1]);
 }
 
 #[cfg(test)]

@@ -507,6 +507,10 @@ impl Editor {
 
     /// Replaces the whole text and puts the caret at `offset` (`Document.setText` then
     /// `CaretModel.moveToOffset`), as one edit.
+    pub fn replace_range(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
+        self.edit(start, end, text, false, cx);
+    }
+
     pub fn set_text(&mut self, text: &str, offset: usize, cx: &mut Context<Self>) {
         self.anchor = None;
         self.edit(0, self.document.len_chars(), text, false, cx);
