@@ -510,7 +510,7 @@ impl EditorArea {
                 self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, cx)));
                 self.activate(self.tabs.len(), window, cx);
             }
-            "FindInPath" | "FindSelectionInPath" => {
+            "ReplaceInPath" | "FindInPath" | "FindSelectionInPath" => {
                 use crate::find_files::{FindEvent, FindFiles};
                 let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
                 let query = editor.read(cx).selected_text().unwrap_or_default();
@@ -522,10 +522,25 @@ impl EditorArea {
                         _ => None,
                     })
                     .collect();
-                let popup = cx.new(|cx| FindFiles::new(self.root.clone(), open, query, window, cx));
+                let popup = cx.new(|cx| FindFiles::new(self.root.clone(), open, query, action.id == "ReplaceInPath", window, cx));
                 cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
                     this.find_files = None;
                     match event {
+                        FindEvent::Replace(changes) => {
+                            let mut edits = vec![];
+                            for change in changes {
+                                this.open(change.path.clone(), window, cx);
+                                let Some(TabContent::Editor(ed)) = this.active.map(|i| &this.tabs[i].content) else { return };
+                                if crate::find_files::stamp(ed.read(cx).document()) != change.stamp {
+                                    ed.update(cx, |ed, cx| ed.information_hint("File changed. Run search again.", cx));
+                                    return;
+                                }
+                                edits.push((ed.clone(), change));
+                            }
+                            for (ed, change) in edits {
+                                ed.update(cx, |ed, cx| ed.replace_range(change.start, change.end, &change.text, cx));
+                            }
+                        }
                         FindEvent::Close => this.focus_active(window, cx),
                         FindEvent::Open(path, start, end) => {
                             this.remember(cx);

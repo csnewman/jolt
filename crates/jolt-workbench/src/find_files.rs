@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/find/actions/FindSelectionInPathAction.kt
 // - platform/lang-impl/src/com/intellij/find/impl/FindPopupPanel.java
+// - platform/lang-impl/src/com/intellij/find/impl/FindPopupScopeUIImpl.java
+// - platform/lang-impl/src/com/intellij/find/replaceInProject/ReplaceInProjectManager.java
 // - platform/lang-impl/src/com/intellij/find/impl/FindInProjectUtil.java
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (FindPopup, ComplexPopup)
 
@@ -32,8 +34,24 @@ type Buffers = HashMap<PathBuf, Arc<Document>>;
 pub(super) enum FindEvent {
     Close,
     Open(PathBuf, usize, usize),
+    Replace(Vec<FileChange>),
 }
 impl EventEmitter<FindEvent> for FindFiles {}
+
+pub(super) struct FileChange {
+    pub path: PathBuf,
+    pub stamp: u64,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+pub(super) fn stamp(doc: &Document) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    doc.contents().hash(&mut hash);
+    hash.finish()
+}
 
 #[derive(Debug)]
 struct Hit {
@@ -41,6 +59,7 @@ struct Hit {
     line: usize,
     start: usize,
     end: usize,
+    stamp: u64,
     snippet: [String; 3],
 }
 
@@ -94,15 +113,25 @@ fn scan(root: &std::path::Path, buffers: &Buffers, search: &Search, open_only: b
         }
         let Some(doc) = load(&path, buffers) else { continue };
         let path = Arc::new(path);
-        for (start, end) in search.find_all(&doc, MATCHES_LIMIT - hits.len()) {
+        let matches = search.find_all(&doc, MATCHES_LIMIT - hits.len());
+        if matches.is_empty() {
+            continue;
+        }
+        let stamp = stamp(&doc);
+        for (start, end) in matches {
             let line = doc.position_of(start).0;
-            hits.push(Hit { path: path.clone(), line, start, end, snippet: snippet(&doc, line, start, end) });
+            hits.push(Hit { stamp, path: path.clone(), line, start, end, snippet: snippet(&doc, line, start, end) });
         }
     }
     hits
 }
 
 pub(super) struct FindFiles {
+    replace: bool,
+    replacement: Entity<TextField>,
+    directory: Entity<TextField>,
+    in_directory: bool,
+    confirm: bool,
     root: PathBuf,
     buffers: Arc<Buffers>,
     field: Entity<TextField>,
@@ -128,7 +157,11 @@ impl Drop for FindFiles {
 }
 
 impl FindFiles {
-    pub fn new(root: PathBuf, buffers: Buffers, query: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, buffers: Buffers, query: String, replace: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let directory = cx.new(TextField::new);
+        directory.update(cx, |f, cx| f.set_text(&root.display().to_string(), cx));
+        let replacement = cx.new(TextField::new);
+        replacement.update(cx, |f, _| f.set_placeholder("Replace"));
         let field = cx.new(TextField::new);
         let mask = cx.new(TextField::new);
         // The shared single-line field can also show a multiline selection as a
@@ -144,11 +177,21 @@ impl FindFiles {
             f.set_placeholder("*.java");
             f.set_enabled(false, cx);
         });
-        for input in [&field, &mask] {
+        cx.subscribe(&replacement, |this, _, _, cx| {
+            this.confirm = false;
+            cx.notify()
+        })
+        .detach();
+        for input in [&field, &mask, &directory] {
             cx.subscribe(input, |this, _, _, cx| this.search(cx)).detach();
         }
         TextField::focus(&field, window, cx);
         let mut panel = Self {
+            replace,
+            replacement,
+            directory,
+            in_directory: false,
+            confirm: false,
             root,
             buffers: Arc::new(buffers),
             field,
@@ -171,6 +214,7 @@ impl FindFiles {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
+        self.confirm = false;
         self.job = None;
         self.preview_job = None;
         self.cancel.store(true, Ordering::Relaxed);
@@ -190,7 +234,17 @@ impl FindFiles {
             Some(Ok(s)) => s,
         };
         self.status = "Searching…".into();
-        let root = self.root.clone();
+        let root = if self.in_directory {
+            let path = self.root.join(self.directory.read(cx).text());
+            let Some(dir) = path.canonicalize().ok().filter(|p| p.is_dir() && self.root.canonicalize().is_ok_and(|r| p.starts_with(r)))
+            else {
+                self.status = "Choose a directory in this project".into();
+                return;
+            };
+            dir
+        } else {
+            self.root.clone()
+        };
         let buffers = self.buffers.clone();
         let open_only = self.open_only;
         let mask = if self.mask_on { self.mask.read(cx).text().to_owned() } else { String::new() };
@@ -237,15 +291,52 @@ impl FindFiles {
         }));
     }
 
+    fn replace_hits(&mut self, all: bool, cx: &mut Context<Self>) {
+        if self.hits.is_empty() {
+            return;
+        }
+        if all && !self.confirm {
+            self.confirm = true;
+            cx.notify();
+            return;
+        }
+        let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
+        let replacement = self.replacement.read(cx).text().to_owned();
+        let hits = if all { &self.hits[..] } else { &self.hits[self.selected..=self.selected] };
+        let mut changes = Vec::new();
+        // ReplaceInProjectManager.replaceUsage revalidates the original match.
+        // Reject the whole request on a changed document, before touching a buffer.
+        for group in hits.chunk_by(|a, b| a.path == b.path) {
+            let first = &group[0];
+            let Some(doc) = load(&first.path, &self.buffers).filter(|d| stamp(d) == first.stamp) else {
+                self.hits = Arc::default();
+                self.status = "File changed. Run search again.".into();
+                cx.notify();
+                return;
+            };
+            let mut text = String::new();
+            let mut end = first.start;
+            for hit in group {
+                text.push_str(&doc.text(end, hit.start));
+                text.push_str(&search.replacement(&doc, hit.start, hit.end, &replacement));
+                end = hit.end;
+            }
+            changes.push(FileChange { path: (*first.path).clone(), stamp: first.stamp, start: first.start, end, text });
+        }
+        cx.emit(FindEvent::Replace(changes));
+    }
+
     fn open(&self, cx: &mut Context<Self>) {
         if let Some(hit) = self.hits.get(self.selected) {
             cx.emit(FindEvent::Open((*hit.path).clone(), hit.start, hit.end))
         }
     }
 
-    fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+    fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         match action.id.as_ref() {
             "EditorEscape" => cx.emit(FindEvent::Close),
+            "EditorEnter" if self.replace => self.replace_hits(false, cx),
+            "EditorTab" if self.replace => TextField::focus(&self.replacement, window, cx),
             "EditorEnter" => self.open(cx),
             "EditorDown" | "FindNext" => self.select((self.selected + 1).min(self.hits.len().saturating_sub(1)), cx),
             "EditorUp" | "FindPrevious" => self.select(self.selected.saturating_sub(1), cx),
@@ -433,7 +524,7 @@ impl Render for FindFiles {
             .pb(px(11.))
             .border_b_1()
             .border_color(border)
-            .child(div().font_weight(gpui::FontWeight::BOLD).child("Find in Files"))
+            .child(div().font_weight(gpui::FontWeight::BOLD).child(if self.replace { "Replace in Files" } else { "Find in Files" }))
             .child(div().flex_1())
             .child(CheckBox::new("mask", "File mask:", self.mask_on).on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)))
             .child(
@@ -451,7 +542,7 @@ impl Render for FindFiles {
             .items_center()
             .px(px(20.))
             .py(px(4.))
-            .children([(false, "In Project"), (true, "Open Files")].into_iter().map(|(open, label)| {
+            .children([(false, "In Project"), (false, "Directory"), (true, "Open Files")].into_iter().map(|(open, label)| {
                 div()
                     .id(label)
                     .h(row)
@@ -459,10 +550,11 @@ impl Render for FindFiles {
                     .rounded(px(4.))
                     .flex()
                     .items_center()
-                    .when(open == self.open_only, |d| d.bg(selected))
+                    .when(open == self.open_only && self.in_directory == (label == "Directory"), |d| d.bg(selected))
                     .hover(|s| s.bg(selected))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.in_directory = label == "Directory";
                         this.open_only = open;
                         TextField::focus(&this.field, window, cx);
                         this.search(cx);
@@ -478,6 +570,21 @@ impl Render for FindFiles {
             .border_t_1()
             .border_color(border)
             .child(div().flex_1().text_color(muted).child("Use ⌘G and ⇧⌘G to select usages"))
+            .when(self.replace, |d| {
+                d.child(
+                    Button::new("replace-one", "Replace")
+                        .enabled(!self.hits.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.replace_hits(false, cx))),
+                )
+                .child(
+                    Button::new(
+                        "replace-all",
+                        if self.confirm { format!("Confirm {} replacements", self.hits.len()) } else { "Replace All".to_owned() },
+                    )
+                    .enabled(!self.hits.is_empty() && self.hits.len() < MATCHES_LIMIT)
+                    .on_click(cx.listener(|this, _, _, cx| this.replace_hits(true, cx))),
+                )
+            })
             .child(Button::new("open-match", "Open").enabled(!self.hits.is_empty()).on_click(cx.listener(|this, _, _, cx| this.open(cx))));
         panel
             .absolute()
@@ -490,7 +597,13 @@ impl Render for FindFiles {
             .on_action(cx.listener(Self::perform))
             .child(header)
             .child(div().px(px(12.)).h(field_height).flex_none().child(field))
+            .when(self.replace, |d| {
+                d.child(div().mx(px(12.)).px(px(6.)).h(row).border_1().border_color(border).child(self.replacement.clone()))
+            })
             .child(scopes)
+            .when(self.in_directory, |d| {
+                d.child(div().mx(px(20.)).px(px(6.)).h(row).border_1().border_color(border).child(self.directory.clone()))
+            })
             .child(div().flex_1().min_h_0().child(results))
             .child(footer)
     }

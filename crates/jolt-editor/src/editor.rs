@@ -124,6 +124,7 @@ pub const ACTIONS: &[&str] = &[
     "EditorToggleColumnMode",
     "ShowIntentionActions",
     "Generate",
+    "ReplaceInPath",
     "FindInPath",
     "EditorDuplicate",
     "EditorToggleCase",
