@@ -5,6 +5,7 @@ mod branch_actions;
 mod branches_popup;
 mod changes_comparator;
 mod changes_ui;
+mod clipboard_diff;
 mod commit_details;
 mod commit_view;
 mod context_menus;

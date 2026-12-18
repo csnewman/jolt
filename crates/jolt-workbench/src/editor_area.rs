@@ -52,6 +52,8 @@ pub struct EditorArea {
     active: Option<usize>,
     focus_handle: FocusHandle,
     /// The text or gutter popup while it shows.
+    comparison: Option<Entity<crate::clipboard_diff::ClipboardDiff>>,
+    comparison_active: bool,
     context_menu: ContextMenu,
     find_files: Option<Entity<crate::find_files::FindFiles>>,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
@@ -83,6 +85,8 @@ impl EditorArea {
             tabs: Vec::new(),
             active: None,
             focus_handle: cx.focus_handle(),
+            comparison: None,
+            comparison_active: false,
             context_menu: ContextMenu::default(),
             find_files: None,
             closed: Vec::new(),
@@ -154,6 +158,12 @@ impl EditorArea {
 
     /// Selects tab `index` and focuses its editor.
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.comparison_active = index == self.tabs.len() && self.comparison.is_some();
+        if self.comparison_active {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
         self.active = Some(index);
         match self.tabs.get(index).map(|tab| &tab.content) {
             Some(TabContent::Editor(editor)) => window.focus(&editor.focus_handle(cx), cx),
@@ -167,6 +177,10 @@ impl EditorArea {
             return;
         }
         let tab = self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.comparison = None;
+            self.comparison_active = false;
+        }
         self.closed.retain(|path| *path != tab.path);
         self.closed.push(tab.path);
         self.active = match self.active {
@@ -350,12 +364,38 @@ impl EditorArea {
         );
     }
 
+    fn close_label(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index == self.tabs.len() {
+            self.comparison = None;
+            self.comparison_active = false;
+            self.focus_active(window, cx);
+        } else {
+            self.close(index, cx);
+            if !self.comparison_active {
+                self.focus_active(window, cx)
+            }
+        }
+    }
+
     fn perform(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comparison_active {
+            if matches!(action.id.as_ref(), "CloseContent" | "EditorEscape") {
+                self.close_label(self.tabs.len(), window, cx)
+            } else {
+                cx.propagate()
+            }
+            return;
+        }
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return cx.propagate() };
         match action.id.as_ref() {
             "Annotate" => self.toggle_annotation(cx),
             "RevealIn" => crate::context_menus::reveal(&tab.path),
             "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
+            "CompareClipboardWithSelection" => {
+                let TabContent::Editor(editor) = &tab.content else { return };
+                self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, cx)));
+                self.activate(self.tabs.len(), window, cx);
+            }
             "FindInPath" | "FindSelectionInPath" => {
                 use crate::find_files::{FindEvent, FindFiles};
                 let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
@@ -461,14 +501,18 @@ impl EditorArea {
     /// content is centered in what they give (`Centerizer`).
     fn render_tab(&self, index: usize, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let tab = &self.tabs[index];
-        let selected = self.active == Some(index);
+        let tab = self.tabs.get(index);
+        let name = match tab {
+            Some(t) => t.name.clone(),
+            None => self.comparison.as_ref().expect("diff tab").read(cx).title.clone(),
+        };
+        let selected = if self.comparison_active { tab.is_none() } else { self.active == Some(index) };
         let group = SharedString::from(format!("editor-tab-{index}"));
-        let geometry = TabGeometry::new(&tab.name, window, cx);
+        let geometry = TabGeometry::new(&name, window, cx);
 
         let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
         // `EditorTabPresentationUtil.getFileForegroundColor`: the file's status color, if changed.
-        let text = match crate::commit_view::FileStatuses::of(&tab.path, cx) {
+        let text = match tab.and_then(|t| crate::commit_view::FileStatuses::of(&t.path, cx)) {
             Some(status) => crate::commit_view::status_color(status, theme),
             None => text,
         };
@@ -486,7 +530,7 @@ impl EditorArea {
             .child(icon(general::CLOSE_SMALL))
             .when(!selected, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.close(index, cx)));
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.close_label(index, window, cx)));
 
         div()
             .id(("editor-tab", index))
@@ -502,7 +546,7 @@ impl EditorArea {
                     .left(geometry.icon_x)
                     .top(geometry.icon_y)
                     .when(!selected, |d| d.opacity(alpha).group_hover(group.clone(), |s| s.opacity(1.)))
-                    .child(icon(file_icon(&tab.name))),
+                    .child(icon(if tab.is_none() { "expui/vcs/diff.svg" } else { file_icon(&name) })),
             )
             .child(
                 div()
@@ -513,14 +557,17 @@ impl EditorArea {
                     .whitespace_nowrap()
                     .text_color(if selected { text } else { dimmed })
                     .when(!selected, |d| d.group_hover(group, move |s| s.text_color(text)))
-                    .child(tab.name.clone()),
+                    .child(name),
             )
             .child(close)
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close(index, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_label(index, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    if index >= this.tabs.len() {
+                        return;
+                    }
                     cx.emit(EditorAreaEvent::TabContextMenu { index, position: event.position });
                 }),
             )
@@ -536,7 +583,8 @@ impl EditorArea {
         let row_height = editor_tabs::row_height(theme);
         let actions = editor_tabs::actions_insets(theme);
         let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
-        let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.render_tab(index, active, window, cx)).collect();
+        let tabs: Vec<_> =
+            (0..self.tabs.len() + usize::from(self.comparison.is_some())).map(|index| self.render_tab(index, active, window, cx)).collect();
         div()
             .id("editor-tabs")
             .relative()
@@ -622,10 +670,14 @@ impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let window: &Window = window;
         let cx: &Context<Self> = cx;
-        let content = match self.active.and_then(|index| self.tabs.get(index)).map(|tab| &tab.content) {
-            Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
-            Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
-            None => self.render_empty(cx).into_any_element(),
+        let content = if let Some(diff) = self.comparison.as_ref().filter(|_| self.comparison_active) {
+            diff.clone().into_any_element()
+        } else {
+            match self.active.and_then(|index| self.tabs.get(index)).map(|tab| &tab.content) {
+                Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
+                Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
+                None => self.render_empty(cx).into_any_element(),
+            }
         };
 
         // The editor starts below the tab row (`JBTabsImpl.layoutComp`: the layout insets plus the
@@ -633,6 +685,14 @@ impl Render for EditorArea {
         div()
             .id("editor-area")
             .track_focus(&self.focus_handle)
+            .when(self.comparison_active, |d| {
+                d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_label(this.tabs.len(), window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .on_action(cx.listener(Self::perform))
             .size_full()
             .flex()

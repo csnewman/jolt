@@ -20,3 +20,4 @@ regex.workspace = true
 serde_json.workspace = true
 log.workspace = true
 trash.workspace = true
+similar = "2.7"

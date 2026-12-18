@@ -185,8 +185,8 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
             item.enabled = true;
             item.icon = if column_mode { MenuIcon::Checked } else { MenuIcon::Unchecked };
         }
-        "ShowIntentionActions" | "Generate" => item.enabled = true,
-        "RenameElement" | "PasteMultiple" | "CompareClipboardWithSelection" => {}
+        "ShowIntentionActions" | "Generate" | "CompareClipboardWithSelection" => item.enabled = true,
+        "RenameElement" | "PasteMultiple" => {}
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.enabled = true,
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
         "GotoDeclaration"
@@ -854,6 +854,25 @@ mod tests {
             let mut item = MenuItem::new(id, "");
             item.enabled = false;
             assert!(present_editor(&mut item, false, false) && item.enabled);
+        }
+    }
+
+    #[test]
+    fn plain_text_actions_are_available_and_column_mode_is_checked() {
+        for id in [
+            "ShowIntentionActions",
+            "Generate",
+            "EditorToggleColumnMode",
+            "FindSelectionInPath",
+            "$SearchWeb",
+            "CompareClipboardWithSelection",
+        ] {
+            let mut item = MenuItem::new(id, "");
+            item.enabled = false;
+            assert!(present_editor(&mut item, true, true) && item.enabled, "{id}");
+            if id == "EditorToggleColumnMode" {
+                assert!(matches!(item.icon, MenuIcon::Checked));
+            }
         }
     }
 
