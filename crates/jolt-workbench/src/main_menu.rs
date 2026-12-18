@@ -80,6 +80,9 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "SelectNextOccurrence"
         | "SelectAllOccurrences"
         | "UnselectPreviousOccurrence" => {}
+        "EditorToggleUseSoftWraps" => item.checked = editor.soft_wraps,
+        "CollapseSelection" => item.enabled = editor.can_fold,
+        "ExpandRegion" | "CollapseRegion" | "ExpandAllRegions" | "CollapseAllRegions" | "ExpandCollapseToggleAction" => {}
         "EditorToggleColumnMode" => item.checked = editor.column_mode,
         "$Undo" => item.enabled = editor.undo,
         "$Redo" => item.enabled = editor.redo,
@@ -139,6 +142,8 @@ mod tests {
     #[test]
     fn edit_actions_follow_selection_and_history() {
         let mut state = jolt_editor::EditMenuState {
+            soft_wraps: false,
+            can_fold: false,
             column_mode: false,
             selection: false,
             undo: false,

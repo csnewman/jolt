@@ -164,7 +164,12 @@ impl EditorArea {
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
                     EditorEvent::ContentPopup { position } => {
-                        let entries = crate::context_menus::editor_menu(editor.read(cx).has_selection(), editor.read(cx).column_mode(), cx);
+                        let entries = crate::context_menus::editor_menu(
+                            editor.read(cx).can_fold_selection(),
+                            editor.read(cx).has_selection(),
+                            editor.read(cx).column_mode(),
+                            cx,
+                        );
                         this.show_popup(entries, *position, window, cx);
                     }
                     EditorEvent::GutterPopup { position, .. } => this.show_gutter_popup(editor.clone(), *position, window, cx),
@@ -367,7 +372,10 @@ impl EditorArea {
                 // Bookmarks: the line has none, so the actions that add one (`BookmarkBundle`).
                 "ToggleBookmark" => item.text = "Add Bookmark".into(),
                 "ToggleBookmarkWithMnemonic" => item.text = "Add Mnemonic Bookmark\u{2026}".into(),
-                "EditorToggleUseSoftWraps" => item.icon = MenuIcon::Unchecked,
+                "EditorToggleUseSoftWraps" => {
+                    item.enabled = true;
+                    item.icon = if editor.read(cx).soft_wraps() { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                }
                 "EditorGutterPopupMenu.Appearance" => item.enabled = true,
                 "EditorGutterToggleGlobalLineNumbers" => {
                     item.enabled = true;

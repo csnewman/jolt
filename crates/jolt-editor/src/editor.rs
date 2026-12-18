@@ -17,6 +17,7 @@
 //! so the cost does not grow with the file.
 
 mod carets;
+mod projection;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -127,6 +128,13 @@ pub const ACTIONS: &[&str] = &[
     "EditorDeleteToWordStart",
     "EditorDeleteToWordEnd",
     "EditorDeleteLine",
+    "EditorToggleUseSoftWraps",
+    "CollapseSelection",
+    "ExpandRegion",
+    "CollapseRegion",
+    "ExpandAllRegions",
+    "CollapseAllRegions",
+    "ExpandCollapseToggleAction",
     "EditorToggleColumnMode",
     "ShowIntentionActions",
     "Generate",
@@ -149,6 +157,8 @@ pub struct Position {
 /// blink or a move within a selection must not rebuild the native menu bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditMenuState {
+    pub soft_wraps: bool,
+    pub can_fold: bool,
     pub column_mode: bool,
     pub selection: bool,
     pub undo: bool,
@@ -170,6 +180,7 @@ pub enum EditorEvent {
 impl gpui::EventEmitter<EditorEvent> for Editor {}
 
 pub struct Editor {
+    layout: projection::Layout,
     secondary: Vec<Span>,
     column_mode: bool,
     hint: Option<SharedString>,
@@ -314,6 +325,7 @@ impl Colors {
 
 /// Everything a paint needs, taken from the editor and theme when it renders.
 struct Frame {
+    projection: Option<Rc<projection::Projection>>,
     secondary: Vec<Span>,
     embedded: Option<SharedString>,
     document: Arc<Document>,
@@ -422,6 +434,7 @@ impl Editor {
         });
         Self {
             document,
+            layout: Default::default(),
             column_mode: false,
             hint: None,
             focus_handle,
@@ -569,6 +582,7 @@ impl Editor {
         let line = position.line.min(self.document.line_count().saturating_sub(1));
         let column = if self.column_mode { position.column } else { position.column.min(self.document.line_len(line)) };
         self.caret = Position { line, column };
+        self.layout.reveal(self.caret_offset());
         self.scroll_to_caret(cx);
         self.restart_blink(cx);
     }
@@ -577,7 +591,7 @@ impl Editor {
     fn scroll_to_caret(&mut self, cx: &App) {
         let line_height = self.metrics(cx).line_height_px();
         let (bounds, _) = self.painted.get();
-        let top = line_height * self.caret.line as f32;
+        let top = line_height * self.projection(cx).map_or(self.caret, |p| p.visual(self.caret)).line as f32;
         if top < self.scroll.y {
             self.scroll.y = top;
         } else if top + line_height > self.scroll.y + bounds.size.height && bounds.size.height > px(0.) {
@@ -590,7 +604,9 @@ impl Editor {
         let metrics = self.metrics(cx);
         let (bounds, widest) = self.painted.get();
         let gutter = self.gutter(cx);
-        let range = scroll_ranges(&self.document, &metrics, bounds, widest, px(gutter.width), self.scroll);
+        let projection = self.projection(cx);
+        let range =
+            scroll_ranges(projection.as_ref().map_or(&self.document, |p| &p.doc), &metrics, bounds, widest, px(gutter.width), self.scroll);
         self.scroll.y = self.scroll.y.clamp(px(0.), range.0.max_offset());
         self.scroll.x = self.scroll.x.clamp(px(0.), range.1.max_offset());
     }
@@ -760,6 +776,7 @@ impl Editor {
         // the view scrolled with `ScrollType.CENTER`.
         self.anchor = Some(self.position_of(start));
         self.caret = self.position_of(end);
+        self.layout.reveal(end);
         self.preferred_column = None;
         self.scroll_caret_to_center(cx);
         self.restart_blink(cx);
@@ -771,7 +788,7 @@ impl Editor {
         let line_height = self.metrics(cx).line_height;
         let (bounds, _) = self.painted.get();
         let height = f32::from(bounds.size.height) as i32;
-        let y = line_height * self.caret.line as i32;
+        let y = line_height * self.projection(cx).map_or(self.caret, |p| p.visual(self.caret)).line as i32;
         let one_third = y - height / 3;
         let top_bound = y - VERTICAL_SCROLL_OFFSET * line_height;
         let center = if one_third < top_bound { one_third } else { y - (height - line_height).max(0) / 2 };
@@ -862,6 +879,8 @@ impl Editor {
         }
         let selection = self.selection();
         Some(EditMenuState {
+            soft_wraps: self.soft_wraps(),
+            can_fold: self.can_fold_selection(),
             column_mode: self.column_mode,
             in_search_field,
             selection: self.has_selection(),
@@ -902,9 +921,12 @@ impl Editor {
         let (bounds, _) = self.painted.get();
         let metrics = self.metrics(cx);
         let width = px(self.gutter(cx).width);
-        let visual = crate::line_actions::visual_column(&self.document.line_slice(self.caret.line, 0, self.caret.column));
+        let view = self.projection(cx);
+        let caret = view.as_ref().map_or(self.caret, |p| p.visual(self.caret));
+        let visual =
+            crate::line_actions::visual_column(&view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(caret.line, 0, caret.column));
         let x = width + px(visual as f32 * metrics.space_width) - self.scroll.x;
-        let y = metrics.line_height_px() * (self.caret.line + 1) as f32 - self.scroll.y;
+        let y = metrics.line_height_px() * (caret.line + 1) as f32 - self.scroll.y;
         if x < width || x >= bounds.size.width || y < px(0.) || y - metrics.line_height_px() >= bounds.size.height {
             return bounds.origin + point(width + (bounds.size.width - width) / 3., bounds.size.height / 2.);
         }
@@ -937,16 +959,19 @@ impl Editor {
         let metrics = self.metrics(cx);
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
+        let projection = self.projection(cx);
+        let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
         let y = point.y - bounds.origin.y + self.scroll.y;
-        let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(self.document.line_count() - 1);
+        let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(doc.line_count() - 1);
         let x = point.x - bounds.origin.x - px(gutter.width) + self.scroll.x;
         let (font, size) = self.font(cx);
-        let mut column = column_for_x(&self.document, line, x, &metrics, font, size, window);
+        let mut column = column_for_x(doc, line, x, &metrics, font, size, window);
         if self.column_mode && column == self.document.line_len(line) {
             let end = crate::line_actions::visual_column(&self.document.line(line));
             column += ((f32::from(x) / metrics.space_width).round() as usize).saturating_sub(end);
         }
-        Position { line, column }
+        let p = Position { line, column };
+        projection.map_or(p, |view| view.logical(p))
     }
 
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1205,6 +1230,7 @@ impl Editor {
     fn apply(&mut self, start: usize, end: usize, text: &str, after: Option<(Position, Option<Position>)>, cx: &mut Context<Self>) {
         self.secondary.clear();
         let (first_line, last_line) = (self.position_of(start).line, self.position_of(end).line);
+        self.layout.edit(start, end, text);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         if let Some((annotation, _)) = self.annotation.as_mut() {
             Rc::make_mut(annotation).edit(first_line, last_line, text.matches('\n').count());
@@ -1277,6 +1303,9 @@ impl Editor {
         };
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
+        if self.embedded.is_none() && self.view_action(base, cx) {
+            return;
+        }
         if self.embedded.is_none() && self.multi_action(base, extend, cx) {
             return;
         }
@@ -1384,6 +1413,25 @@ impl Editor {
             let preferred = *this.preferred_column.get_or_insert(column);
             Position { line, column: preferred.min(this.document.line_len(line)) }
         };
+        if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
+            && let Some(view) = self.projection(cx)
+        {
+            let mut p = view.visual(self.caret);
+            let distance = if base.contains("Page") { page } else { 1 };
+            p.line =
+                if base.ends_with("Up") { p.line.saturating_sub(distance) } else { (p.line + distance).min(view.doc.line_count() - 1) };
+            p.column = self.preferred_column.unwrap_or(p.column);
+            self.set_caret_keeping_column(view.logical(p), extend, cx);
+            self.preferred_column = Some(p.column);
+            return;
+        }
+        if !self.column_mode
+            && (extend || selection.is_none())
+            && matches!(base, "EditorLeft" | "EditorRight")
+            && let Some(i) = self.layout.across(self.caret_offset(), base == "EditorRight")
+        {
+            return self.set_caret(self.position_of(i), extend, cx);
+        }
         let target = match base {
             "EditorToggleColumnMode" => {
                 self.column_mode = !self.column_mode;
@@ -1564,11 +1612,15 @@ impl Editor {
         let theme = cx.theme();
         let metrics = self.metrics(cx);
         let number_font_size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
+        let projection = self.projection(cx);
+        let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
+        let span = |(a, b)| (pos(a), pos(b));
         Frame {
+            projection: projection.clone(),
             embedded: self.embedded.clone(),
-            document: self.document.clone(),
+            document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
             scroll: self.scroll,
-            caret: self.caret,
+            caret: pos(self.caret),
             caret_visible: self.caret_shown && self.focus_handle.is_focused(window),
             caret_width: self.caret_width,
             colors: Colors::new(theme),
@@ -1582,13 +1634,13 @@ impl Editor {
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
             focus_handle: self.focus_handle.clone(),
-            secondary: self.secondary.clone(),
+            secondary: self.secondary.iter().copied().map(span).collect(),
             block: self.block(),
-            selection: self.selection(),
+            selection: self.selection().map(span),
             focused: self.focus_handle.is_focused(window),
-            matches,
-            match_fills,
-            current_match,
+            matches: matches.into_iter().map(span).collect(),
+            match_fills: match_fills.into_iter().map(span).collect(),
+            current_match: current_match.map(span),
             rounded: EditorSettings::get(cx).rounded_highlighting,
             annotation: self.annotation.clone(),
         }
@@ -1603,11 +1655,13 @@ impl Editor {
         let _ = window;
         let line_height = self.metrics(cx).line_height_px();
         let (bounds, _) = self.painted.get();
-        let lines = self.document.line_count();
+        let projection = self.projection(cx);
+        let lines = projection.as_ref().map_or(&self.document, |p| &p.doc).line_count();
         let first = ((self.scroll.y / line_height).floor().max(1.) as usize - 1).min(lines - 1);
         let last = (((self.scroll.y + bounds.size.height) / line_height).ceil() as usize + 1).min(lines - 1);
-        let from = self.document.char_index(first, 0);
-        let to = self.document.char_index(last, self.document.line_len(last));
+        let logical = |line, column| projection.as_ref().map_or(Position { line, column }, |p| p.logical(Position { line, column }));
+        let from = self.char_index(logical(first, 0));
+        let to = self.char_index(logical(last, usize::MAX));
         let (visible, current) = self.visible_matches(from, to);
         let (selection_start, selection_end) = self.selected_chars();
         let mut fills: Vec<(usize, usize)> = Vec::new();
@@ -1875,8 +1929,16 @@ impl Frame {
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
                 let mut x = bounds.origin.x;
                 for (column, width) in annotation.columns.iter().zip(widths) {
-                    for line in first..last.min(annotation.foreground.len()) {
-                        let top = line_top(line);
+                    for visual in first..last {
+                        let Some(line) = self
+                            .projection
+                            .as_ref()
+                            .map_or(Some(visual), |p| p.number(visual))
+                            .filter(|i| *i < annotation.foreground.len())
+                        else {
+                            continue;
+                        };
+                        let top = line_top(visual);
                         if let Some(background) = annotation.background.get(line).copied().flatten() {
                             window.paint_quad(fill(Bounds::new(point(x, top), size(px(*width), line_height)), background));
                         }
@@ -1902,7 +1964,8 @@ impl Frame {
         // Line numbers, right-aligned in their area, on the text baseline (`doPaintLineNumbers`).
         let number_right = bounds.origin.x + px(gutter.line_numbers_x + gutter.line_numbers_width);
         for line in (first..last).filter(|_| line_numbers) {
-            let text: SharedString = (line + 1).to_string().into();
+            let Some(number) = self.projection.as_ref().map_or(Some(line), |p| p.number(line)) else { continue };
+            let text: SharedString = (number + 1).to_string().into();
             let color = match self.colors.line_number_on_caret_row {
                 Some(color) if has_caret(line) => color,
                 _ => self.colors.line_numbers,
@@ -2002,7 +2065,10 @@ impl Frame {
         }
 
         // The widest line seen so far: measuring every line of a giant file is not affordable.
-        let widest = widest.max(self.painted.get().1);
+        if self.projection.is_some() && bounds.size.width != self.painted.get().0.size.width {
+            window.refresh();
+        }
+        let widest = if self.projection.is_some() { widest } else { widest.max(self.painted.get().1) };
         self.painted.set((bounds, widest));
         let (vertical, horizontal) = scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll);
         self.vertical_range.set(vertical);

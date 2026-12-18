@@ -168,8 +168,15 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
 
 /// EditorImpl.DefaultPopupHandler uses EditorPopupMenu with ActionPlaces.EDITOR_POPUP.
 /// The generic inspection popup uses a different place, which always shows Cut and Copy.
-pub(crate) fn editor_menu(selection: bool, column_mode: bool, cx: &App) -> Vec<MenuEntry> {
-    present(ActionGroups::entries("EditorPopupMenu", cx), &|item| present_editor(item, selection, column_mode))
+pub(crate) fn editor_menu(can_fold: bool, selection: bool, column_mode: bool, cx: &App) -> Vec<MenuEntry> {
+    present(ActionGroups::entries("EditorPopupMenu", cx), &|item| {
+        if item.id.as_ref() == "CollapseSelection" {
+            item.enabled = can_fold;
+            true
+        } else {
+            present_editor(item, selection, column_mode)
+        }
+    })
 }
 
 fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bool {
@@ -199,11 +206,11 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         | "Move"
         | "CopyElement"
         | "SafeDelete"
-        | "CollapseSelection"
         | "CollapseBlock"
         | "LocalHistory.ShowHistory"
         | "LocalHistory.PutLabel"
         | "RecentChanges" => {}
+        "ExpandRegion" | "CollapseRegion" | "ExpandAllRegions" | "CollapseAllRegions" | "ExpandCollapseToggleAction" => item.enabled = true,
         id if id.starts_with("Expand") || id.starts_with("Collapse") => item.enabled = item.submenu.is_some(),
         "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item),
         _ => return false,
