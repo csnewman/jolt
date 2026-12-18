@@ -75,6 +75,8 @@ they stay fast to build and test.
 
 ## Milestones
 
+See [deferred features](deferred.md) for work intentionally left out of these milestones.
+
 1. **Frame skeleton**: themes (Islands Dark and Light), icons, the frame layout (main toolbar, stripes,
    tool window islands, editor tabs, status bar), the macOS menu bar.
 2. **Actions and menus**: port the action system and the main menu, toolbar and context menu groups from
