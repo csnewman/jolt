@@ -1,5 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/SelectWordHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/UnSelectWordHandler.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleColumnModeAction.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/PositionPanel.kt
 // - platform/platform-impl/src/com/intellij/ui/popup/PopupFactoryImpl.java (guessBestPopupLocation)
@@ -110,6 +112,8 @@ pub const ACTIONS: &[&str] = &[
     "EditorPageDown",
     "EditorPageUpWithSelection",
     "EditorPageDownWithSelection",
+    "EditorSelectWord",
+    "EditorUnSelectWord",
     "EditorPreviousWord",
     "EditorNextWord",
     "EditorPreviousWordWithSelection",
@@ -209,6 +213,7 @@ pub struct Editor {
     drag: Option<Granularity>,
     /// Text being composed by an input method, as character indexes.
     marked: Option<(usize, usize)>,
+    expansion: Vec<((usize, usize), Position, Option<Position>)>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     /// The find bar's search over this editor.
@@ -459,6 +464,7 @@ impl Editor {
             preferred_column: None,
             drag: None,
             marked: None,
+            expansion: vec![],
             undo: Vec::new(),
             redo: Vec::new(),
             search: None,
@@ -751,6 +757,7 @@ impl Editor {
     /// Closes the find bar: its highlights go, the selection stays, and the editor has focus.
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = self.search_bar.take() else { return };
+        bar.update(cx, |bar, cx| bar.remember(cx));
         self._search_bar_events = None;
         let height = bar.read(cx).height();
         self.search = None;
@@ -1270,6 +1277,7 @@ impl Editor {
         let (first_line, last_line) = (self.position_of(start).line, self.position_of(end).line);
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
+        self.expansion.clear();
         self.layout.edit(start, end, text);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         cx.emit(EditorEvent::DocumentChanged);
@@ -1311,8 +1319,58 @@ impl Editor {
     }
 
     /// Runs an editor action (`PerformAction` with one of [`ACTIONS`]).
+    // Plain text selection ranges. Language-specific ranges belong to the language server.
+    fn expand_selection(&mut self, shrink: bool, cx: &mut Context<Self>) {
+        if self.column_mode || !self.secondary.is_empty() {
+            return;
+        }
+        let (lo, hi) = self.selected_chars();
+        if self.expansion.last().is_some_and(|entry| entry.0 != (lo, hi)) {
+            self.expansion.clear();
+        }
+        if shrink {
+            if let Some((_, caret, anchor)) = self.expansion.pop() {
+                self.anchor = anchor;
+                self.move_caret(caret, cx);
+            } else {
+                self.anchor = None;
+                cx.notify();
+            }
+            return;
+        }
+        let (a, b) = self.word_at(self.position_of(lo));
+        let first = self.position_of(lo).line;
+        let last = self.position_of(hi.saturating_sub(1).max(lo)).line;
+        let start = self.document.char_index(first, 0);
+        let end = self.document.char_index(last, self.document.line_len(last));
+        let mut l = first;
+        let mut r = last;
+        while l > 0 && !self.document.line(l - 1).trim().is_empty() {
+            l -= 1
+        }
+        while r + 1 < self.document.line_count() && !self.document.line(r + 1).trim().is_empty() {
+            r += 1
+        }
+        let ranges = [
+            (self.char_index(a), self.char_index(b)),
+            (start, end),
+            (start, (end + 1).min(self.document.len_chars())),
+            (self.document.char_index(l, 0), self.document.char_index(r, self.document.line_len(r))),
+            (0, self.document.len_chars()),
+        ];
+        if let Some((a, b)) = ranges.into_iter().find(|&(a, b)| a <= lo && hi <= b && (a < lo || hi < b)) {
+            self.expansion.push(((a, b), self.caret, self.anchor));
+            self.anchor = Some(self.position_of(a));
+            self.move_caret(self.position_of(b), cx);
+        }
+    }
+
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let id = action.id.as_ref();
+        if matches!(id, "EditorSelectWord" | "EditorUnSelectWord") {
+            self.expand_selection(id == "EditorUnSelectWord", cx);
+            return;
+        }
         let (base, extend) = match id.strip_suffix("WithSelection") {
             Some(base) => (base, true),
             None => (id, false),

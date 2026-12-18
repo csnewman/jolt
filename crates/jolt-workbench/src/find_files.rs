@@ -7,7 +7,7 @@
 // - platform/lang-impl/src/com/intellij/find/impl/FindInProjectUtil.java
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (FindPopup, ComplexPopup)
 
-use gpui::{AppContext, Context, Entity, EventEmitter, Window, div, prelude::*, px};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Window, div, prelude::*, px};
 use jolt_editor::{
     Document, Opened, SearchOptions,
     search::{MATCHES_LIMIT, Search},
@@ -128,6 +128,7 @@ fn scan(root: &std::path::Path, buffers: &Buffers, search: &Search, open_only: b
 
 pub(super) struct FindFiles {
     replace: bool,
+    history: jolt_ui::popup_menu::ContextMenu,
     replacement: Entity<TextField>,
     directory: Entity<TextField>,
     in_directory: bool,
@@ -187,6 +188,7 @@ impl FindFiles {
         }
         TextField::focus(&field, window, cx);
         let mut panel = Self {
+            history: Default::default(),
             replace,
             replacement,
             directory,
@@ -271,6 +273,12 @@ impl FindFiles {
         }));
     }
 
+    fn remember(&self, cx: &mut App) {
+        jolt_editor::FindHistory::remember(0, self.field.read(cx).text().to_owned(), cx);
+        if self.replace {
+            jolt_editor::FindHistory::remember(1, self.replacement.read(cx).text().to_owned(), cx);
+        }
+    }
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         cx.notify();
         self.selected = index;
@@ -323,11 +331,13 @@ impl FindFiles {
             }
             changes.push(FileChange { path: (*first.path).clone(), stamp: first.stamp, start: first.start, end, text });
         }
+        self.remember(cx);
         cx.emit(FindEvent::Replace(changes));
     }
 
     fn open(&self, cx: &mut Context<Self>) {
         if let Some(hit) = self.hits.get(self.selected) {
+            self.remember(cx);
             cx.emit(FindEvent::Open((*hit.path).clone(), hit.start, hit.end))
         }
     }
@@ -486,8 +496,14 @@ impl Render for FindFiles {
         let y = px(135.).min(size.height / 3.);
         let height = ((row * 4. + px(1.) + label * 15.) * 2. * 1.5).min(size.height - y);
         let x = ((size.width - px(preferred)) / 2.).min(size.width - width).max(px(0.));
-        let mut field =
-            SearchFieldWithExtension::new("Search").editor(self.field.clone()).field_height(f32::from(field_height)).background(bg);
+        let mut field = SearchFieldWithExtension::new("Search")
+            .editor(self.field.clone())
+            .field_height(f32::from(field_height))
+            .background(bg)
+            .extension(ActionButton::new("find-history", "expui/inline/searchHistory.svg").on_click(cx.listener(|this, _, window, cx| {
+                let field = this.field.clone();
+                jolt_editor::FindHistory::show(this, |a| &mut a.history, 0, field, window, cx);
+            })));
         for (i, (icon, active)) in [
             ("expui/inline/matchCase.svg", self.options.case_sensitive),
             ("expui/inline/exactWords.svg", self.options.whole_words),
@@ -598,7 +614,22 @@ impl Render for FindFiles {
             .child(header)
             .child(div().px(px(12.)).h(field_height).flex_none().child(field))
             .when(self.replace, |d| {
-                d.child(div().mx(px(12.)).px(px(6.)).h(row).border_1().border_color(border).child(self.replacement.clone()))
+                d.child(
+                    div()
+                        .mx(px(12.))
+                        .px(px(6.))
+                        .h(row)
+                        .border_1()
+                        .border_color(border)
+                        .flex()
+                        .child(div().flex_1().child(self.replacement.clone()))
+                        .child(ActionButton::new("replace-history", "expui/inline/searchHistory.svg").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                let field = this.replacement.clone();
+                                jolt_editor::FindHistory::show(this, |a| &mut a.history, 1, field, window, cx);
+                            },
+                        ))),
+                )
             })
             .child(scopes)
             .when(self.in_directory, |d| {
@@ -606,6 +637,7 @@ impl Render for FindFiles {
             })
             .child(div().flex_1().min_h_0().child(results))
             .child(footer)
+            .children(self.history.render(window))
     }
 }
 

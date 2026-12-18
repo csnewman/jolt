@@ -89,7 +89,8 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "$Undo" => item.enabled = editor.undo,
         "$Redo" => item.enabled = editor.redo,
         // EditorCopyPastProvider allows cutting and copying the current line too.
-        "$Copy" | "$Cut" | "$Paste" | "EditorPasteSimple" | "$Delete" | "$SelectAll" | "Find" | "Replace" | "EditorToggleCase" => {}
+        "EditorSelectWord" | "EditorUnSelectWord" | "$Copy" | "$Cut" | "$Paste" | "EditorPasteSimple" | "$Delete" | "$SelectAll"
+        | "Find" | "Replace" | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,

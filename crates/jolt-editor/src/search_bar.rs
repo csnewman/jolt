@@ -1,5 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/analysis-impl/src/com/intellij/find/impl/FindInProjectSettingsBase.java
 // - platform/lang-impl/src/com/intellij/find/EditorSearchSession.java
 // - platform/lang-impl/src/com/intellij/find/SearchReplaceComponent.java
 // - platform/lang-impl/src/com/intellij/find/SearchTextArea.java
@@ -62,7 +63,59 @@ pub enum SearchBarEvent {
     Close,
 }
 
+#[derive(Default)]
+pub struct FindHistory([Vec<String>; 2]);
+impl Global for FindHistory {}
+impl FindHistory {
+    pub fn remember(index: usize, text: String, cx: &mut App) {
+        if text.is_empty() {
+            return;
+        }
+        let items = &mut cx.default_global::<Self>().0[index];
+        items.retain(|s| s != &text);
+        items.insert(0, text);
+        items.truncate(300); // FindInProjectSettingsBase.MAX_RECENT_SIZE
+    }
+    pub fn show<V: 'static>(
+        owner: &mut V,
+        menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
+        index: usize,
+        field: Entity<TextField>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        use jolt_ui::list_popup::{ListEntry, ListItem};
+        let values = cx.default_global::<Self>().0[index].clone();
+        let mut entries: Vec<_> =
+            values.iter().enumerate().map(|(i, v)| ListEntry::Item(ListItem::new(i.to_string(), v.replace('\n', " ")))).collect();
+        if entries.is_empty() {
+            entries.push(ListEntry::Item(ListItem::new("empty", "No history").enabled(false)))
+        }
+        jolt_ui::popup_menu::ContextMenu::show_list(
+            owner,
+            menu,
+            None,
+            entries,
+            window.mouse_position(),
+            move |_, id, window, cx| {
+                if let Ok(i) = id.parse::<usize>()
+                    && let Some(value) = values.get(i)
+                {
+                    field.update(cx, |f, cx| {
+                        f.set_text(value, cx);
+                        f.select_all(cx);
+                    });
+                    TextField::focus(&field, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+}
+
 pub struct SearchBar {
+    history: jolt_ui::popup_menu::ContextMenu,
     editor: WeakEntity<Editor>,
     search: Entity<TextField>,
     replace: Entity<TextField>,
@@ -93,6 +146,7 @@ impl SearchBar {
             cx.subscribe(&replace, |_, _, _: &TextFieldEvent, cx| cx.notify()),
         ];
         Self {
+            history: Default::default(),
             editor,
             search,
             replace,
@@ -167,7 +221,15 @@ impl SearchBar {
         self.run_search(true, cx);
     }
 
+    pub(crate) fn remember(&self, cx: &mut App) {
+        FindHistory::remember(0, self.search.read(cx).text().to_owned(), cx);
+        if self.replace_mode {
+            FindHistory::remember(1, self.replace.read(cx).text().to_owned(), cx);
+        }
+    }
+
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.remember(cx);
         self.editor.update(cx, |editor, cx| editor.search_step(forward, cx)).ok();
         cx.notify();
     }
@@ -432,7 +494,13 @@ impl Render for SearchBar {
                     .rounded(px(4.))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| TextField::focus(&focus_field, window, cx)),
             );
-            field_box = field_box.child(field_button(("history", index), 9., 6., "expui/inline/searchHistory.svg", false, &colors));
+            field_box =
+                field_box.child(field_button(("history", index), 9., 6., "expui/inline/searchHistory.svg", false, &colors).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        let field = if index == 0 { this.search.clone() } else { this.replace.clone() };
+                        FindHistory::show(this, |a| &mut a.history, index, field, window, cx);
+                    }),
+                ));
             let icons_x = field_width - 6. - icons;
             field_box = field_box.child(placed(42., 8., (icons_x - 3. - 42.).max(0.), 18.).child(field.clone()));
 
@@ -574,7 +642,7 @@ impl Render for SearchBar {
                 x += button_width;
             }
         }
-        bar = bar.child(right);
+        bar = bar.child(right).children(self.history.render(window));
         bar
     }
 }
