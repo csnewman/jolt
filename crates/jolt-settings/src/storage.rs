@@ -146,8 +146,11 @@ pub fn load(cx: &mut App) {
         if let Some(value) = editor.get("roundedHighlighting").and_then(Value::as_bool) {
             settings.rounded_highlighting = value;
         }
+        let options = EditorAppearanceOptions::from_json(editor);
+        options.apply_to(&mut settings);
+        settings.sticky_lines = editor.get("stickyLines").and_then(Value::as_bool).unwrap_or(false);
         cx.set_global(settings);
-        cx.set_global(EditorAppearanceOptions::from_json(editor));
+        cx.set_global(options);
     }
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
@@ -249,7 +252,11 @@ pub fn save(cx: &App) {
     let appearance = cx.try_global::<AppearanceOptions>().cloned().unwrap_or_default();
     options.insert("appearance".into(), Value::Object(appearance.to_json()));
     let settings = EditorSettings::get(cx);
-    let mut editor = cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default().to_json();
+    let mut appearance = cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default();
+    appearance.whitespaces = settings.whitespaces;
+    appearance.indent_guides = settings.indent_guides;
+    let mut editor = appearance.to_json();
+    editor.insert("stickyLines".into(), json!(settings.sticky_lines));
     editor.insert("blinkCaret".into(), json!(settings.blink_caret));
     editor.insert("blinkPeriod".into(), json!(settings.blink_period_ms));
     editor.insert("lineNumbers".into(), json!(settings.line_numbers));

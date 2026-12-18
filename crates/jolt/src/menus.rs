@@ -32,6 +32,8 @@ const IMPLEMENTED: &[&str] = &[
     "GotoNextBookmarkInEditor",
     "GotoPreviousBookmarkInEditor",
     "ReopenClosedTab",
+    "EditorToggleShowWhitespaces",
+    "EditorToggleShowIndentLines",
     "PreviousTab",
     "NextTab",
     "SplitVertically",
@@ -178,9 +180,18 @@ fn perform(id: &str, cx: &mut App) {
             jolt_settings::open(project, cx);
         }
         // `ToggleLineNumbersAction` from the gutter's Appearance menu: the option of every editor.
-        "EditorGutterToggleGlobalLineNumbers" => {
+        "EditorToggleShowWhitespaces"
+        | "EditorToggleShowIndentLines"
+        | "EditorGutterToggleGlobalIndentLines"
+        | "EditorGutterToggleGlobalStickyLines"
+        | "EditorGutterToggleGlobalLineNumbers" => {
             let mut settings = jolt_editor::EditorSettings::get(cx);
-            settings.line_numbers = !settings.line_numbers;
+            match id {
+                "EditorToggleShowWhitespaces" => settings.whitespaces ^= true,
+                "EditorToggleShowIndentLines" | "EditorGutterToggleGlobalIndentLines" => settings.indent_guides ^= true,
+                "EditorGutterToggleGlobalStickyLines" => settings.sticky_lines ^= true,
+                _ => settings.line_numbers ^= true,
+            }
             cx.set_global(settings);
             jolt_settings::save(cx);
             cx.refresh_windows();

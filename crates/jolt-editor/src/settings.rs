@@ -15,6 +15,13 @@ pub struct EditorSettings {
     pub blink_period_ms: u64,
     /// `ARE_LINE_NUMBERS_SHOWN`.
     pub line_numbers: bool,
+    pub numeration: usize,
+    pub indent_guides: bool,
+    pub sticky_lines: bool,
+    pub whitespaces: bool,
+    pub space_regions: [bool; 4],
+    pub block_caret: bool,
+    pub full_height: bool,
     /// `IS_RIGHT_MARGIN_SHOWN` (Show hard wrap and visual guides).
     pub right_margin: bool,
     /// Rounded corners for selection and highlighting (`roundedHighlightingOption`, on with
@@ -24,7 +31,20 @@ pub struct EditorSettings {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        Self { blink_caret: true, blink_period_ms: 500, line_numbers: true, right_margin: true, rounded_highlighting: true }
+        Self {
+            blink_caret: true,
+            blink_period_ms: 500,
+            line_numbers: true,
+            numeration: 0,
+            indent_guides: true,
+            sticky_lines: false,
+            whitespaces: false,
+            space_regions: [true; 4],
+            block_caret: false,
+            full_height: false,
+            right_margin: true,
+            rounded_highlighting: true,
+        }
     }
 }
 

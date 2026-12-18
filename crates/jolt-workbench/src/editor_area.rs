@@ -489,10 +489,14 @@ impl EditorArea {
                     item.enabled = true;
                     item.icon = if line_numbers { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
-                // IntelliJ's defaults, until Jolt draws breakpoints, indent guides and sticky lines.
-                "XDebugger.Show.Breakpoints.Over.Line.Numbers"
-                | "EditorGutterToggleGlobalIndentLines"
-                | "EditorGutterToggleGlobalStickyLines" => item.icon = MenuIcon::Checked,
+                "XDebugger.Show.Breakpoints.Over.Line.Numbers" => item.icon = MenuIcon::Checked,
+                "EditorGutterToggleGlobalIndentLines" | "EditorGutterToggleGlobalStickyLines" => {
+                    let settings = jolt_editor::EditorSettings::get(cx);
+                    let checked =
+                        if item.id == "EditorGutterToggleGlobalIndentLines" { settings.indent_guides } else { settings.sticky_lines };
+                    item.enabled = true;
+                    item.icon = if checked { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                }
                 // Breadcrumbs is disabled (`ToggleBreadcrumbsSettingsAction`), its choices with it.
                 "ConfigureSoftWraps"
                 | "EditorBreadcrumbsSettings"

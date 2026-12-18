@@ -22,7 +22,7 @@ use crate::text::message;
 const APPLICATION: &str = "messages.ApplicationBundle";
 const IDE: &str = "messages.IdeBundle";
 
-/// The options Jolt's editor does not have yet, with IntelliJ's defaults.
+/// Editor appearance controls and their defaults.
 #[derive(Clone, PartialEq)]
 pub struct EditorAppearanceOptions {
     pub smooth_blink: bool,
@@ -42,6 +42,16 @@ pub struct EditorAppearanceOptions {
     pub selection_whitespaces: bool,
 }
 
+impl EditorAppearanceOptions {
+    pub(crate) fn apply_to(&self, s: &mut EditorSettings) {
+        s.indent_guides = self.indent_guides;
+        s.whitespaces = self.whitespaces;
+        s.space_regions = [self.leading_whitespaces, self.inner_whitespaces, self.trailing_whitespaces, self.selection_whitespaces];
+        s.numeration = self.line_numeration;
+        s.block_caret = self.block_caret;
+        s.full_height = self.full_line_height_caret;
+    }
+}
 impl Default for EditorAppearanceOptions {
     fn default() -> Self {
         Self {
@@ -126,7 +136,9 @@ pub struct EditorAppearancePage {
 impl EditorAppearancePage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let settings = EditorSettings::get(cx);
-        let options = cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default();
+        let mut options = cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default();
+        options.whitespaces = settings.whitespaces;
+        options.indent_guides = settings.indent_guides;
         let period = cx.new(|cx| {
             let mut field = TextField::new(cx);
             field.set_text(&settings.blink_period_ms.to_string(), cx);
@@ -183,7 +195,8 @@ impl EditorAppearancePage {
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
-        let settings = self.editor_settings(cx);
+        let mut settings = self.editor_settings(cx);
+        self.options.apply_to(&mut settings);
         cx.set_global(settings);
         cx.set_global(self.options.clone());
         cx.refresh_windows();

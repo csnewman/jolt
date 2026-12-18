@@ -9,6 +9,9 @@
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/CaretData.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorPainter.java
+// - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/indentGuide/IndentGuideRenderer.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/stickyLines/VisualStickyLines.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorMarkupModelImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorCaretPainter.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorView.java (caret metrics)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorGutterComponentImpl.java (line numbers, separator)
@@ -1977,7 +1980,8 @@ impl Frame {
         let text_area = text.bounds;
         let line_height = self.metrics.line_height_px();
         let embedded = self.embedded.is_some();
-        let line_numbers = EditorSettings::get(cx).line_numbers && !embedded;
+        let settings = EditorSettings::get(cx);
+        let line_numbers = settings.line_numbers && !embedded;
         let line_top = |line: usize| bounds.origin.y + line_height * line as f32 - self.scroll.y;
         let text_x = text_area.origin.x - self.scroll.x;
 
@@ -2069,7 +2073,13 @@ impl Frame {
         let number_right = bounds.origin.x + px(gutter.line_numbers_x + gutter.line_numbers_width);
         for line in (first..last).filter(|_| line_numbers) {
             let Some(number) = self.projection.as_ref().map_or(Some(line), |p| p.number(line)) else { continue };
-            let text: SharedString = (number + 1).to_string().into();
+            let text: SharedString = match settings.numeration {
+                1 => number.abs_diff(caret_logical),
+                2 if number != caret_logical => number.abs_diff(caret_logical),
+                _ => number + 1,
+            }
+            .to_string()
+            .into();
             let color = match self.colors.line_number_on_caret_row {
                 Some(color) if number == caret_logical => color,
                 _ => self.colors.line_numbers,
@@ -2091,6 +2101,61 @@ impl Frame {
                 let shaped = self.shape(display.text.clone().into(), self.font_size, self.colors.text, window);
                 let x = text_x + display.x;
                 widest = widest.max(display.x + shaped.width);
+                if !embedded && (settings.indent_guides || settings.whitespaces) {
+                    let source =
+                        self.document.line_slice(line, display.first_column, display.first_column + display.starts.len().saturating_sub(1));
+                    let leading = source.chars().take_while(|c| c.is_whitespace()).count();
+                    let trailing = source.trim_end().chars().count();
+                    let mut visual = 0;
+                    for (i, ch) in source.chars().enumerate() {
+                        if !settings.whitespaces && i >= leading {
+                            break;
+                        }
+                        if !matches!(ch, ' ' | '\t') {
+                            continue;
+                        }
+                        let col = display.first_column + i;
+                        let start = x + display.x_for_column(col, &shaped, &self.metrics);
+                        let end = x + display.x_for_column(col + 1, &shaped, &self.metrics);
+                        let top = line_top(line);
+                        if settings.indent_guides
+                            && display.first_column == 0
+                            && i < leading
+                            && visual > 0
+                            && visual % TAB_SIZE == 0
+                            && let Some(color) = cx.theme().scheme_color("INDENT_GUIDE")
+                        {
+                            window.paint_quad(fill(Bounds::new(point(start, top), size(px(1.), line_height)), color));
+                        }
+                        visual = crate::line_actions::advance(visual, ch);
+                        let pos = Position { line, column: col };
+                        let selected = self.selection.is_some_and(|(a, b)| a <= pos && pos < b);
+                        let region = if i >= trailing {
+                            2
+                        } else if i < leading {
+                            0
+                        } else {
+                            1
+                        };
+                        if settings.whitespaces
+                            && (settings.space_regions[region] || selected && settings.space_regions[3])
+                            && let Some(color) = cx.theme().scheme_color("WHITESPACES")
+                        {
+                            // EditorPainter.drawWhitespaces centres each dot on the actual character advance.
+                            let mid = top + line_height / 2.;
+                            if ch == ' ' {
+                                window.paint_quad(fill(
+                                    Bounds::new(point(((start + end) / 2.).floor(), mid.floor()), size(px(1.), px(1.))),
+                                    color,
+                                ));
+                            } else {
+                                let arrow = self.shape("→".into(), self.font_size, color, window);
+                                let x = end - px(self.metrics.space_width / 4.) - arrow.width;
+                                arrow.paint(point(x, top), line_height, TextAlign::Left, None, window, cx).ok();
+                            }
+                        }
+                    }
+                }
                 let baseline = f32::from(line_top(line)) as i32 + self.metrics.ascent;
                 let origin = point(x, text_metrics.top_for_baseline(baseline));
                 shaped.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
@@ -2141,13 +2206,14 @@ impl Frame {
         // covers antialiased pixels; in Islands its ends rounded (`CARET_DIRECTION_MARK_SIZE` at
         // most, half its width), quadratic curves filled with antialiasing.
         for (line, mut x) in carets {
-            let width = self.caret_width;
+            let width = if settings.block_caret && !embedded { self.metrics.space_width } else { self.caret_width };
             if x > text_area.origin.x && width > 1. {
                 x -= px(1. / window.scale_factor());
             }
             let top_overhang = text_metrics.height - self.metrics.line_height + self.metrics.descent - text_metrics.descent;
-            let y = line_top(line) - px(top_overhang as f32);
-            let height = text_metrics.height as f32;
+            let full = settings.full_height && !embedded;
+            let y = if full { line_top(line) } else { line_top(line) - px(top_overhang as f32) };
+            let height = if full { f32::from(line_height) } else { text_metrics.height as f32 };
             let radius = if cx.theme().is_islands() { (width / 2.).min(CARET_DIRECTION_MARK_SIZE) } else { 0. };
             let (x, y) = (f32::from(x), f32::from(y));
             let path = [
@@ -2168,6 +2234,50 @@ impl Frame {
             });
         }
 
+        if !embedded {
+            // Search hits in the wide stripe column, including matches outside the viewport.
+            if let Some(color) = self.colors.search_result_frame.or(self.colors.search_result) {
+                let extent = bounds.size.height.min(line_height * self.document.line_count() as f32);
+                let mut previous = None;
+                for (a, _) in &self.matches {
+                    let y = (extent * (a.line as f32 / self.document.line_count() as f32)).floor();
+                    if previous == Some(y) {
+                        continue;
+                    }
+                    previous = Some(y);
+                    window.paint_quad(fill(
+                        Bounds::new(point(bounds.right() - error_stripe::WIDTH, bounds.top() + y), size(error_stripe::WIDTH, px(1.))),
+                        color,
+                    ));
+                }
+            }
+            if settings.sticky_lines && first > 0 && first < self.document.line_count() && self.projection.is_none() {
+                let lines = sticky_parents(&self.document, first);
+                let bg = cx
+                    .theme()
+                    .scheme_color("STICKY_LINES_BACKGROUND")
+                    .unwrap_or_else(|| jolt_ui::current_theme::editor::background(cx.theme()));
+                for (row, line) in lines.into_iter().enumerate() {
+                    let top = bounds.top() + line_height * row as f32;
+                    window.paint_quad(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), bg));
+                    let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
+                    let shaped = self.shape(display.text.into(), self.font_size, self.colors.text, window);
+                    let base = f32::from(top) as i32 + self.metrics.ascent;
+                    window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+                        shaped
+                            .paint(
+                                point(text_x + display.x, text_metrics.top_for_baseline(base)),
+                                text_metrics.line_height(),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .ok();
+                    });
+                }
+            }
+        }
         // The widest line seen so far: measuring every line of a giant file is not affordable.
         if self.projection.is_some() && bounds.size.width != self.painted.get().0.size.width {
             window.refresh();
@@ -2545,4 +2655,35 @@ impl EntityInputHandler for Editor {
         let position = self.position_at(point, window, cx);
         Some(self.document.char_to_utf16(self.char_index(position)))
     }
+}
+
+// VisualStickyLines uses language-provided scopes. Plain text uses indentation
+// ancestors, capped at EditorSettingsExternalizable.STICKY_LINES_LIMIT.
+fn sticky_parents(doc: &Document, first: usize) -> Vec<usize> {
+    let mut out = vec![];
+    let indent = |line: usize| {
+        let s = doc.line(line);
+        let body = s.trim_start();
+        (!body.is_empty()).then(|| crate::line_actions::visual_column(&s[..s.len() - body.len()]))
+    };
+    let mut level = indent(first).unwrap_or_default();
+    for i in (0..first).rev() {
+        if level == 0 || out.len() == 5 {
+            break;
+        }
+        if let Some(parent) = indent(i)
+            && parent < level
+        {
+            out.push(i);
+            level = parent;
+        }
+    }
+    out.reverse();
+    out
+}
+#[test]
+fn plain_text_sticky_scopes_skip_blank_lines() {
+    let doc = Document::from_text("outer\n    middle\n\n        child\nend");
+    assert_eq!(sticky_parents(&doc, 3), [0, 1]);
+    assert!(sticky_parents(&doc, 4).is_empty());
 }
