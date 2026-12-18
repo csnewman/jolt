@@ -1,11 +1,16 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ide/util/treeView/NodeRenderer.java (the node's text and location)
 // - platform/editor-ui-api/src/com/intellij/ide/projectView/PresentationData.kt (the location prefix)
 // - platform/platform-impl/src/com/intellij/openapi/fileTypes/impl/FileTypeManagerImpl.java (ignored names)
+// - platform/lang-impl/src/com/intellij/ide/projectView/impl/AbstractProjectViewPane.java
+// - platform/lang-impl/src/com/intellij/ide/projectView/actions/SelectFileAction.kt
+// - platform/lang-impl/src/com/intellij/ide/projectView/actions/ExpandRecursivelyAction.kt
+// - platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java
 
 //! The Project tool window: a tree of the project's files.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
@@ -27,6 +32,7 @@ pub struct ShowContextMenu {
 pub struct ProjectView {
     root: PathBuf,
     tree: Entity<Tree<PathBuf>>,
+    expansion: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<OpenFile> for ProjectView {}
@@ -60,12 +66,13 @@ impl ProjectView {
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
             TreeEvent::Activated(path) => cx.emit(OpenFile(path.clone())),
             TreeEvent::ContextMenu { id, position } => cx.emit(ShowContextMenu { path: id.clone(), position: *position }),
-            TreeEvent::SelectionChanged(_) | TreeEvent::Opened(_) => {}
+            TreeEvent::SelectionChanged(_) => cx.notify(),
+            TreeEvent::Opened(_) => {}
         })
         .detach();
         // Files take their status's color as version control refreshes (`FileStatusListener`).
         cx.observe_global::<crate::commit_view::FileStatuses>(|this, cx| this.tree.update(cx, |_, cx| cx.notify())).detach();
-        let view = Self { root: root.clone(), tree };
+        let view = Self { root: root.clone(), tree, expansion: None };
         view.tree.update(cx, |tree, cx| {
             tree.expand_all_of([root.clone()], cx);
             tree.select(Some(root.clone()), cx);
@@ -85,13 +92,52 @@ impl ProjectView {
         self.tree.read(cx).popup_location()
     }
 
+    pub fn selected<'a>(&self, cx: &'a App) -> Option<&'a Path> {
+        self.tree.read(cx).selected().map(PathBuf::as_path)
+    }
+
+    pub fn collapse(&mut self, cx: &mut Context<Self>) {
+        self.expansion = None;
+        self.tree.update(cx, |tree, cx| tree.collapse_to_top(cx));
+        self.rebuild(cx);
+    }
+
+    /// DefaultTreeExpander.expandSelected and TreeUtil.promiseExpandRecursively
+    /// visit the selected subtree on a background thread. Keep sibling state.
+    pub fn expand_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(anchor) = self.selected(cx).map(Path::to_owned) else { return };
+        let mut expanded = self.tree.read(cx).expanded().clone();
+        let root = self.root.clone();
+        self.expansion = Some(cx.spawn(async move |this, cx| {
+            let (expanded, roots) = cx
+                .background_spawn(async move {
+                    let roots = vec![build_node(root, true, &mut expanded, Some(&anchor))];
+                    (expanded, roots)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.tree.update(cx, |tree, cx| {
+                    tree.set_expanded_set(expanded, cx);
+                    tree.set_roots(roots, cx);
+                });
+            })
+            .ok();
+        }));
+    }
+
     /// Reads the folders again and selects `path`, its folders expanded (`ProjectView.selectPsiElement`).
     pub fn select(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !path.starts_with(&self.root) {
+            return;
+        }
         let folders: Vec<PathBuf> =
             path.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.root)).map(Path::to_path_buf).collect();
         self.tree.update(cx, |tree, cx| tree.expand_all_of(folders, cx));
         self.rebuild(cx);
-        self.tree.update(cx, |tree, cx| tree.select(Some(path.to_path_buf()), cx));
+        self.tree.update(cx, |tree, cx| {
+            tree.select(Some(path.to_path_buf()), cx);
+            tree.reveal_selection(false)
+        });
     }
 
     /// Reads the folders again (`ProjectView.refresh`).
@@ -101,23 +147,31 @@ impl ProjectView {
 
     /// The tree's structure: the project's folder, and the children of the expanded folders.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        fn node(path: &Path, is_dir: bool, expanded: &std::collections::HashSet<PathBuf>) -> TreeNode<PathBuf> {
-            if !is_dir {
-                return TreeNode::leaf(path.to_path_buf());
-            }
-            let children = if expanded.contains(path) {
-                list_dir(path).into_iter().map(|(child, is_dir)| node(&child, is_dir, expanded)).collect()
-            } else {
-                Vec::new()
-            };
-            TreeNode::branch(path.to_path_buf(), children)
-        }
-        let root = self.root.clone();
+        self.expansion = None;
         self.tree.update(cx, |tree, cx| {
-            let roots = vec![node(&root, true, tree.expanded())];
+            let roots = vec![build_node(self.root.clone(), true, &mut tree.expanded().clone(), None)];
             tree.set_roots(roots, cx);
         });
     }
+}
+
+fn build_node(path: PathBuf, dir: bool, expanded: &mut HashSet<PathBuf>, anchor: Option<&Path>) -> TreeNode<PathBuf> {
+    if !dir {
+        return TreeNode::leaf(path);
+    }
+    // Do not follow symlink cycles during recursive expansion. An explicit
+    // selection of a symlink can still reveal its immediate contents.
+    if let Some(a) = anchor
+        && (path == a || path.starts_with(a) && !path.is_symlink())
+    {
+        expanded.insert(path.clone());
+    }
+    let children = if expanded.contains(&path) {
+        list_dir(&path).into_iter().map(|(p, d)| build_node(p, d, expanded, anchor)).collect()
+    } else {
+        vec![]
+    };
+    TreeNode::branch(path, children)
 }
 
 impl Render for ProjectView {
@@ -257,6 +311,20 @@ pub fn file_icon(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expand_only_selected_subtree() {
+        let root = std::env::temp_dir().join(format!("jolt-expand-{}", std::process::id()));
+        let selected = root.join("src");
+        std::fs::create_dir_all(selected.join("nested")).unwrap();
+        std::fs::create_dir(root.join("other")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, selected.join("cycle")).unwrap();
+        let mut state = HashSet::from([root.clone()]);
+        build_node(root.clone(), true, &mut state, Some(&selected));
+        assert_eq!(state, HashSet::from([root.clone(), selected.clone(), selected.join("nested")]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn ignores_default_patterns() {

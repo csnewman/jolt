@@ -4,6 +4,8 @@
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java (control and renderer offsets)
 // - platform/platform-api/src/com/intellij/ui/treeStructure/Tree.java (selection on right click)
 // - platform/util/ui/src/com/intellij/ui/SmartExpander.java
+// - platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java
+// - platform/platform-api/src/com/intellij/ide/DefaultTreeExpander.kt
 
 //! A tree (`JTree` as IntelliJ's `Tree` sets it up): rows of nodes with their depth, an expand
 //! control before the expandable ones, a selection, the keyboard, a scroll bar over it, and a
@@ -558,6 +560,31 @@ impl<T: TreeId> Tree<T> {
         self.expanded.clear();
         self.rebuild_rows();
         cx.notify();
+    }
+
+    /// TreeUtil.collapseAll(strict=false, keepSelectionLevel=1). With a single
+    /// top-level node, keep it open and normalize the selection to its first child level.
+    pub fn collapse_to_top(&mut self, cx: &mut Context<Self>) {
+        if self.rows.len() <= 1 {
+            return;
+        }
+        let keep_root = self.roots.len() == 1;
+        let level = if keep_root { 2 } else { 1 };
+        let selected = self.selected_index().and_then(|i| self.rows[..=i].iter().rev().find(|r| r.depth <= level)).map(|r| r.id.clone());
+        self.expanded.clear();
+        if keep_root {
+            self.expanded.insert(self.roots[0].id.clone());
+        }
+        self.rebuild_rows();
+        self.select(selected, cx);
+        self.reveal_selection(true);
+        cx.notify();
+    }
+
+    pub fn reveal_selection(&self, center: bool) {
+        if let Some(index) = self.selected_index() {
+            self.scroll_handle.scroll_to_item(index, if center { ScrollStrategy::Center } else { ScrollStrategy::Nearest });
+        }
     }
 
     pub fn selected(&self) -> Option<&T> {

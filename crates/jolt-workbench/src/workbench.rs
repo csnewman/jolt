@@ -113,6 +113,7 @@ impl Workbench {
         let project_name: SharedString =
             root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()).into();
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), cx));
+        cx.observe(&project_view, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
@@ -2383,9 +2384,30 @@ impl Workbench {
                     .when(is_project, |d| {
                         d.child(ActionButton::new("project-new", general::ADD).dropdown(true))
                             .child(toolbar_separator(theme))
-                            .child(ActionButton::new("project-locate", general::LOCATE))
-                            .child(ActionButton::new("project-expand", general::EXPAND_ALL))
-                            .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL))
+                            .child(
+                                ActionButton::new("project-locate", general::LOCATE)
+                                    .disabled(self.editors.read(cx).active_path().is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(path) = this.editors.read(cx).active_path().map(Path::to_owned) {
+                                            this.project_view.update(cx, |view, cx| view.select(&path, cx));
+                                            this.activate(layout::PROJECT, window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                ActionButton::new("project-expand", general::EXPAND_ALL)
+                                    .disabled(self.project_view.read(cx).selected(cx).is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.activate(layout::PROJECT, window, cx);
+                                        this.project_view.update(cx, |view, cx| view.expand_selected(cx))
+                                    })),
+                            )
+                            .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.activate(layout::PROJECT, window, cx);
+                                    this.project_view.update(cx, |view, cx| view.collapse(cx))
+                                },
+                            )))
                     })
                     .child(ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL))
                     .child(
