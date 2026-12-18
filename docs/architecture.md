@@ -90,6 +90,9 @@ See [deferred features](deferred.md) for work intentionally left out of these mi
 
 ## Testing the UI
 
+See [visual parity checks](visual-parity.md) for paired GPU screenshots,
+component differences, animation samples and regression baselines.
+
 Build with the `debug-port` feature and set `JOLT_DEBUG_SOCKET` to a socket path to control a running
 Jolt: `cargo run -p jolt --features debug-port` with `JOLT_DEBUG_SOCKET=/tmp/jolt.sock`. The port takes
 one command per line (`move`, `down`, `up`, `click`, `scroll`, `key`, `capture PATH`, `size`; see
