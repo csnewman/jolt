@@ -95,6 +95,11 @@ pub(crate) fn project_view_menu(context: &FileContext, cx: &App) -> Vec<MenuEntr
     present(ActionGroups::entries("ProjectViewPopupMenu", cx), &|item| present_project_view(item, context, &new_group, &git_group))
 }
 
+pub(crate) fn new_items(context: &FileContext, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
+    let items = present(ActionGroups::entries("NewGroup", cx), &|item| present_project_view(item, context, &[], &[]) && item.enabled);
+    jolt_ui::list_popup::from_menu(items)
+}
+
 fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &[MenuEntry], git_group: &[MenuEntry]) -> bool {
     let file = context.is_file();
     let extension = context.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -104,11 +109,19 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "New".into();
             item.submenu = Some(new_group.to_vec());
         }
-        "NewFile" => item.enabled = true,
+        "NewFile" => {
+            item.enabled = true;
+            item.icon = MenuIcon::Path(jolt_ui::icons::file_types::TEXT.into())
+        }
         // `action.NewScratchFile.text.with.new`, and `CreateDirectoryOrPackageAction` outside
         // source roots.
-        "NewScratchFile" => item.text = "New Scratch File".into(),
+        "NewScratchFile" => {
+            item.text = "New Scratch File".into();
+            item.enabled = true;
+            item.icon = MenuIcon::Path(jolt_ui::icons::file_types::TEXT.into())
+        }
         "NewDir" => {
+            item.icon = MenuIcon::Path(jolt_ui::icons::nodes::FOLDER.into());
             item.text = "Directory".into();
             item.enabled = true;
         }

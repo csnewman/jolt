@@ -1,6 +1,8 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ui/popup/list/ListPopupImpl.java
+// - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ToolWindowContentUi.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/PopupListElementRenderer.java
 // - platform/platform-api/src/com/intellij/openapi/ui/popup/util/PopupUtil.java (configListRendererFixedHeight)
 // - platform/util/ui/src/com/intellij/ui/TitlePanel.java
@@ -12,8 +14,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
+    App, AppContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 
 use crate::popup_menu::{fit, popup_frame};
@@ -201,6 +203,9 @@ pub enum ListPopupEvent {
 /// How a list popup looks where its owner sets it: its least width and its list's background.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ListStyle {
+    pub initial: Option<&'static str>,
+    pub empty_action: Option<(&'static str, &'static str, &'static str)>,
+    pub search_hint: Option<&'static str>,
     pub min_width: f32,
     pub background: Option<gpui::Hsla>,
     /// Where its bottom goes when it doesn't fit below its position.
@@ -246,6 +251,7 @@ impl ListStyle {
 }
 
 pub struct ListPopup {
+    search: Option<gpui::Entity<crate::text_field::TextField>>,
     style: ListStyle,
     title: Option<SharedString>,
     entries: Vec<ListEntry>,
@@ -260,8 +266,8 @@ pub struct ListPopup {
 impl EventEmitter<ListPopupEvent> for ListPopup {}
 
 impl Focusable for ListPopup {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.as_ref().map_or_else(|| self.focus_handle.clone(), |field| field.focus_handle(cx))
     }
 }
 
@@ -269,12 +275,72 @@ impl ListPopup {
     pub fn new(title: Option<SharedString>, entries: Vec<ListEntry>, position: Point<Pixels>, cx: &mut Context<Self>) -> Self {
         let entries = tidy(entries);
         let selected = entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.enabled));
-        Self { style: ListStyle::default(), title, entries, selected, on_select: None, position, focus_handle: cx.focus_handle() }
+        Self {
+            search: None,
+            style: ListStyle::default(),
+            title,
+            entries,
+            selected,
+            on_select: None,
+            position,
+            focus_handle: cx.focus_handle(),
+        }
     }
 
     pub fn with_style(mut self, style: ListStyle) -> Self {
         self.style = style;
+        if let Some(id) = style.initial {
+            self = self.with_selected(id)
+        }
         self
+    }
+
+    /// AbstractPopup.setSpeedSearchAlwaysShown: a focusable filter over the list.
+    pub(crate) fn searchable(mut self, hint: &str, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| {
+            let mut field = crate::text_field::TextField::new(cx);
+            field.set_placeholder(hint.to_owned());
+            field
+        });
+        let entries = self.entries.clone();
+        cx.subscribe(&field, move |this, field, _, cx| {
+            let query = field.read(cx).text();
+            let matcher = crate::name_matcher::build_matcher(&format!("*{query}"), crate::name_matcher::MatchingMode::IgnoreCase);
+            this.entries = trim_separators(
+                entries
+                    .iter()
+                    .filter(|e| match e {
+                        ListEntry::Item(i) => query.is_empty() || matcher.matches(&i.text),
+                        _ => true,
+                    })
+                    .cloned()
+                    .collect(),
+            );
+            if this.entries.is_empty()
+                && let Some((message, id, label)) = this.style.empty_action
+            {
+                this.entries = vec![ListEntry::Item(ListItem::new("", message).enabled(false)), ListEntry::Item(ListItem::new(id, label))];
+            }
+            this.selected = this.entries.iter().position(|e| matches!(e,ListEntry::Item(i) if i.enabled));
+            cx.notify();
+        })
+        .detach();
+        self.search = Some(field);
+        self
+    }
+
+    fn search_action(&mut self, action: &crate::PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+        match action.id.as_ref() {
+            "EditorDown" => self.step(true, cx),
+            "EditorUp" => self.step(false, cx),
+            "EditorEnter" => {
+                if let Some(i) = self.selected {
+                    self.choose(i, cx)
+                }
+            }
+            "EditorEscape" => cx.emit(ListPopupEvent::Dismissed),
+            _ => cx.propagate(),
+        }
     }
 
     /// The item `id` selected first, where it can be (`preselectAction`).
@@ -492,8 +558,29 @@ impl ListPopup {
         let title = self.title.as_ref().map_or(0., |title| TitlePanel::new(title.clone(), false).preferred_width(window, cx));
         let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
         let list: f32 = (0..self.entries.len()).map(|index| self.entry_height(index, cx)).sum();
-        gpui::size(rows.max(title).max(self.style.min_width).ceil(), header + list + BOTTOM_INSET)
+        let (filter, height) = if self.search.is_some() {
+            {
+                let (outer, input, height) = search_geometry(cx);
+                (
+                    crate::search_field::field_preferred_width(window, cx) + f32::from(outer.left + outer.right + input.left + input.right),
+                    height,
+                )
+            }
+        } else {
+            (0., 0.)
+        };
+        gpui::size(rows.max(title).max(filter).max(self.style.min_width).ceil(), header + list + BOTTOM_INSET + height)
     }
+}
+
+// AbstractPopup.customizeSearchFieldLook: outside border, bottom rule and input insets.
+fn search_geometry(cx: &App) -> (gpui::Edges<Pixels>, gpui::Edges<Pixels>, f32) {
+    let t = cx.theme();
+    let outside = t.insets("Popup.SearchField.borderInsets", jolt_theme::Insets::new(4, 12, 4, 12));
+    let input = t.insets("Popup.SearchField.inputInsets", jolt_theme::Insets::new(4, 8, 8, 2));
+    let line = FontMetrics::new(&t.ui_font_family, t.ui_font_size, FontWeight::NORMAL, cx).line_height();
+    let height = outside.top + outside.bottom + input.top + input.bottom + line.max(px(ICON_SIZE)) + px(1.);
+    (outside, input, f32::from(height))
 }
 
 impl Render for ListPopup {
@@ -691,7 +778,27 @@ impl Render for ListPopup {
                 .into_any_element();
         }
         let (frame, border) = popup_frame(background, cx);
+        let filter = self.search.clone().map(|field| {
+            let (outer, input, height) = search_geometry(cx);
+            let search = crate::field_extensions::Extension::search(false);
+            div().w_full().h(px(height)).pt(outer.top).pb(outer.bottom).pl(outer.left).pr(outer.right).child(
+                div()
+                    .size_full()
+                    .border_b_1()
+                    .border_color(separator)
+                    .flex()
+                    .items_center()
+                    .pt(input.top)
+                    .pb(input.bottom)
+                    .pl(input.left)
+                    .pr(input.right)
+                    .child(icon(search.icon.unwrap()))
+                    .gap(px(search.gap + search.after_icon_offset))
+                    .child(div().flex_1().min_w_0().h_full().child(field)),
+            )
+        });
         div()
+            .when(self.search.is_some(), |d| d.on_action(cx.listener(Self::search_action)))
             .track_focus(&self.focus_handle)
             .key_context("ListPopup")
             .on_key_down(cx.listener(Self::on_key_down))
@@ -705,8 +812,8 @@ impl Render for ListPopup {
                             .mt(px(-border))
                             .w(px(width))
                             .when_some(header, |list, header| list.child(header))
-                            .when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET)))
-                            .children(rows),
+                            .children(filter)
+                            .child(div().when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET))).children(rows)),
                     ),
                 ),
             )

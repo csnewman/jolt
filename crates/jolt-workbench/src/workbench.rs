@@ -1,5 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/ide/actions/NewElementAction.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ComboContentLayout.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ContentComboLabel.java
 // - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowPane.kt (the layout)
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsUICustomization.kt
 
@@ -1480,6 +1483,28 @@ impl Workbench {
         cx.notify();
     }
 
+    /// NewElementAction.ProjectViewPopupHandler uses the tree selection as its context.
+    fn project_new(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.project_view.read(cx).selected(cx).unwrap_or(&self.root);
+        let context = FileContext::read(path, false, crate::VcsSettings::get(cx).staging_area);
+        let items = context_menus::new_items(&context, cx);
+        self.activate(layout::PROJECT, window, cx);
+        jolt_ui::popup_menu::ContextMenu::show_list_styled(
+            self,
+            |this| &mut this.context_menu,
+            items,
+            bounds.bottom_left(),
+            jolt_ui::list_popup::ListStyle {
+                search_hint: Some("Search file type"),
+                empty_action: Some(("File type not found.", "NewFile", "Create new file with any extension")),
+                ..Default::default()
+            },
+            move |this, id, window, cx| this.perform_on_file(&id, &context, window, cx),
+            window,
+            cx,
+        );
+    }
+
     /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
     /// on that file.
     fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1735,6 +1760,10 @@ impl Workbench {
             }
             // `CreateFileAction` and `CreateDirectoryOrPackageAction`: a name, then the new file
             // (opened) or folder, in the selected folder or the selected file's.
+            "NewScratchFile" => match crate::editor_actions::create_scratch(Path::new("scratch.txt"), "") {
+                Ok(path) => self.open_file(path, window, cx),
+                Err(e) => log::error!("cannot create scratch file: {e}"),
+            },
             "NewFile" | "NewDir" => {
                 let directory = if context.is_directory {
                     context.path.clone()
@@ -2382,32 +2411,35 @@ impl Workbench {
                     // A hidden toolbar leaves the layout, giving the title the whole header.
                     .when(!icons_visible, |d| d.hidden())
                     .when(is_project, |d| {
-                        d.child(ActionButton::new("project-new", general::ADD).dropdown(true))
-                            .child(toolbar_separator(theme))
-                            .child(
-                                ActionButton::new("project-locate", general::LOCATE)
-                                    .disabled(self.editors.read(cx).active_path().is_none())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(path) = this.editors.read(cx).active_path().map(Path::to_owned) {
-                                            this.project_view.update(cx, |view, cx| view.select(&path, cx));
-                                            this.activate(layout::PROJECT, window, cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                ActionButton::new("project-expand", general::EXPAND_ALL)
-                                    .disabled(self.project_view.read(cx).selected(cx).is_none())
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                        d.child(jolt_ui::with_bounds(
+                            div().flex_none().child(ActionButton::new("project-new", general::ADD).dropdown(true)),
+                            cx.listener(|this, bounds, window, cx| this.project_new(*bounds, window, cx)),
+                        ))
+                        .child(toolbar_separator(theme))
+                        .child(
+                            ActionButton::new("project-locate", general::LOCATE)
+                                .disabled(self.editors.read(cx).active_path().is_none())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(path) = this.editors.read(cx).active_path().map(|path| this.root.join(path)) {
+                                        this.project_view.update(cx, |view, cx| view.select(&path, cx));
                                         this.activate(layout::PROJECT, window, cx);
-                                        this.project_view.update(cx, |view, cx| view.expand_selected(cx))
-                                    })),
-                            )
-                            .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL).on_click(cx.listener(
-                                |this, _, window, cx| {
+                                    }
+                                })),
+                        )
+                        .child(
+                            ActionButton::new("project-expand", general::EXPAND_ALL)
+                                .disabled(self.project_view.read(cx).selected(cx).is_none())
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.activate(layout::PROJECT, window, cx);
-                                    this.project_view.update(cx, |view, cx| view.collapse(cx))
-                                },
-                            )))
+                                    this.project_view.update(cx, |view, cx| view.expand_selected(cx))
+                                })),
+                        )
+                        .child(ActionButton::new("project-collapse", general::COLLAPSE_ALL).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.activate(layout::PROJECT, window, cx);
+                                this.project_view.update(cx, |view, cx| view.collapse(cx))
+                            }),
+                        ))
                     })
                     .child(ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL))
                     .child(

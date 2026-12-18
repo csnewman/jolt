@@ -92,13 +92,8 @@ pub type WidgetClick = std::rc::Rc<dyn Fn(ToolbarWidget, gpui::Bounds<Pixels>, &
 
 /// `element` with its bounds kept as it paints, clicked through `on_click`.
 fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div {
-    let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
-    let painted = bounds.clone();
     let click = on_click.clone();
-    element
-        .relative()
-        .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-        .on_mouse_up(MouseButton::Left, move |_, window, cx| click(widget, bounds.get(), window, cx))
+    jolt_ui::with_bounds(element, move |bounds, window, cx| click(widget, *bounds, window, cx))
 }
 
 pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, cx: &App) -> impl IntoElement + use<> {

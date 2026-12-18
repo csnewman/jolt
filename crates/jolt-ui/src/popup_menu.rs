@@ -648,7 +648,10 @@ impl ContextMenu {
         cx: &mut Context<V>,
     ) {
         use crate::list_popup::{ListPopup, ListPopupEvent};
-        let popup = cx.new(|cx| ListPopup::new(title, entries, position, cx).with_style(style));
+        let popup = cx.new(|cx| {
+            let list = ListPopup::new(title, entries, position, cx).with_style(style);
+            if let Some(hint) = style.search_hint { list.searchable(hint, cx) } else { list }
+        });
         let subscription = cx.subscribe_in(&popup, window, move |view, _, event, window, cx| {
             let chosen = match event {
                 ListPopupEvent::Chosen(id) => Some(id.clone()),

@@ -51,7 +51,7 @@ pub mod uniform_list;
 pub mod validation_popup;
 pub mod wrapped_text;
 
-pub use action_button::{ActionButton, ActionButtonWithText};
+pub use action_button::{ActionButton, ActionButtonWithText, with_bounds};
 
 /// Runs the IntelliJ action with this id (from a menu or the keymap). The focused component gets
 /// it first and handles the ids it implements.
