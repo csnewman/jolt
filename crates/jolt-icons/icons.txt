@@ -55,6 +55,8 @@ platform/icons/src/expui/nodes/excludeRoot.svg
 
 # File types
 platform/icons/src/expui/fileTypes/text.svg
+platform/icons/src/expui/fileTypes/scratches.svg
+platform/icons/src/expui/fileTypes/scratch.svg
 platform/icons/src/expui/fileTypes/unknown.svg
 platform/icons/src/expui/fileTypes/anyType.svg
 platform/icons/src/expui/fileTypes/json.svg

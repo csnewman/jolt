@@ -17,6 +17,9 @@ impl ProjectView {
                 "ProjectView.OpenDirectoriesWithSingleClick" => self.single_dirs,
                 "ProjectView.AutoscrollFromSource" => self.follow,
                 "ProjectView.FoldersAlwaysOnTop" => self.folders_first(),
+                "ProjectView.ShowScratchesAndConsoles" if self.pane() == Pane::Project => !self.model.hide_scratches,
+                "ProjectView.CompactDirectories" => self.model.compact,
+                "ViewInplaceComments" => self.model.details,
                 "ProjectView.ShowExcludedFiles" => self.show_excluded(),
                 "ProjectView.SortByName" => self.sort() == Sort::Name,
                 "ProjectView.SortByType" => self.sort() == Sort::Type,
@@ -66,6 +69,21 @@ impl ProjectView {
                 }
             }
             "ProjectView.FoldersAlwaysOnTop" => self.model.mix_folders = !self.model.mix_folders,
+            "ProjectView.ShowScratchesAndConsoles" => {
+                self.model.hide_scratches = !self.model.hide_scratches;
+                self.save_presentation();
+            }
+            "ProjectView.CompactDirectories" => {
+                self.model.compact = !self.model.compact;
+                self.save_presentation();
+            }
+            "ViewInplaceComments" => {
+                let mut settings = cx.try_global::<jolt_settings::TreePresentation>().cloned().unwrap_or_default();
+                settings.file_details = !settings.file_details;
+                cx.set_global(settings);
+                jolt_settings::save(cx);
+                return;
+            }
             "ProjectView.ShowExcludedFiles" => self.model.hide_excluded = !self.model.hide_excluded,
             "ProjectView.SortByName" => self.model.sort = Sort::Name,
             "ProjectView.SortByType" => self.model.sort = Sort::Type,

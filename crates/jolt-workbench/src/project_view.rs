@@ -13,6 +13,12 @@
 //! The Project tool window: a tree of the project's files.
 
 mod options;
+mod presentation;
+use presentation::Presentation;
+
+fn scratch_dir() -> Option<PathBuf> {
+    jolt_settings::config_dir().map(|p| p.join("scratches"))
+}
 mod scope;
 use scope::Model;
 pub(crate) use scope::{Pane, Sort};
@@ -44,6 +50,7 @@ pub struct ShowContextMenu {
 pub struct ProjectView {
     root: PathBuf,
     model: Model,
+    rows: std::rc::Rc<std::cell::RefCell<Presentation>>,
     states: HashMap<Pane, (HashSet<PathBuf>, Option<PathBuf>)>,
     follow: bool,
     single_files: bool,
@@ -67,19 +74,27 @@ impl ProjectView {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
         let location: gpui::SharedString = format!(" \u{2009}{}", display_location(&root)).into();
+        let rows = std::rc::Rc::new(std::cell::RefCell::new(Presentation::default()));
         let renderer = {
+            let rows = rows.clone();
             let (root, location) = (root.clone(), location.clone());
             move |row: &jolt_ui::tree::TreeRow<PathBuf>, state: jolt_ui::tree::CellState, _: &mut Window, cx: &mut App| {
-                project_cell(row, &root, &location, state.row_height, cx).into_any_element()
+                project_cell(row, &root, &location, state.row_height, &rows.borrow(), cx).into_any_element()
             }
         };
         let layout = TreeLayout::from_theme(cx);
         let tree = cx.new(|cx| {
             let mut tree = Tree::new(layout, renderer, cx);
             tree.cache_row_width();
-            tree.set_search_text(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            let names = rows.clone();
+            tree.set_search_text(move |p| names.borrow().name(p));
+            let nesting = rows.clone();
+            tree.set_actionable_branches(move |p| nesting.borrow().files_with_children.contains(p));
+            let rows = rows.clone();
             let root = root.clone();
-            tree.set_cell_width(move |row, window, cx| project_cell(row, &root, &location, 0., cx).preferred_width(window, cx));
+            tree.set_cell_width(move |row, window, cx| {
+                project_cell(row, &root, &location, 0., &rows.borrow(), cx).preferred_width(window, cx)
+            });
             tree
         });
         cx.subscribe_in(&tree, window, |this, _, request: &jolt_ui::tree::AutoScrollToSource<PathBuf>, window, cx| {
@@ -111,7 +126,11 @@ impl ProjectView {
                 this.navigation = None;
                 cx.emit(OpenFile(path.clone()))
             }
-            TreeEvent::ContextMenu { id, position } => cx.emit(ShowContextMenu { path: id.clone(), position: *position }),
+            TreeEvent::ContextMenu { id, position } => {
+                if !id.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+                    cx.emit(ShowContextMenu { path: id.clone(), position: *position })
+                }
+            }
             TreeEvent::SelectionChanged(_) => cx.notify(),
             TreeEvent::Opened(_) => {}
         })
@@ -126,7 +145,14 @@ impl ProjectView {
             }
         })
         .detach();
+        cx.observe_global::<jolt_settings::TreePresentation>(|this, cx| {
+            this.update_presentation(cx);
+            this.rebuild(cx);
+            cx.notify();
+        })
+        .detach();
         let view = Self {
+            rows,
             root: root.clone(),
             tree,
             navigation: None,
@@ -143,8 +169,30 @@ impl ProjectView {
             tree.select(Some(root.clone()), cx);
         });
         let mut view = view;
+        view.update_presentation(cx);
         view.rebuild(cx);
         view
+    }
+
+    fn update_presentation(&mut self, cx: &App) {
+        let options = jolt_settings::ProjectProperties::get(&self.root, "projectView").unwrap_or_default();
+        self.model.compact = options["compactDirectories"].as_bool().unwrap_or(false);
+        self.model.disable_nesting = !options["useFileNestingRules"].as_bool().unwrap_or(true);
+        self.model.hide_scratches = !options["showScratchesAndConsoles"].as_bool().unwrap_or(true);
+        if let Some(settings) = cx.try_global::<jolt_settings::TreePresentation>() {
+            self.model.details = settings.file_details;
+            self.model.rules = presentation::closure(&settings.rules);
+        }
+    }
+
+    fn save_presentation(&self) {
+        jolt_settings::ProjectProperties::set(
+            &self.root,
+            "projectView",
+            serde_json::json!({
+                "compactDirectories":self.model.compact,"useFileNestingRules":!self.model.disable_nesting,"showScratchesAndConsoles":!self.model.hide_scratches
+            }),
+        );
     }
 
     fn preview_enabled(cx: &App) -> bool {
@@ -172,7 +220,7 @@ impl ProjectView {
     }
 
     pub fn selected<'a>(&self, cx: &'a App) -> Option<&'a Path> {
-        self.tree.read(cx).selected().map(PathBuf::as_path)
+        self.tree.read(cx).selected().filter(|p| !p.as_os_str().is_empty()).map(PathBuf::as_path)
     }
 
     pub fn pane(&self) -> Pane {
@@ -251,6 +299,9 @@ impl ProjectView {
         }
         let active = editors.read(cx).active_path().map(|p| self.root.join(p));
         if active != self.last_active {
+            if active.as_ref().is_some_and(|p| scratch_dir().is_some_and(|root| p.starts_with(root))) {
+                self.rebuild(cx);
+            }
             self.last_active = active.clone();
             if self.follow
                 && let Some(path) = active
@@ -270,20 +321,22 @@ impl ProjectView {
     /// visit the selected subtree on a background thread. Keep sibling state.
     pub fn expand_selected(&mut self, cx: &mut Context<Self>) {
         let Some(anchor) = self.selected(cx).map(Path::to_owned) else { return };
-        if !anchor.is_dir() {
+        if !anchor.is_dir() && !self.rows.borrow().files_with_children.contains(&anchor) {
             return;
         }
         let mut expanded = self.tree.read(cx).expanded().clone();
         let root = self.tree_root();
         let model = self.model.clone();
         self.expansion = Some(cx.spawn(async move |this, cx| {
-            let (expanded, roots) = cx
+            let (expanded, roots, rows) = cx
                 .background_spawn(async move {
-                    let roots = vec![build_node(root, true, &mut expanded, Some(&anchor), &model)];
-                    (expanded, roots)
+                    let mut rows = Presentation::default();
+                    let roots = rows.build(root, &mut expanded, Some(&anchor), &model);
+                    (expanded, roots, rows)
                 })
                 .await;
             this.update(cx, |this, cx| {
+                *this.rows.borrow_mut() = rows;
                 this.tree.update(cx, |tree, cx| {
                     tree.set_expanded_set(expanded, cx);
                     tree.set_roots(roots, cx);
@@ -295,7 +348,15 @@ impl ProjectView {
 
     /// Reads the folders again and selects `path`, its folders expanded (`ProjectView.selectPsiElement`).
     pub fn select(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let root = self.tree_root();
+        let mut root = self.tree_root();
+        if self.pane() == Pane::Project
+            && !self.model.hide_scratches
+            && let Some(s) = scratch_dir()
+            && path.starts_with(&s)
+        {
+            root = s;
+            self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+        }
         if !path.starts_with(&root) || !self.model.accepts(path, path.is_dir()) {
             return;
         }
@@ -304,7 +365,11 @@ impl ProjectView {
         self.tree.update(cx, |tree, cx| tree.expand_all_of(folders, cx));
         self.rebuild(cx);
         self.tree.update(cx, |tree, cx| {
-            tree.select(Some(path.to_path_buf()), cx);
+            let rows = self.rows.borrow();
+            if let Some(parent) = rows.parents.get(path) {
+                tree.expand_all_of([parent.clone()], cx);
+            }
+            tree.select(Some(rows.compacted.get(path).cloned().unwrap_or_else(|| path.to_owned())), cx);
             tree.reveal_selection(false)
         });
     }
@@ -325,30 +390,27 @@ impl ProjectView {
                 Pane::Scratches => !root.is_dir(),
                 _ => false,
             };
-            let roots = if empty { vec![] } else { vec![build_node(root, true, &mut tree.expanded().clone(), None, &self.model)] };
+            let mut rows = Presentation::default();
+            let mut expanded = tree.expanded().clone();
+            let roots = if empty { vec![] } else { rows.build(root, &mut expanded, None, &self.model) };
+            let selected = tree.selected().cloned();
+            if let Some(p) = selected.as_ref().and_then(|p| rows.parents.get(p))
+                && !self.rows.borrow().parents.contains_key(selected.as_ref().unwrap())
+            {
+                expanded.insert(p.clone());
+            }
+            let compacted = selected.and_then(|p| rows.compacted.get(&p).cloned());
+            *self.rows.borrow_mut() = rows;
+            if &expanded != tree.expanded() {
+                tree.set_expanded_set(expanded, cx);
+            }
             tree.set_roots(roots, cx);
+            if let Some(id) = compacted {
+                tree.select(Some(id), cx);
+            }
             tree.set_empty_text(empty.then(|| "Nothing to show".into()), cx);
         });
     }
-}
-
-fn build_node(path: PathBuf, dir: bool, expanded: &mut HashSet<PathBuf>, anchor: Option<&Path>, model: &Model) -> TreeNode<PathBuf> {
-    if !dir {
-        return TreeNode::leaf(path);
-    }
-    // Do not follow symlink cycles during recursive expansion. An explicit
-    // selection of a symlink can still reveal its immediate contents.
-    if let Some(a) = anchor
-        && (path == a || path.starts_with(a) && !path.is_symlink())
-    {
-        expanded.insert(path.clone());
-    }
-    let children = if expanded.contains(&path) {
-        model.children(&path).into_iter().map(|(p, d)| build_node(p, d, expanded, anchor, model)).collect()
-    } else {
-        vec![]
-    };
-    TreeNode::branch(path, children)
 }
 
 impl Render for ProjectView {
@@ -359,18 +421,28 @@ impl Render for ProjectView {
 
 /// A row's cell (`ProjectViewNode` presentation): the project folder in bold with its location, a
 /// folder or file with its icon, a changed file in its status's color.
-fn project_cell(row: &jolt_ui::tree::TreeRow<PathBuf>, root: &Path, location: &gpui::SharedString, height: f32, cx: &App) -> ColoredCell {
+fn project_cell(
+    row: &jolt_ui::tree::TreeRow<PathBuf>,
+    root: &Path,
+    location: &gpui::SharedString,
+    height: f32,
+    rows: &Presentation,
+    cx: &App,
+) -> ColoredCell {
     let theme = cx.theme();
     let foreground = tree_theme::foreground(theme);
     let is_root = row.id == root;
     let name = if is_root {
         root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string())
     } else {
-        row.id.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+        rows.name(&row.id)
     };
-    let node_icon = if is_root {
+    let file = row.leaf || rows.files_with_children.contains(&row.id);
+    let node_icon = if row.id.as_os_str().is_empty() {
+        "expui/fileTypes/scratches.svg"
+    } else if is_root {
         nodes::MODULE
-    } else if !row.leaf {
+    } else if !file {
         nodes::FOLDER
     } else if height == 0. {
         // ColoredCell.preferred_width only needs icon presence. Sniff file
@@ -386,10 +458,16 @@ fn project_cell(row: &jolt_ui::tree::TreeRow<PathBuf>, root: &Path, location: &g
         // `ProjectViewNode.getFileStatus`: a file's name in its status's color; folders keep theirs
         // (`SHOW_DIRECTORIES_WITH_CHANGED_DESCENDANTS` is off).
         let color = match crate::commit_view::FileStatuses::of(&row.id, cx) {
-            Some(status) if row.leaf => crate::commit_view::status_color(status, theme),
+            Some(status) if file => crate::commit_view::status_color(status, theme),
             _ => foreground,
         };
-        cell.append(Fragment::new(name, color))
+        let cell = cell.append(Fragment::new(name, color));
+        if let Some(details) = rows.details.get(&row.id) {
+            let muted = theme.color_chain(&["Component.infoForeground"], if theme.is_dark() { 0x787878 } else { 0x999999 });
+            cell.append(Fragment::new("  ", foreground)).append(Fragment::new(details.clone(), muted).smaller())
+        } else {
+            cell
+        }
     }
 }
 
@@ -501,7 +579,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&root, selected.join("cycle")).unwrap();
         let mut state = HashSet::from([root.clone()]);
-        build_node(root.clone(), true, &mut state, Some(&selected), &Model::default());
+        Presentation::default().build(root.clone(), &mut state, Some(&selected), &Model::default());
         assert_eq!(state, HashSet::from([root.clone(), selected.clone(), selected.join("nested")]));
         std::fs::remove_dir_all(root).unwrap();
     }

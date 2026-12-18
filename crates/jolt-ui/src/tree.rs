@@ -239,6 +239,7 @@ pub struct Tree<T: TreeId> {
     /// expanded children collapse.
     search_text: Option<Rc<dyn Fn(&T) -> String>>,
     search: Option<Entity<crate::text_field::TextField>>,
+    actionable: Option<Rc<RowCheck<T>>>,
     single_click_dirs: bool,
     smart_expander: bool,
     empty_text: Option<SharedString>,
@@ -337,6 +338,7 @@ impl<T: TreeId> Tree<T> {
             always_focused: false,
             search_text: None,
             search: None,
+            actionable: None,
             single_click_dirs: false,
             smart_expander: false,
             empty_text: None,
@@ -473,6 +475,15 @@ impl<T: TreeId> Tree<T> {
     pub fn always_focused(mut self, on: bool) -> Self {
         self.always_focused = on;
         self
+    }
+
+    /// A file with nested children still opens on Enter or double click.
+    /// Its disclosure control and arrow keys continue to expand the branch.
+    pub fn set_actionable_branches(&mut self, check: impl Fn(&T) -> bool + 'static) {
+        self.actionable = Some(Rc::new(check));
+    }
+    fn actionable(&self, row: &TreeRow<T>) -> bool {
+        row.leaf || self.actionable.as_ref().is_some_and(|check| check(&row.id))
     }
 
     /// JTree.setToggleClickCount and single-click file activation are independent.
@@ -790,7 +801,7 @@ impl<T: TreeId> Tree<T> {
     fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(index.min(self.rows.len().saturating_sub(1))) {
             let id = row.id.clone();
-            if row.leaf && !self.popup && self.selected.as_ref() != Some(&id) {
+            if self.actionable(row) && !self.popup && self.selected.as_ref() != Some(&id) {
                 cx.emit(AutoScrollToSource { id: id.clone(), clicked: false });
             }
             self.select(Some(id), cx);
@@ -882,7 +893,7 @@ impl<T: TreeId> Tree<T> {
     /// A double click or Enter: a leaf opens, other nodes toggle (`toggleClickCount` 2).
     fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(index).cloned() else { return };
-        if row.leaf {
+        if self.actionable(&row) {
             cx.emit(TreeEvent::Activated(row.id));
         } else {
             self.toggle(&row.id, cx);
@@ -906,7 +917,7 @@ impl<T: TreeId> Tree<T> {
                 self.toggle(&row.id, cx);
             }
         } else {
-            let single = !row.leaf && self.single_click_dirs;
+            let single = !self.actionable(&row) && self.single_click_dirs;
             if event.click_count == if single { 1 } else { 2 } {
                 self.activate(index, cx);
             }
@@ -1049,7 +1060,7 @@ impl<T: TreeId> Tree<T> {
                 }
                 cx.notify();
             }))
-            .when(row.leaf && !self.popup, |d| {
+            .when(self.actionable(&row) && !self.popup, |d| {
                 d.on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                     if event.click_count() == 1
                         && let Some(row) = this.rows.get(index)

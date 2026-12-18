@@ -1,0 +1,222 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/ide/projectView/impl/FileNestingBuilder.java
+// - platform/lang-impl/src/com/intellij/ide/projectView/impl/ProjectViewInplaceCommentProducerImpl.kt
+// - platform/lang-impl/src/com/intellij/ide/scopeView/ScopeViewTreeModel.java
+// - platform/lang-impl/src/com/intellij/ide/scratch/ScratchTreeStructureProvider.java
+// - platform/util-rt/src/com/intellij/openapi/util/text/StringUtilRt.java
+
+use super::*;
+use std::collections::BTreeSet;
+
+pub(super) type Rules = Vec<(String, String)>;
+
+// FileNestingBuilder.getNestingRules: A -> B -> C also implies A -> C.
+// Track visited suffixes to terminate even when the user enters a cycle.
+pub(super) fn closure(rules: &[(String, String)]) -> Rules {
+    let mut pairs = BTreeSet::new();
+    for (parent, child) in rules {
+        let mut todo = vec![child];
+        while let Some(next) = todo.pop() {
+            if parent.is_empty() || next.is_empty() || parent == next || !pairs.insert((parent.clone(), next.clone())) {
+                continue;
+            }
+            todo.extend(rules.iter().filter(|(p, _)| p == next).map(|(_, c)| c));
+        }
+    }
+    pairs.into_iter().collect()
+}
+
+fn prefix<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
+    let cut = name.len().checked_sub(suffix.len())?;
+    name.get(cut..)?.eq_ignore_ascii_case(suffix).then(|| &name[..cut])
+}
+
+/// Match suffixes ignoring case, but key each edge by the exact base name.
+/// The longer suffix wins for overlapping rules such as .js -> .min.js.
+fn groups(files: &[(PathBuf, bool)], rules: &Rules) -> HashMap<PathBuf, Vec<PathBuf>> {
+    let mut children = HashSet::new();
+    let mut edges = Vec::new();
+    for (parent, child) in rules {
+        let mut by_base: HashMap<&str, (Option<&PathBuf>, Option<&PathBuf>)> = HashMap::new();
+        for (file, dir) in files {
+            if *dir {
+                continue;
+            }
+            let Some(name) = file.file_name().and_then(|s| s.to_str()) else { continue };
+            let (p, c) = (prefix(name, parent), prefix(name, child));
+            if let Some(base) = p
+                && (c.is_none() || parent.len() > child.len())
+            {
+                by_base.entry(base).or_default().0 = Some(file);
+            } else if let Some(base) = c {
+                by_base.entry(base).or_default().1 = Some(file);
+            }
+        }
+        for (p, c) in by_base.into_values() {
+            if let (Some(p), Some(c)) = (p, c) {
+                children.insert(c);
+                edges.push((p, c));
+            }
+        }
+    }
+    // A child cannot also be a parent. Keep the model's sort order.
+    let mut parents = HashMap::new();
+    for (p, c) in edges {
+        if !children.contains(p) {
+            parents.entry(c).or_insert(p);
+        }
+    }
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    for (file, _) in files {
+        if let Some(p) = parents.get(file) {
+            groups.entry((*p).clone()).or_default().push(file.clone());
+        }
+    }
+    groups
+}
+
+fn file_size(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 B".into();
+    }
+    // StringUtilRt.rankForFileSize raises a value that rounds to 1000.
+    let rank = (((bytes as f64).log10() + 0.0000021714778384307465) / 3.) as usize;
+    let value = format!("{:.2}", bytes as f64 / 1000f64.powi(rank as i32));
+    format!("{} {}", value.trim_end_matches('0').trim_end_matches('.'), ["B", "kB", "MB", "GB", "TB", "PB", "EB"][rank])
+}
+
+#[derive(Default)]
+pub(super) struct Presentation {
+    pub labels: HashMap<PathBuf, String>,
+    pub details: HashMap<PathBuf, String>,
+    pub parents: HashMap<PathBuf, PathBuf>,
+    pub files_with_children: HashSet<PathBuf>,
+    pub compacted: HashMap<PathBuf, PathBuf>,
+}
+
+impl Presentation {
+    pub fn name(&self, path: &Path) -> String {
+        self.labels.get(path).cloned().unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    }
+
+    pub fn build(
+        &mut self,
+        root: PathBuf,
+        expanded: &mut HashSet<PathBuf>,
+        anchor: Option<&Path>,
+        model: &Model,
+    ) -> Vec<TreeNode<PathBuf>> {
+        let mut roots = vec![self.directory(root, expanded, anchor, model)];
+        if model.pane == Pane::Project && !model.hide_scratches {
+            // ScratchTreeStructureProvider.MyProjectNode is synthetic. Its empty
+            // ID can never collide with a project's absolute paths.
+            let id = PathBuf::new();
+            self.labels.insert(id.clone(), Pane::Scratches.name().into());
+            let mut types = vec![];
+            if expanded.contains(&id)
+                && let Some(path) = scratch_dir()
+                && !list_dir(&path).is_empty()
+            {
+                self.labels.insert(path.clone(), "Scratches".into());
+                types.push(self.directory(path, expanded, anchor, model));
+            }
+            roots.push(TreeNode::branch(id, types));
+        }
+        roots
+    }
+
+    fn file(&mut self, path: &Path, model: &Model) {
+        if model.details
+            && let Ok(meta) = path.metadata()
+            && let Ok(time) = meta.modified()
+        {
+            let date: chrono::DateTime<chrono::Local> = time.into();
+            self.details.insert(
+                path.to_owned(),
+                format!("{}, {}, {}", date.format("%d/%m/%Y"), date.format(crate::log_view::TIME_FORMAT), file_size(meta.len())),
+            );
+        }
+    }
+
+    fn directory(&mut self, path: PathBuf, expanded: &mut HashSet<PathBuf>, anchor: Option<&Path>, model: &Model) -> TreeNode<PathBuf> {
+        let recursive = anchor.is_some_and(|a| path == a || (path.starts_with(a) && !path.is_symlink()));
+        if recursive {
+            expanded.insert(path.clone());
+        }
+        let mut nodes = vec![];
+        if expanded.contains(&path) {
+            let entries = model.children(&path);
+            let mut nested = if model.pane == Pane::Project && !model.disable_nesting && !model.rules.is_empty() {
+                groups(&entries, &model.rules)
+            } else {
+                HashMap::new()
+            };
+            for (parent, children) in &nested {
+                self.files_with_children.insert(parent.clone());
+                for child in children {
+                    self.parents.insert(child.clone(), parent.clone());
+                }
+            }
+            for (mut child, dir) in entries {
+                if dir {
+                    if model.compact {
+                        let mut chain = vec![];
+                        while !child.is_symlink() {
+                            let next = model.children(&child);
+                            let [(only, true)] = next.as_slice() else { break };
+                            if model.sources.iter().any(|(p, _)| p == only) {
+                                break;
+                            }
+                            chain.push(child);
+                            child = only.clone();
+                        }
+                        if !chain.is_empty() {
+                            let sep = if model.pane == Pane::Packages { "." } else { "/" };
+                            self.labels.insert(child.clone(), child.strip_prefix(&path).unwrap().to_string_lossy().replace('/', sep));
+                            for middle in chain {
+                                self.compacted.insert(middle, child.clone());
+                            }
+                        }
+                    }
+                    nodes.push(self.directory(child, expanded, anchor, model));
+                } else if !self.parents.contains_key(&child) {
+                    self.file(&child, model);
+                    if let Some(children) = nested.remove(&child) {
+                        if recursive || anchor == Some(child.as_path()) {
+                            expanded.insert(child.clone());
+                        }
+                        for file in &children {
+                            self.file(file, model);
+                        }
+                        nodes.push(TreeNode::branch(child, children.into_iter().map(TreeNode::leaf).collect()));
+                    } else {
+                        nodes.push(TreeNode::leaf(child));
+                    }
+                }
+            }
+        }
+        TreeNode::branch(path, nodes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nested_files_use_longest_suffix_and_flatten_chains() {
+        let rules = closure(&[(".js".into(), ".min.js".into()), (".min.js".into(), ".js.map".into())]);
+        let entries = ["x.js", "x.MIN.js", "x.js.map", "X.js.map", "other.js"].map(|s| (PathBuf::from(s), false));
+        assert_eq!(
+            groups(&entries, &rules),
+            HashMap::from([(PathBuf::from("x.js"), vec![PathBuf::from("x.MIN.js"), PathBuf::from("x.js.map")])])
+        );
+    }
+    #[test]
+    fn size_uses_metric_units() {
+        assert_eq!(file_size(0), "0 B");
+        assert_eq!(file_size(1000), "1 kB");
+        assert_eq!(file_size(12040), "12.04 kB");
+        assert_eq!(file_size(999999), "1 MB");
+    }
+}

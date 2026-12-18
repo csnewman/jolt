@@ -60,6 +60,11 @@ pub(super) struct Model {
     pub sort: Sort,
     pub mix_folders: bool,
     pub hide_excluded: bool,
+    pub details: bool,
+    pub compact: bool,
+    pub hide_scratches: bool,
+    pub disable_nesting: bool,
+    pub rules: presentation::Rules,
 }
 
 impl Model {

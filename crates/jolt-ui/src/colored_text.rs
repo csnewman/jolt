@@ -34,17 +34,27 @@ pub struct Fragment {
     pub color: Hsla,
     /// `STYLE_UNDERLINE`, as a link's text has it.
     pub underline: bool,
+    pub smaller: bool,
     /// `STYLE_SEARCH_MATCH`: a speed search's match, painted over its highlight in dark text.
     pub search_match: bool,
 }
 
 impl Fragment {
     pub fn new(text: impl Into<SharedString>, color: Hsla) -> Self {
-        Self { text: text.into(), weight: FontWeight::NORMAL, color, underline: false, search_match: false }
+        Self { text: text.into(), weight: FontWeight::NORMAL, color, underline: false, smaller: false, search_match: false }
     }
 
     pub fn bold(text: impl Into<SharedString>, color: Hsla) -> Self {
-        Self { text: text.into(), weight: FontWeight::SEMIBOLD, color, underline: false, search_match: false }
+        Self { text: text.into(), weight: FontWeight::SEMIBOLD, color, underline: false, smaller: false, search_match: false }
+    }
+
+    /// SimpleTextAttributes.STYLE_SMALLER and UIUtil.getFontSize(SMALL).
+    pub fn smaller(mut self) -> Self {
+        self.smaller = true;
+        self
+    }
+    fn size(&self, base: gpui::Pixels) -> gpui::Pixels {
+        if self.smaller { (base - px(2.)).max(px(11.)) } else { base }
     }
 
     pub fn search_match(mut self, search_match: bool) -> Self {
@@ -73,7 +83,8 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
     let mut row = div().relative().h_full();
     for fragment in texts.into_iter().filter(|fragment| !fragment.text.is_empty()) {
         let font = gpui::Font { weight: fragment.weight, ..base.clone() };
-        let width = f32::from(java_string_width(&fragment.text, &font, theme.ui_font_size, window));
+        let size = fragment.size(theme.ui_font_size);
+        let width = f32::from(java_string_width(&fragment.text, &font, size, window));
         // `SimpleColoredComponent.doPaintText`: an underline below the baseline, which the
         // caller puts the ascent into the line (`EffectPainter2D.LINE_UNDERSCORE`).
         let underline = fragment.underline.then(|| {
@@ -86,7 +97,12 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
             .child(
                 div()
                     .absolute()
-                    .top_0()
+                    .when(fragment.smaller, |d| {
+                        let base = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, fragment.weight, cx);
+                        let small = FontMetrics::new(&theme.ui_font_family, size, fragment.weight, cx);
+                        d.text_size(size).line_height(small.line_height()).top(px(base.exact_ascent() - small.exact_ascent()))
+                    })
+                    .when(!fragment.smaller, |d| d.top_0())
                     .left(px(x))
                     .whitespace_nowrap()
                     .font_weight(fragment.weight)
@@ -107,7 +123,7 @@ pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
         .iter()
         .map(|fragment| {
             let font = gpui::Font { weight: fragment.weight, ..base.clone() };
-            f32::from(java_string_width(&fragment.text, &font, theme.ui_font_size, window))
+            f32::from(java_string_width(&fragment.text, &font, fragment.size(theme.ui_font_size), window))
         })
         .sum()
 }

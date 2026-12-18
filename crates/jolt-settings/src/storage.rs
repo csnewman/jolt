@@ -16,6 +16,15 @@ use jolt_editor::EditorSettings;
 use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GitOptions};
 use crate::theme_sync::ThemeSync;
 
+/// UISettings.showInplaceComments and the application-level suffix pairs
+/// from ProjectViewFileNestingService. No extension providers are loaded.
+#[derive(Clone, Default)]
+pub struct TreePresentation {
+    pub file_details: bool,
+    pub rules: Vec<(String, String)>,
+}
+impl gpui::Global for TreePresentation {}
+
 /// UISettings.openInPreviewTabIfPossible is shared across project windows.
 #[derive(Default)]
 pub struct PreviewTabs(pub bool);
@@ -61,6 +70,10 @@ pub fn saved_theme() -> Option<String> {
 /// options.
 pub fn load(cx: &mut App) {
     let options = read();
+    cx.set_global(TreePresentation {
+        file_details: options.get("showInplaceComments").and_then(Value::as_bool).unwrap_or(false),
+        rules: options.get("fileNestingRules").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
+    });
     cx.set_global(PreviewTabs(options.get("openInPreviewTabIfPossible").and_then(Value::as_bool).unwrap_or(false)));
     if let Some(Value::Object(editor)) = options.get("editorFont") {
         cx.update_global::<Theme, _>(|theme, _| {
@@ -202,6 +215,10 @@ impl ProjectProperties {
 pub fn save(cx: &App) {
     let theme = cx.theme();
     let mut options = Map::new();
+    if let Some(tree) = cx.try_global::<TreePresentation>() {
+        options.insert("showInplaceComments".into(), json!(tree.file_details));
+        options.insert("fileNestingRules".into(), json!(tree.rules));
+    }
     options.insert("openInPreviewTabIfPossible".into(), json!(cx.try_global::<PreviewTabs>().is_some_and(|v| v.0)));
     options.insert("theme".into(), json!(theme.id()));
     let sync = ThemeSync::get(cx);
