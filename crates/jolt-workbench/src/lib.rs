@@ -108,11 +108,11 @@ pub fn open_or_activate(root: PathBuf, cx: &mut App) {
         window.update(cx, |_, window, _| window.activate_window()).ok();
         return;
     }
-    open_project(root, cx).detach();
+    open_project(root, true, cx).detach();
 }
 
 /// Opens a window for the project at `root`.
-pub fn open_project(root: PathBuf, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
+pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
     let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // Center the traffic lights vertically in the main toolbar.
     let toolbar_height = toolbar_theme::height(cx.theme());
@@ -121,6 +121,7 @@ pub fn open_project(root: PathBuf, cx: &mut App) -> Task<anyhow::Result<WindowHa
     let mut bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
     let options = WindowOptions {
+        focus,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),

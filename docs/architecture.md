@@ -95,6 +95,11 @@ one command per line (`move`, `down`, `up`, `click`, `scroll`, `key`, `capture P
 so it works while the screen is locked. `JOLT_SCROLLBAR_STYLE=legacy` or `overlay` fixes the scroll
 bar style, which otherwise follows the system's.
 
+After feature changes, rebuild and restart the development instance with the same project and
+debug socket. Set `JOLT_BACKGROUND=1` on the debug-port build to show the initial window without
+requesting focus. Check that `windows` and `size` respond and leave the instance running for
+manual testing. Use a separate socket for scripted input and screenshot fixtures.
+
 For editor menus, `menubar Edit` lists the native menu (disabled actions in brackets),
 `group EditorPopupMenu` lists the registered actions before filtering, and `perform ID` dispatches
 an action to the focused element. Use `rclick X Y` to open the actual popup, `move X Y` to hover

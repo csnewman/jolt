@@ -43,7 +43,9 @@ fn main() {
         })
         .detach();
 
-        let window = jolt_workbench::open_project(root.clone(), cx);
+        // Development restarts can leave the current application in front.
+        let focus = !(cfg!(feature = "debug-port") && std::env::var("JOLT_BACKGROUND").as_deref() == Ok("1"));
+        let window = jolt_workbench::open_project(root.clone(), focus, cx);
         let files = files.clone();
         cx.spawn(async move |cx| {
             let window = window.await?;
@@ -56,7 +58,9 @@ fn main() {
         .detach_and_log_err(cx);
         #[cfg(feature = "debug-port")]
         debug_port::start(cx);
-        cx.activate(true);
+        if focus {
+            cx.activate(true);
+        }
     });
 }
 
