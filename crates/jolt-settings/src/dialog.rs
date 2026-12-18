@@ -675,17 +675,23 @@ impl Render for SettingsDialog {
                         });
                         let page_width = viewport.max(preferred);
                         let page = div().w(px(page_width)).child(self.render_page(page_width, cx));
-                        scrollbar::scroll_pane(
-                            "settings-page",
-                            page,
-                            &self.page_scroll,
-                            &self.page_scrollbar,
-                            &self.page_horizontal_scrollbar,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
+                        if self.selected == "preferences.keymap" {
+                            // KeymapPanel implements Configurable.NoScroll and supplies its own scrolling list.
+                            div().flex_1().min_h_0().child(page.h_full()).into_any_element()
+                        } else {
+                            scrollbar::scroll_pane(
+                                "settings-page",
+                                page,
+                                &self.page_scroll,
+                                &self.page_scrollbar,
+                                &self.page_horizontal_scrollbar,
+                                cx,
+                            )
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
+                            .into_any_element()
+                        }
                     })),
             )
             .child(div().h(px(1.)).w_full().flex_none().bg(border))

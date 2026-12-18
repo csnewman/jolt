@@ -6,6 +6,7 @@
 mod dialog;
 mod form;
 mod pages;
+pub use pages::keymap::Overrides;
 pub mod recent_projects;
 pub mod registry;
 mod search;

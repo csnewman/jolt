@@ -201,6 +201,10 @@ pub struct ResolvedKeymap {
 }
 
 impl ResolvedKeymap {
+    pub fn replace_shortcuts(&mut self, id: &str, shortcuts: Vec<Shortcut>) {
+        self.shortcuts.insert(id.to_owned(), shortcuts);
+    }
+
     /// Resolves the keymap called `name` from `keymaps`.
     pub fn resolve(name: &str, keymaps: &[Keymap]) -> Option<Self> {
         let keymap = keymaps.iter().find(|keymap| keymap.name == name)?;

@@ -4,6 +4,7 @@ mod appearance;
 mod editor_appearance;
 mod font;
 mod git;
+pub mod keymap;
 mod tool_window_preview;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity};
@@ -18,6 +19,7 @@ pub use git::{GitOptions, GitPage};
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
 /// closes, so its edits survive switching pages.
 pub enum Page {
+    Keymap(Entity<keymap::KeymapPage>),
     Appearance(Entity<AppearancePage>),
     EditorAppearance(Entity<EditorAppearancePage>),
     Font(Entity<FontPage>),
@@ -55,6 +57,7 @@ impl Page {
     /// The page for a configurable id, if Jolt has ported it.
     pub fn create(id: &str, cx: &mut App) -> Option<Self> {
         match id {
+            "preferences.keymap" => Some(Self::Keymap(cx.new(keymap::KeymapPage::new))),
             "preferences.lookFeel" => Some(Self::Appearance(cx.new(AppearancePage::new))),
             "editor.preferences.appearance" => Some(Self::EditorAppearance(cx.new(EditorAppearancePage::new))),
             "editor.preferences.fonts.default" => Some(Self::Font(cx.new(FontPage::new))),
@@ -68,6 +71,7 @@ impl Page {
         match self {
             Self::Appearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::Keymap(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Git(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
         }
@@ -77,6 +81,7 @@ impl Page {
         match self {
             Self::Appearance(page) => page.clone().into(),
             Self::EditorAppearance(page) => page.clone().into(),
+            Self::Keymap(page) => page.clone().into(),
             Self::Font(page) => page.clone().into(),
             Self::Git(page) => page.clone().into(),
         }
@@ -88,7 +93,7 @@ impl Page {
             Self::Appearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Font(_) => {}
+            Self::Font(_) | Self::Keymap(_) => {}
         }
     }
 
@@ -99,7 +104,7 @@ impl Page {
         match self {
             Self::Appearance(page) => page.read(cx).preferred_width(),
             Self::EditorAppearance(page) => page.read(cx).preferred_width(),
-            Self::Git(_) | Self::Font(_) => 0.,
+            Self::Keymap(_) | Self::Git(_) | Self::Font(_) => 0.,
         }
     }
 
@@ -107,7 +112,7 @@ impl Page {
         match self {
             Self::Appearance(_) | Self::EditorAppearance(_) | Self::Git(_) => Margin::Dsl,
             // `Configurable.NoMargin` and `NoScroll`.
-            Self::Font(_) => Margin::None,
+            Self::Font(_) | Self::Keymap(_) => Margin::None,
         }
     }
 
@@ -115,6 +120,7 @@ impl Page {
         match self {
             Self::Appearance(page) => page.read(cx).is_modified(cx),
             Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
+            Self::Keymap(page) => page.read(cx).is_modified(cx),
             Self::Font(page) => page.read(cx).is_modified(cx),
             Self::Git(page) => page.read(cx).is_modified(cx),
         }
@@ -124,6 +130,7 @@ impl Page {
         match self {
             Self::Appearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::Keymap(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Git(page) => page.update(cx, |page, cx| page.apply(cx)),
         }
@@ -133,6 +140,7 @@ impl Page {
         match self {
             Self::Appearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::Keymap(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Git(page) => page.update(cx, |page, cx| page.reset(cx)),
         }

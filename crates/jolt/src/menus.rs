@@ -53,9 +53,6 @@ struct Actions(ActionSystem);
 impl Global for Actions {}
 
 pub fn init(cx: &mut App) {
-    let system = ActionSystem::load_bundled(MAC_KEYMAP);
-    log::info!("loaded {} actions", system.registry.len());
-
     cx.on_action(|_: &Quit, cx| perform("Exit", cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -64,12 +61,27 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &UseIslandsLight, cx| set_theme(ISLANDS_LIGHT_ID, cx));
     cx.on_action(|action: &PerformAction, cx| perform(&action.id, cx));
 
+    let base: Vec<_> = cx.key_bindings().borrow().bindings().cloned().collect();
+    cx.observe_global::<jolt_settings::Overrides>(move |cx| {
+        cx.clear_key_bindings();
+        cx.bind_keys(base.clone());
+        install(cx);
+    })
+    .detach();
+    install(cx);
+}
+
+fn install(cx: &mut App) {
+    let mut system = ActionSystem::load_bundled(MAC_KEYMAP);
+    let overrides = cx.try_global::<jolt_settings::Overrides>().cloned().unwrap_or_default();
+    overrides.apply_to(&mut system.keymap);
     // Bind the shortcuts of the actions in the menu so the menu shows them. Only shortcuts with a
     // modifier or a function key: plain keys belong to whatever has focus.
     let mut ids = HashSet::new();
     collect_ids(&system.registry.menu(MAIN_MENU), &mut ids);
     // The app menu's own items, which macOS puts outside the main menu.
     ids.insert("ShowSettings".to_owned());
+    ids.extend(overrides.0.keys().filter(|id| !jolt_editor::ACTIONS.contains(&id.as_str())).cloned());
     // The tool windows' activation actions (`ActivateToolWindowAction`), which the main menu's
     // dynamic Tool Windows group holds.
     ids.extend(system.keymap.action_ids().filter(|id| id.starts_with("Activate") && id.ends_with("ToolWindow")).map(str::to_owned));
@@ -102,7 +114,9 @@ pub fn init(cx: &mut App) {
     cx.bind_keys(bindings);
 
     // Popup menus build their entries from the same registry and keymap.
-    let groups = std::rc::Rc::new(ActionSystem::load_bundled(MAC_KEYMAP));
+    let mut popup_system = ActionSystem::load_bundled(MAC_KEYMAP);
+    overrides.apply_to(&mut popup_system.keymap);
+    let groups = std::rc::Rc::new(popup_system);
     let keymap = groups.clone();
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group| popup_entries(&groups, &groups.registry.menu(group)))));
     cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_text(&keymap, id))));
