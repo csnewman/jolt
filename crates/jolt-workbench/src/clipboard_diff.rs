@@ -4,6 +4,7 @@
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewer.java
 // - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewerHighlighters.kt
 
+// - platform/diff-impl/src/com/intellij/diff/util/TextDiffTypeFactory.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDrawUtil.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/DiffSplitter.java
 
@@ -92,7 +93,7 @@ impl ClipboardDiff {
             .selection()
             .map(|(a, b)| snapshot.char_index(a.line, a.column)..snapshot.char_index(b.line, b.column))
             .unwrap_or(0..snapshot.len_chars());
-        let can_apply = !editor.column_mode() || !editor.has_selection();
+        let can_apply = (!editor.column_mode() && !editor.multiple_carets()) || !editor.has_selection();
         let selection = editor.selected_text();
         let first = editor.selection().map_or(0, |(start, _)| start.line);
         let line = editor.caret().line.saturating_sub(first);
@@ -243,6 +244,15 @@ impl Render for ClipboardDiff {
                             DiffTag::Equal => "",
                         };
                         let color = t.scheme_attributes(key).and_then(|a| a.background).map(jolt_ui::hsla).unwrap_or(background);
+                        // TextDiffTypeFactory.getIgnoredColor, MIDDLE_COLOR_FACTOR.
+                        let fill = if row.kind == DiffTag::Replace {
+                            t.scheme_attributes(key)
+                                .and_then(|a| a.foreground)
+                                .map(jolt_ui::hsla)
+                                .unwrap_or_else(|| crate::editor_area::blend(color, background, 0.6))
+                        } else {
+                            color
+                        };
                         let change = data.changes.binary_search(&idx).ok();
                         let owner = owner.clone();
                         let height = f32::from(metrics.line_height_px());
@@ -310,7 +320,7 @@ impl Render for ClipboardDiff {
                                     .when(side == 1, |d| {
                                         d.child(div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).children(arrow.clone()))
                                     })
-                                    .when(line.is_some(), |d| d.bg(color))
+                                    .when(line.is_some(), |d| d.bg(fill))
                                     .child(div().w(gutter).flex_none().text_color(number_color).child(number))
                                     .child(
                                         div()

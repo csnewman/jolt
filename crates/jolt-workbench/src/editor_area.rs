@@ -963,7 +963,7 @@ impl TabGeometry {
 }
 
 /// `ColorUtil.blendColorsInRgb`: `ratio` of the way from `from` to `to`.
-fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
+pub(crate) fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
     let (a, b) = (from.to_rgb(), to.to_rgb());
     let mix = |x: f32, y: f32| x + (y - x) * ratio;
     gpui::Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()

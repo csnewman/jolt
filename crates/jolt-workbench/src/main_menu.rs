@@ -75,6 +75,11 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorUnindentSelection"
         | "EditorIndentLineOrSelection" => {}
         "PasteMultiple" | "GotoLine" | "Back" | "Forward" => {}
+        "EditorCloneCaretAbove"
+        | "EditorCloneCaretBelow"
+        | "SelectNextOccurrence"
+        | "SelectAllOccurrences"
+        | "UnselectPreviousOccurrence" => {}
         "EditorToggleColumnMode" => item.checked = editor.column_mode,
         "$Undo" => item.enabled = editor.undo,
         "$Redo" => item.enabled = editor.redo,
