@@ -418,9 +418,14 @@ mod fake_key {
                 if !originals.contains_key(&(class as usize)) {
                     let method = ffi::class_getInstanceMethod(class, sel);
                     let Some(original) = ffi::method_getImplementation(method) else { return };
-                    originals.insert(class as usize, original as usize);
                     let replacement: Imp = std::mem::transmute::<IsKeyWindow, Imp>(is_key_window);
-                    ffi::class_replaceMethod(class, sel, replacement, ffi::method_getTypeEncoding(method));
+                    // KVO may have created a subclass since the first fake activation.
+                    // An inherited replacement already delegates through the superclass.
+                    // Recording it as the original recurses on window teardown.
+                    if original as usize != replacement as usize {
+                        originals.insert(class as usize, original as usize);
+                        ffi::class_replaceMethod(class, sel, replacement, ffi::method_getTypeEncoding(method));
+                    }
                 }
             }
             let resigned: Vec<usize> = {
