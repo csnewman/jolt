@@ -1,5 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/util-rt/src/com/intellij/openapi/util/io/FileUtilRt.java (file size limits).
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/util-rt/src/com/intellij/openapi/util/io/FileUtilRt.java (file size limits)
+// - platform/core-impl/src/com/intellij/openapi/fileEditor/impl/LoadTextUtil.java
 
 //! Documents: file text in a rope, so editing and line lookup stay cheap however large the file.
 
@@ -19,6 +21,7 @@ pub const CONTENT_LOAD_LIMIT: u64 = 20 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Document {
     rope: Rope,
+    pub format: FileFormat,
     /// Whether the file is small enough for language features.
     pub language_features: bool,
 }
@@ -26,7 +29,7 @@ pub struct Document {
 impl Document {
     pub fn from_text(text: &str) -> Self {
         let size = text.len() as u64;
-        Self { rope: Rope::from_str(text), language_features: size <= INTELLISENSE_LIMIT }
+        Self { format: FileFormat::default(), rope: Rope::from_str(text), language_features: size <= INTELLISENSE_LIMIT }
     }
 
     pub fn line_count(&self) -> usize {
@@ -66,6 +69,10 @@ impl Document {
     /// The character at `column` of `line`, if it is not past the end.
     pub fn char_at(&self, line: usize, column: usize) -> Option<char> {
         (column < self.line_len(line)).then(|| self.rope.line(line).char(column))
+    }
+
+    pub fn same_text(&self, other: &Self) -> bool {
+        self.rope == other.rope
     }
 
     /// The whole text.
@@ -127,7 +134,7 @@ pub enum Opened {
     TooLarge {
         size: u64,
     },
-    /// Not valid UTF-8.
+    /// Binary or unsupported encoding.
     Binary,
     Error(String),
 }
@@ -141,10 +148,7 @@ pub fn open(path: &Path) -> Opened {
         return Opened::TooLarge { size };
     }
     match std::fs::read(path) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => Opened::Text(Arc::new(Document::from_text(&text))),
-            Err(_) => Opened::Binary,
-        },
+        Ok(bytes) => decode(&bytes).map_or(Opened::Binary, |doc| Opened::Text(Arc::new(doc))),
         Err(error) => Opened::Error(error.to_string()),
     }
 }
@@ -180,5 +184,141 @@ mod tests {
     #[test]
     fn final_line_break_starts_an_empty_line() {
         assert_eq!(Document::from_text("a\n").line_count(), 2);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Encoding {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+impl Encoding {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16LE",
+            Self::Utf16Be => "UTF-16BE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Endings {
+    #[default]
+    Lf,
+    Crlf,
+    Cr,
+    Mixed,
+}
+impl Endings {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lf => "LF",
+            Self::Crlf => "CRLF",
+            Self::Cr => "CR",
+            Self::Mixed => "Mixed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileFormat {
+    pub encoding: Encoding,
+    pub endings: Endings,
+}
+
+impl FileFormat {
+    pub fn encode(self, document: &Document) -> Vec<u8> {
+        let mut text = document.contents();
+        if self.endings != Endings::Mixed {
+            if text.contains('\r') {
+                text = text.replace("\r\n", "\n").replace('\r', "\n");
+            }
+            match self.endings {
+                Endings::Cr => text = text.replace('\n', "\r"),
+                Endings::Crlf => text = text.replace('\n', "\r\n"),
+                _ => {}
+            }
+        }
+        match self.encoding {
+            Encoding::Utf8 => text.into_bytes(),
+            Encoding::Utf8Bom => {
+                text.insert(0, '\u{feff}');
+                text.into_bytes()
+            }
+            encoding => std::iter::once(0xfeff)
+                .chain(text.encode_utf16())
+                .flat_map(|unit| if encoding == Encoding::Utf16Le { unit.to_le_bytes() } else { unit.to_be_bytes() })
+                .collect(),
+        }
+    }
+}
+
+/// LoadTextUtil detects the BOM before decoding. Never accept lossy replacement
+/// characters on a failed decode. Preserve heterogeneous endings until converted.
+pub fn decode(bytes: &[u8]) -> Option<Document> {
+    let (encoding, mut text) = match bytes {
+        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+            if rest.len() % 2 != 0 {
+                return None;
+            }
+            let little = bytes[0] == 0xff;
+            let units =
+                rest.chunks_exact(2).map(|s| if little { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) });
+            (if little { Encoding::Utf16Le } else { Encoding::Utf16Be }, char::decode_utf16(units).collect::<Result<String, _>>().ok()?)
+        }
+        [0xef, 0xbb, 0xbf, rest @ ..] => (Encoding::Utf8Bom, std::str::from_utf8(rest).ok()?.to_owned()),
+        _ => (Encoding::Utf8, std::str::from_utf8(bytes).ok()?.to_owned()),
+    };
+    if text.contains('\0') {
+        return None;
+    }
+    let endings = if !text.contains('\r') {
+        Endings::Lf
+    } else if !text.contains('\n') {
+        text = text.replace('\r', "\n");
+        Endings::Cr
+    } else {
+        let remainder = text.replace("\r\n", "");
+        if remainder.contains(['\r', '\n']) {
+            Endings::Mixed
+        } else {
+            text = text.replace("\r\n", "\n");
+            Endings::Crlf
+        }
+    };
+    let mut doc = Document::from_text(&text);
+    doc.format = FileFormat { encoding, endings };
+    Some(doc)
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+    #[test]
+    fn lossless_round_trips() {
+        let doc = Document::from_text("one\n😀\nno final newline");
+        for encoding in [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Utf16Le, Encoding::Utf16Be] {
+            for endings in [Endings::Lf, Endings::Crlf, Endings::Cr] {
+                let format = FileFormat { encoding, endings };
+                let bytes = format.encode(&doc);
+                let reread = decode(&bytes).unwrap();
+                assert_eq!(reread.format, format);
+                assert!(reread.same_text(&doc));
+            }
+        }
+    }
+    #[test]
+    fn mixed_and_invalid() {
+        let bytes = b"first\r\nsecond\nthird\r";
+        let doc = decode(bytes).unwrap();
+        assert_eq!(doc.format.encode(&doc), bytes);
+        for invalid in [&b"a\0b"[..], &[0xff], &[0xfe, 0xff, 0], &[0xff, 0xfe, 0, 0xd8]] {
+            assert!(decode(invalid).is_none());
+        }
     }
 }
