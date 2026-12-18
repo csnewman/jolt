@@ -10,6 +10,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/CaretData.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorPainter.java
 // - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/indentGuide/IndentGuideRenderer.java
+// - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/indentGuide/IndentGuides.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/stickyLines/VisualStickyLines.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorMarkupModelImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorCaretPainter.java
@@ -2096,21 +2097,27 @@ impl Frame {
         let text_metrics = self.metrics.font;
         let carets = window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
             let mut caret_x = Vec::new();
+            if !embedded
+                && settings.indent_guides
+                && let Some(color) = cx.theme().scheme_color("INDENT_GUIDE")
+            {
+                for (level, start, end) in indent_guides(&self.document, first, last) {
+                    let left = text_x + px(self.metrics.space_width * level as f32);
+                    window
+                        .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
+                }
+            }
             for line in first..last {
                 let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
                 let shaped = self.shape(display.text.clone().into(), self.font_size, self.colors.text, window);
                 let x = text_x + display.x;
                 widest = widest.max(display.x + shaped.width);
-                if !embedded && (settings.indent_guides || settings.whitespaces) {
+                if !embedded && settings.whitespaces {
                     let source =
                         self.document.line_slice(line, display.first_column, display.first_column + display.starts.len().saturating_sub(1));
                     let leading = source.chars().take_while(|c| c.is_whitespace()).count();
                     let trailing = source.trim_end().chars().count();
-                    let mut visual = 0;
                     for (i, ch) in source.chars().enumerate() {
-                        if !settings.whitespaces && i >= leading {
-                            break;
-                        }
                         if !matches!(ch, ' ' | '\t') {
                             continue;
                         }
@@ -2118,16 +2125,6 @@ impl Frame {
                         let start = x + display.x_for_column(col, &shaped, &self.metrics);
                         let end = x + display.x_for_column(col + 1, &shaped, &self.metrics);
                         let top = line_top(line);
-                        if settings.indent_guides
-                            && display.first_column == 0
-                            && i < leading
-                            && visual > 0
-                            && visual % TAB_SIZE == 0
-                            && let Some(color) = cx.theme().scheme_color("INDENT_GUIDE")
-                        {
-                            window.paint_quad(fill(Bounds::new(point(start, top), size(px(1.), line_height)), color));
-                        }
-                        visual = crate::line_actions::advance(visual, ch);
                         let pos = Position { line, column: col };
                         let selected = self.selection.is_some_and(|(a, b)| a <= pos && pos < b);
                         let region = if i >= trailing {
@@ -2686,4 +2683,46 @@ fn plain_text_sticky_scopes_skip_blank_lines() {
     let doc = Document::from_text("outer\n    middle\n\n        child\nend");
     assert_eq!(sticky_parents(&doc, 3), [0, 1]);
     assert!(sticky_parents(&doc, 4).is_empty());
+}
+
+// IndentGuides.buildDescriptors pushes the previous indentation on a jump of
+// more than one column. Stop looking back at the nearest top-level statement.
+fn indent_guides(doc: &Document, first: usize, last: usize) -> Vec<(usize, usize, usize)> {
+    let indent = |line: usize| {
+        let text = doc.line(line);
+        let body = text.trim_start();
+        (!body.is_empty()).then(|| crate::line_actions::visual_column(&text[..text.len() - body.len()]))
+    };
+    let start = (0..first.min(doc.line_count())).rev().find(|&i| indent(i) == Some(0)).unwrap_or(0);
+    let mut result = vec![];
+    let mut stack: Vec<(usize, usize)> = vec![];
+    let mut prev = None;
+    for i in start..last.min(doc.line_count()) {
+        let Some(current) = indent(i) else { continue };
+        while let Some(&(level, begin)) = stack.last()
+            && current <= level
+        {
+            stack.pop();
+            if first < i {
+                result.push((level, begin.max(first), i));
+            }
+        }
+        if let Some((level, line)) = prev
+            && level > 0
+            && current > level + 1
+        {
+            stack.push((level, line + 1));
+        }
+        prev = Some((current, i));
+    }
+    result.extend(stack.into_iter().map(|(level, begin)| (level, begin.max(first), last)));
+    result
+}
+#[test]
+fn guides_follow_scopes_and_ignore_flat_alignment() {
+    let doc = Document::from_text("a\n    b\n        c\n        d\n    e");
+    assert_eq!(indent_guides(&doc, 0, 5), [(4, 2, 4)]);
+    assert_eq!(indent_guides(&doc, 3, 5), [(4, 3, 4)]);
+    let aligned = Document::from_text("            title\n            text");
+    assert!(indent_guides(&aligned, 0, 2).is_empty());
 }
