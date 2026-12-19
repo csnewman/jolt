@@ -7,12 +7,18 @@ use gpui::{
 };
 
 pub fn size_aware<R: IntoElement>(build: impl FnOnce(Size<Pixels>, &mut Window, &mut App) -> R + 'static) -> impl IntoElement {
-    SizeAware(Some(move |size, window: &mut Window, cx: &mut App| build(size, window, cx).into_any_element()))
+    with_allocation(move |bounds, window, cx| build(bounds.size, window, cx))
+}
+
+pub(crate) fn with_allocation<R: IntoElement>(
+    build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> R + 'static,
+) -> impl IntoElement {
+    SizeAware(Some(move |bounds, window: &mut Window, cx: &mut App| build(bounds, window, cx).into_any_element()))
 }
 
 struct SizeAware<F>(Option<F>);
 
-impl<F: FnOnce(Size<Pixels>, &mut Window, &mut App) -> AnyElement + 'static> Element for SizeAware<F> {
+impl<F: FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> AnyElement + 'static> Element for SizeAware<F> {
     type RequestLayoutState = ();
     type PrepaintState = AnyElement;
 
@@ -44,7 +50,7 @@ impl<F: FnOnce(Size<Pixels>, &mut Window, &mut App) -> AnyElement + 'static> Ele
         cx: &mut App,
     ) -> AnyElement {
         let build = self.0.take().expect("size-aware element prepainted twice");
-        let mut child = build(bounds.size, window, cx);
+        let mut child = build(bounds, window, cx);
         child.layout_as_root(bounds.size.map(AvailableSpace::Definite), window, cx);
         child.prepaint_at(bounds.origin, window, cx);
         child

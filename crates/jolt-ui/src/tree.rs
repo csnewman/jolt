@@ -253,9 +253,7 @@ pub struct Tree<T: TreeId> {
     single_click_dirs: bool,
     smart_expander: bool,
     empty_text: Option<SharedString>,
-    /// The tree's bounds in the window at the last layout, for its status text and the popups
-    /// shown at its selection.
-    size: gpui::Size<f32>,
+    /// Origin for popups shown at the selection.
     origin: Point<Pixels>,
     renderer: Rc<Renderer<T>>,
     focus_handle: FocusHandle,
@@ -364,7 +362,6 @@ impl<T: TreeId> Tree<T> {
             single_click_dirs: false,
             smart_expander: false,
             empty_text: None,
-            size: gpui::Size::default(),
             origin: Point::default(),
             renderer: Rc::new(renderer),
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -1146,7 +1143,13 @@ fn find<'a, T: PartialEq>(nodes: &'a [TreeNode<T>], id: &T) -> Option<&'a TreeNo
 }
 
 impl<T: TreeId> Render for Tree<T> {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::size_aware(cx.processor(|this, size: gpui::Size<Pixels>, window, cx| this.render_at_size(size.map(f32::from), window, cx)))
+    }
+}
+
+impl<T: TreeId> Tree<T> {
+    fn render_at_size(&mut self, size: gpui::Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<T> {
         let focused = if self.selection_always_focused {
             true
         } else if self.always_focused {
@@ -1181,8 +1184,7 @@ impl<T: TreeId> Render for Tree<T> {
         let (vertical_shows, horizontal_shows) = (shows(&self.scrollbar), shows(&self.horizontal_scrollbar));
         let empty = self.rows.is_empty();
         let this = cx.weak_entity();
-        let status =
-            self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, self.size, true, window, cx));
+        let status = self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, size, true, window, cx));
         div()
             .id("tree")
             .relative()
@@ -1230,7 +1232,7 @@ impl<T: TreeId> Render for Tree<T> {
                         .with_width_from_item(Some(index))
                 })
                 .pt(px(layout.inset_top))
-                .pb(px(layout.inset_bottom + layout.additional_height(self.size.height)))
+                .pb(px(layout.inset_bottom + layout.additional_height(size.height)))
                 // An opaque scroll bar takes its width from the viewport, which clips the rows
                 // (`JBScrollPane.Layout`): a margin, as padding would still show rows under it.
                 .mr(bar_room)
@@ -1242,15 +1244,7 @@ impl<T: TreeId> Render for Tree<T> {
             .child(
                 canvas(
                     move |bounds, _, cx| {
-                        let size = gpui::size(f32::from(bounds.size.width), f32::from(bounds.size.height));
-                        this.update(cx, |tree, cx| {
-                            tree.origin = bounds.origin;
-                            if tree.size != size {
-                                tree.size = size;
-                                cx.notify();
-                            }
-                        })
-                        .ok();
+                        this.update(cx, |tree, _| tree.origin = bounds.origin).ok();
                     },
                     move |bounds, _, _, _| {
                         let base = handle.0.borrow().base_handle.clone();

@@ -86,8 +86,6 @@ pub struct Table {
     viewport_width: f32,
     empty_text: SharedString,
     renderer: Rc<Renderer>,
-    /// The rows' size at the last layout, for the column widths and the empty text.
-    size: gpui::Size<f32>,
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     scrollbar: Entity<Scrollbar>,
@@ -135,7 +133,6 @@ impl Table {
             // `StatusText.getDefaultEmptyText`.
             empty_text: "Nothing to show".into(),
             renderer: Rc::new(renderer),
-            size: gpui::Size::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll_handle,
             scrollbar,
@@ -391,18 +388,25 @@ fn resize_columns(preferred: &[i64], target: i64) -> Vec<i64> {
 }
 
 impl Render for Table {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::size_aware(
+            cx.processor(|this, size: gpui::Size<gpui::Pixels>, window, cx| this.render_at_size(size.map(f32::from), window, cx)),
+        )
+    }
+}
+
+impl Table {
+    fn render_at_size(&mut self, size: gpui::Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let focused = self.focus_handle.contains_focused(window, cx);
         let theme = cx.theme();
-        let widths = self.column_widths(self.size.width);
+        let widths = self.column_widths(size.width);
         let header = self.render_header(&widths, cx);
         let range = self.scrollbar.read(cx).range();
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();
         let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
-        let this = cx.weak_entity();
         let status = (self.row_count == 0).then(|| {
-            let rows = self.size;
+            let rows = gpui::size(size.width, (size.height - Self::header_height(cx)).max(0.));
             crate::status_text::status_text(self.empty_text.clone(), rows, true, window, cx)
         });
         let row_widths = widths.clone();
@@ -440,16 +444,7 @@ impl Render for Table {
                     )
                     .child(
                         canvas(
-                            move |bounds, _, cx| {
-                                let size = gpui::size(f32::from(bounds.size.width), f32::from(bounds.size.height));
-                                this.update(cx, |table, cx| {
-                                    if table.size != size {
-                                        table.size = size;
-                                        cx.notify();
-                                    }
-                                })
-                                .ok();
-                            },
+                            |_, _, _| {},
                             move |bounds, _, _, _| {
                                 let base = handle.0.borrow().base_handle.clone();
                                 let viewport = bounds.size.height;

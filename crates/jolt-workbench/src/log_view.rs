@@ -742,7 +742,13 @@ impl GitLogView {
                     .child(toolbar),
             )
             .child(div().flex_1())
-            .child(div().mt(px(mig_center(TOOLBAR_ROW_HEIGHT, jolt_ui::action_toolbar::HEIGHT))).flex_none().child(corner))
+            .child(
+                div()
+                    .mt(px(mig_center(TOOLBAR_ROW_HEIGHT, jolt_ui::action_toolbar::HEIGHT)))
+                    .flex_none()
+                    .w(px(corner.preferred_width()))
+                    .child(corner),
+            )
             .into_any_element()
     }
 

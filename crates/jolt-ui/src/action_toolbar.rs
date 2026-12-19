@@ -12,8 +12,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    StatefulInteractiveElement as _, Styled, Window, anchored, canvas, deferred, div, px,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement as _, Styled,
+    Window, anchored, deferred, div, px,
 };
 
 use crate::ActiveTheme;
@@ -99,11 +99,9 @@ impl Item {
     }
 }
 
-/// What the toolbar remembers between frames: its bounds at the last layout, and whether the
-/// popup of its actions shows.
+/// Whether the overflow popup is open and hovered.
 #[derive(Default)]
 struct ToolbarState {
-    bounds: Option<Bounds<Pixels>>,
     popup: bool,
     /// The mouse is over the expand icon's space (`myAutoPopupRec`), or over the popup.
     over_expand: bool,
@@ -211,81 +209,54 @@ impl ActionToolbar {
 impl RenderOnce for ActionToolbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| ToolbarState::default());
-        let split = self.items.iter().position(|item| matches!(item, Item::Spacer)).unwrap_or(self.items.len());
-        let (left, right) = self.items.split_at(split);
         let vertical = self.vertical;
-        let right_length: f32 = right.iter().map(Item::length).sum();
-        let bounds = state.read(cx).bounds;
-        let visible = match bounds {
-            Some(bounds) if vertical => Self::visible_count(left, f32::from(bounds.size.height) - 2. * INSET_Y - right_length),
-            Some(bounds) => {
-                let (inset_left, inset_right) = self.insets_x.unwrap_or((INSET_X, INSET_X));
-                Self::visible_count(left, f32::from(bounds.size.width) - inset_left - inset_right - right_length)
-            }
-            None => left.len(),
-        };
-        let overflows = visible < left.len();
-        let popup = overflows && state.read(cx).popup;
-        let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
-        if overflows {
-            // `paintComponent`: the icon at the end of the space past the last item shown, a
-            // pixel in, centered across the toolbar; the mouse over that space shows the popup.
-            let hover = state.clone();
-            let space = div().id("toolbar-expand").flex_1().flex();
-            let space = if vertical {
-                space.w(px(BUTTON_HEIGHT)).flex_col().items_center().justify_end().pb(px(1.))
+        let container = div().flex_none();
+        let container =
+            if vertical { container.w(px(VERTICAL_WIDTH)).h_full().min_h_0() } else { container.w_full().min_w_0().h(px(self.height)) };
+        container.child(crate::size_aware::with_allocation(move |bounds, window, cx| {
+            let split = self.items.iter().position(|item| matches!(item, Item::Spacer)).unwrap_or(self.items.len());
+            let (left, right) = self.items.split_at(split);
+            let right_length: f32 = right.iter().map(Item::length).sum();
+            let (inset_left, inset_right) = self.insets_x.unwrap_or((INSET_X, INSET_X));
+            let length = if vertical {
+                f32::from(bounds.size.height) - 2. * INSET_Y
             } else {
-                space.h(px(BUTTON_HEIGHT)).items_center().justify_end().pr(px(1.))
+                f32::from(bounds.size.width) - inset_left - inset_right
             };
-            row.push(
-                space
-                    .child(crate::icon(EXPAND_ICON_PATH).size(px(EXPAND_ICON)))
-                    .on_hover(move |hovered, _, cx| {
-                        hover.update(cx, |state, cx| {
-                            state.over_expand = *hovered;
-                            state.popup |= *hovered;
-                            cx.notify();
-                        });
-                        if !*hovered {
-                            ToolbarState::close_unless_over(&hover, cx);
-                        }
-                    })
-                    .into_any_element(),
-            );
-        }
-        let right: Vec<AnyElement> = right.iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
-        row.extend(right);
-        let measured = state.clone();
-        let height = self.height;
-        let (inset_left, inset_right) = self.insets_x.unwrap_or((INSET_X, INSET_X));
-        let toolbar = div().relative().overflow_hidden().flex_none().pl(px(inset_left)).pr(px(inset_right)).flex();
-        let toolbar = if vertical {
-            toolbar.w(px(VERTICAL_WIDTH)).h_full().min_h_0().py(px(INSET_Y)).flex_col().items_center()
-        } else {
-            toolbar.w_full().min_w_0().h(px(height)).items_center()
-        };
-        toolbar
-            .children(row)
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let resized = measured.update(cx, |state, _| {
-                            let resized = state.bounds.map(|old| old.size) != Some(bounds.size);
-                            state.bounds = Some(bounds);
-                            resized
-                        });
-                        if resized {
-                            crate::refresh_after_draw(window, cx);
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .when_some(bounds.filter(|_| popup), |toolbar, bounds| {
+            let visible = Self::visible_count(left, length - right_length);
+            let overflows = visible < left.len();
+            let popup = overflows && state.read(cx).popup;
+            let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
+            if overflows {
+                // `paintComponent`: the icon at the end of the space past the last item shown, a
+                // pixel in, centered across the toolbar; the mouse over that space shows the popup.
+                let hover = state.clone();
+                let space = div().id("toolbar-expand").flex_1().flex();
+                let space = if vertical {
+                    space.w(px(BUTTON_HEIGHT)).flex_col().items_center().justify_end().pb(px(1.))
+                } else {
+                    space.h(px(BUTTON_HEIGHT)).items_center().justify_end().pr(px(1.))
+                };
+                row.push(
+                    space
+                        .child(crate::icon(EXPAND_ICON_PATH).size(px(EXPAND_ICON)))
+                        .on_hover(move |hovered, _, cx| {
+                            hover.update(cx, |state, cx| {
+                                state.over_expand = *hovered;
+                                state.popup |= *hovered;
+                                cx.notify();
+                            });
+                            if !*hovered {
+                                ToolbarState::close_unless_over(&hover, cx);
+                            }
+                        })
+                        .into_any_element(),
+                );
+            }
+            let right: Vec<AnyElement> = right.iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
+            row.extend(right);
+            let toolbar = div().size_full().relative().overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
+            toolbar.when(vertical, |d| d.py(px(INSET_Y)).flex_col()).children(row).when(popup, |toolbar| {
                 // `ActionToolbarImpl.showAutoPopup`: a horizontal `PopupToolbar` laid out without
                 // hiding anything, with this toolbar's border and background. A horizontal
                 // toolbar's holds the whole group, over this one; a vertical toolbar's holds the
@@ -302,7 +273,7 @@ impl RenderOnce for ActionToolbar {
                 };
                 let items: Vec<AnyElement> = shown.into_iter().map(|item| item.render(false, window, cx)).collect();
                 let frame = frame.id("toolbar-popup").px(px(INSET_X - border)).flex().items_center();
-                let frame = if vertical { frame.py(px(INSET_Y - border)) } else { frame.h(px(height)) };
+                let frame = if vertical { frame.py(px(INSET_Y - border)) } else { frame.h(px(self.height)) };
                 let placed = if vertical {
                     anchored().anchor(gpui::Anchor::BottomLeft).position(bounds.bottom_left())
                 } else {
@@ -333,5 +304,6 @@ impl RenderOnce for ActionToolbar {
                     .with_priority(1),
                 )
             })
+        }))
     }
 }
