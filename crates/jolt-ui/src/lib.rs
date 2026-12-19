@@ -34,6 +34,8 @@ pub mod notification_balloon;
 pub mod popup_menu;
 pub mod scrollbar;
 pub mod search_field;
+mod size_aware;
+pub use size_aware::size_aware;
 pub mod splitter;
 pub mod status_text;
 pub mod strings;

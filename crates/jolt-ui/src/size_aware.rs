@@ -1,0 +1,65 @@
+//! Fill the parent's allocation and build a subtree from that same frame's dimensions.
+//! Like UniformList, the child is a layout root. It can't affect its parent's intrinsic size.
+
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Size,
+    Style, Window, relative, size,
+};
+
+pub fn size_aware<R: IntoElement>(build: impl FnOnce(Size<Pixels>, &mut Window, &mut App) -> R + 'static) -> impl IntoElement {
+    SizeAware(Some(move |size, window: &mut Window, cx: &mut App| build(size, window, cx).into_any_element()))
+}
+
+struct SizeAware<F>(Option<F>);
+
+impl<F: FnOnce(Size<Pixels>, &mut Window, &mut App) -> AnyElement + 'static> Element for SizeAware<F> {
+    type RequestLayoutState = ();
+    type PrepaintState = AnyElement;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style { size: size(relative(1.).into(), relative(1.).into()), ..Default::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let build = self.0.take().expect("size-aware element prepainted twice");
+        let mut child = build(bounds.size, window, cx);
+        child.layout_as_root(bounds.size.map(AvailableSpace::Definite), window, cx);
+        child.prepaint_at(bounds.origin, window, cx);
+        child
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        child: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        child.paint(window, cx);
+    }
+}

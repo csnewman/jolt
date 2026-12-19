@@ -10,8 +10,8 @@
 //! `ide.splitter.mouseZone` of it) sets the proportion; double-clicking it halves the room.
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, DispatchPhase, ElementId, Hsla, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, RenderOnce, Styled, Window, canvas, div, prelude::*, px,
+    AnyElement, App, CursorStyle, DispatchPhase, ElementId, Hsla, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, RenderOnce, Styled, Window, canvas, div, prelude::*, px,
 };
 
 use crate::ActiveTheme as _;
@@ -21,11 +21,9 @@ const DIVIDER_WIDTH: f32 = 1.;
 /// `ide.splitter.mouseZone`: how far from the divider a drag starts.
 const MOUSE_ZONE: f32 = 6.;
 
-/// What a splitter keeps between frames: its bounds at the last layout, the proportion a drag
-/// set, and whether a drag is under way.
+/// The proportion set by the user and whether a drag is underway.
 #[derive(Default)]
 struct SplitterState {
-    bounds: Option<Bounds<Pixels>>,
     proportion: Option<f32>,
     dragging: bool,
 }
@@ -108,68 +106,52 @@ pub fn layout(total: f32, proportion: f32, first_minimum: f32, second_minimum: f
 impl RenderOnce for Splitter {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| SplitterState::default());
-        let bounds = state.read(cx).bounds;
         let proportion = state.read(cx).proportion.unwrap_or(self.proportion);
         let divider: Hsla = cx.theme().color_or("OnePixelDivider.background", 0x26282C);
         let vertical = self.vertical;
         let (first_minimum, second_minimum) = (self.first_minimum, self.second_minimum);
-        let total = bounds.map(|bounds| f32::from(if vertical { bounds.size.height } else { bounds.size.width }));
-        let (first_size, divider_size) = match total {
-            Some(total) => layout(total, proportion, first_minimum, second_minimum),
-            None => (0., DIVIDER_WIDTH),
-        };
-        let measured = state.clone();
-        let container = div().relative().size_full().flex();
-        let container = if vertical { container.flex_col() } else { container };
-        let first = div().flex_none().overflow_hidden().child(self.first);
-        let first = if vertical { first.w_full().h(px(first_size)) } else { first.h_full().w(px(first_size)) };
-        let line = div().flex_none().bg(divider);
-        let line = if vertical { line.w_full().h(px(divider_size)) } else { line.h_full().w(px(divider_size)) };
-        let second = div().flex_1().overflow_hidden().child(self.second);
-        let second = if vertical { second.w_full().min_h_0() } else { second.h_full().min_w_0() };
-        // The drag zone around the divider, over both parts.
-        let zone_start = px(first_size - MOUSE_ZONE + 1.);
-        let zone_size = px(2. * MOUSE_ZONE - 1. + divider_size);
-        let pressed = state.clone();
-        let zone = div()
-            .id(self.id.clone())
-            .absolute()
-            .cursor(if vertical { CursorStyle::ResizeUpDown } else { CursorStyle::ResizeLeftRight })
-            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                cx.stop_propagation();
-                pressed.update(cx, |state, cx| {
-                    if event.click_count == 2 {
-                        state.proportion = Some(0.5);
-                    } else {
-                        state.dragging = true;
-                    }
-                    cx.notify();
-                });
-                window.refresh();
-            });
-        let zone = if vertical {
-            zone.left_0().right_0().top(zone_start).h(zone_size)
-        } else {
-            zone.top_0().bottom_0().left(zone_start).w(zone_size)
-        };
-        let dragged = state.clone();
-        container
-            // Until the first layout gives the splitter its size, show nothing of the first part.
-            .when(total.is_some(), |d| d.child(first).child(line))
-            .child(second)
-            .when(total.is_some(), |d| d.child(zone))
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let resized = measured.update(cx, |state, _| {
-                            let resized = state.bounds.map(|old| old.size) != Some(bounds.size);
-                            state.bounds = Some(bounds);
-                            resized
-                        });
-                        if resized {
-                            crate::refresh_after_draw(window, cx);
+        // Splitter.doLayout uses this pass's allocation. Reusing the previous bounds
+        // makes each nested divider fall another frame behind a live window resize.
+        crate::size_aware(move |size, _, _| {
+            let total = f32::from(if vertical { size.height } else { size.width });
+            let (first_size, divider_size) = layout(total, proportion, first_minimum, second_minimum);
+            let container = div().relative().size_full().flex();
+            let container = if vertical { container.flex_col() } else { container };
+            let first = div().flex_none().overflow_hidden().child(self.first);
+            let first = if vertical { first.w_full().h(px(first_size)) } else { first.h_full().w(px(first_size)) };
+            let line = div().flex_none().bg(divider);
+            let line = if vertical { line.w_full().h(px(divider_size)) } else { line.h_full().w(px(divider_size)) };
+            let second = div().flex_1().overflow_hidden().child(self.second);
+            let second = if vertical { second.w_full().min_h_0() } else { second.h_full().min_w_0() };
+            // The drag zone around the divider, over both parts.
+            let zone_start = px(first_size - MOUSE_ZONE + 1.);
+            let zone_size = px(2. * MOUSE_ZONE - 1. + divider_size);
+            let pressed = state.clone();
+            let zone = div()
+                .id(self.id.clone())
+                .absolute()
+                .cursor(if vertical { CursorStyle::ResizeUpDown } else { CursorStyle::ResizeLeftRight })
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    cx.stop_propagation();
+                    pressed.update(cx, |state, cx| {
+                        if event.click_count == 2 {
+                            state.proportion = Some(0.5);
+                        } else {
+                            state.dragging = true;
                         }
-                    },
+                        cx.notify();
+                    });
+                    window.refresh();
+                });
+            let zone = if vertical {
+                zone.left_0().right_0().top(zone_start).h(zone_size)
+            } else {
+                zone.top_0().bottom_0().left(zone_start).w(zone_size)
+            };
+            let dragged = state.clone();
+            container.child(first).child(line).child(second).child(zone).child(
+                canvas(
+                    |_, _, _| {},
                     move |bounds, _, window, cx| {
                         if !dragged.read(cx).dragging {
                             return;
@@ -202,6 +184,7 @@ impl RenderOnce for Splitter {
                 .left_0()
                 .size_full(),
             )
+        })
     }
 }
 

@@ -32,6 +32,7 @@ use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::splitter::Splitter;
+use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use jolt_ui::action_toolbar::ActionToolbar;
@@ -131,16 +132,13 @@ pub struct GitLogView {
     selected: Option<usize>,
     /// The commits table's focus, which colors its selection as focused.
     table_focus: FocusHandle,
-    table_scroll: ScrollHandle,
+    table_scroll: UniformListScrollHandle,
     /// The selected commit's details, once read (`CommitDetailsListPanel`).
     details: Option<commit_details::Details>,
     details_refs: commit_details::RefsState,
     details_scroll: ScrollHandle,
     details_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
     table_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
-    /// The details pane's width at the last layout, which its text wraps to.
-    details_width: std::rc::Rc<std::cell::Cell<f32>>,
-    details_height: std::rc::Rc<std::cell::Cell<f32>>,
     /// The selected commit's changes, once read, grouped as the changes tree shows them.
     selected_changes: Option<Vec<stage_tree::Node>>,
     error: Option<SharedString>,
@@ -212,7 +210,7 @@ impl GitLogView {
             tree
         });
         let details_scroll = ScrollHandle::new();
-        let table_scroll = ScrollHandle::new();
+        let table_scroll = UniformListScrollHandle::new();
         let mut view = Self {
             root_name,
             module,
@@ -236,13 +234,11 @@ impl GitLogView {
             selected: None,
             table_focus: cx.focus_handle(),
             table_scroll: table_scroll.clone(),
-            table_scrollbar: jolt_ui::scrollbar::for_handle(&table_scroll, cx),
+            table_scrollbar: jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx),
             details: None,
             details_refs: commit_details::RefsState::default(),
             details_scrollbar: jolt_ui::scrollbar::for_handle(&details_scroll, cx),
             details_scroll,
-            details_width: std::rc::Rc::default(),
-            details_height: std::rc::Rc::default(),
             error: None,
         };
         view.refresh(cx);
@@ -778,7 +774,7 @@ impl GitLogView {
         ((author + CELL_PADDING).min(MAX_DYNAMIC_COLUMN_WIDTH), (date + CELL_PADDING + ADDITIONAL_GAP).min(MAX_DYNAMIC_COLUMN_WIDTH))
     }
 
-    fn render_table(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rows(&self, range: std::ops::Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
@@ -815,11 +811,9 @@ impl GitLogView {
                 widths
             }
         };
-        let rows: Vec<AnyElement> = self
-            .commits
-            .iter()
-            .enumerate()
-            .map(|(index, commit)| {
+        range
+            .map(|index| {
+                let commit = &self.commits[index];
                 let graph = self.graph.get(index).cloned();
                 let is_head = self.head.as_deref() == Some(commit.hash.as_str());
                 let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
@@ -917,23 +911,32 @@ impl GitLogView {
                     }))
                     .into_any_element()
             })
-            .collect();
+            .collect()
+    }
+
+    fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let scroll = self.table_scroll.0.borrow().base_handle.clone();
         // `VcsLogUiUtil.installScrollingAndProgress`: the table in a scroll pane with a
         // `ScrollableContentBorder` along the top, its line showing only while the table is
         // scrolled; an opaque scroll bar takes its width from the rows.
-        let scrolled = self.table_scroll.offset().y < px(0.);
-        let overflows = self.table_scroll.max_offset().y > px(0.);
+        let scrolled = scroll.offset().y < px(0.);
+        let overflows = scroll.max_offset().y > px(0.);
         let room = if overflows && self.table_scrollbar.read(cx).takes_space(cx) { jolt_ui::scrollbar::THICKNESS } else { px(0.) };
+        // VcsLogGraphTable is a JTable. Like BasicTableUI.paint, only build the
+        // rows intersecting the clip, keeping the commit indices for selection.
+        let table =
+            uniform_list("log-table", self.commits.len(), cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)))
+                .track_scroll(&self.table_scroll)
+                .size_full()
+                .pr(room);
         let table = div()
-            .id("log-table")
+            .id("log-table-focus")
             .track_focus(&self.table_focus)
-            .track_scroll(&self.table_scroll)
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .size_full()
-            .pr(room)
-            .overflow_y_scroll()
-            .children(rows);
-        jolt_ui::scrollbar::vertical_pane(table, &self.table_scroll, &self.table_scrollbar, cx)
+            .child(table);
+        jolt_ui::scrollbar::vertical_pane(table, &scroll, &self.table_scrollbar, cx)
             .flex_1()
             .min_h_0()
             .border_t_1()
@@ -943,48 +946,29 @@ impl GitLogView {
 
     /// The commit details (`CommitDetailsListPanel`): the panel in a scroll pane, wrapped to the
     /// pane's width less a legacy scroll bar's, or the empty text with no commit selected.
-    fn render_commit_details(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let (measured, measured_height) = (self.details_width.clone(), self.details_height.clone());
-        let measure = canvas(
-            move |bounds, window, cx| {
-                let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                if measured.get() != width || measured_height.get() != height {
-                    measured.set(width);
-                    measured_height.set(height);
-                    jolt_ui::refresh_after_draw(window, cx);
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+    fn render_commit_details(&self, size: gpui::Size<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // `CommitDetailsListPanel`'s `StatusText`, shown above the center while no commit is shown:
         // `vcs.log.changes.details.no.commits.selected.status` once the selection is empty
         // (`VcsLogCommitSelectionListenerForDetails.onEmptySelection`).
         let Some(details) = &self.details else {
-            let owner = gpui::size(self.details_width.get(), self.details_height.get());
+            let owner = size.map(f32::from);
             let empty =
                 self.selected.is_none().then(|| jolt_ui::status_text::status_text("No commits selected".into(), owner, true, window, cx));
-            return div().relative().size_full().children(empty).child(measure).into_any_element();
+            return div().relative().size_full().children(empty).into_any_element();
         };
         // `CommitDetailsPanel`'s toolbar holds only internal actions and the signature statuses,
         // which Jolt doesn't show: with nothing in it, it takes no room.
-        let width = self.details_width.get();
+        let width = f32::from(size.width);
         let (panel, height) = commit_details::render(details, &self.details_refs, width, window, cx);
-        let overflows = self.details_scroll.max_offset().y > px(0.);
+        let overflows = height > f32::from(size.height);
         let room = if overflows && self.details_scrollbar.read(cx).takes_space(cx) { f32::from(jolt_ui::scrollbar::THICKNESS) } else { 0. };
         let (panel, _) =
             if room > 0. { commit_details::render(details, &self.details_refs, width - room, window, cx) } else { (panel, height) };
         let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel);
-        jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx)
-            .size_full()
-            .child(measure)
-            .into_any_element()
+        jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx).size_full().into_any_element()
     }
 
-    fn render_details(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {
         let changes = self.changes_tree.clone();
         // The changes browser's toolbars (`TreeActionsToolbarPanel`, 36 pixels tall): diff, revert,
         // the file's history and view options, then expand and collapse at the right.
@@ -1019,7 +1003,14 @@ impl GitLogView {
                 changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
             }));
         let browser = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().pt(px(1.)).child(changes));
-        Splitter::new("log-details-splitter", true, DETAILS_PROPORTION, browser, self.render_commit_details(window, cx)).into_any_element()
+        Splitter::new(
+            "log-details-splitter",
+            true,
+            DETAILS_PROPORTION,
+            browser,
+            jolt_ui::size_aware(cx.processor(|this, size, window, cx| this.render_commit_details(size, window, cx))),
+        )
+        .into_any_element()
     }
 }
 
@@ -1035,8 +1026,8 @@ impl Render for GitLogView {
         let strip = self.render_strip();
         let branches = self.render_branches();
         let filters = self.render_filters(window, cx);
-        let table = self.render_table(window, cx);
-        let details = self.render_details(window, cx);
+        let table = self.render_table(cx);
+        let details = self.render_details(cx);
         // The strip, then the branches (their panel's own line at the left, `SideBorder.LEFT`)
         // split from the log, whose table is split from the details.
         let branches = div()
