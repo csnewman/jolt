@@ -27,6 +27,7 @@
 //! The editor area: editor tabs over the open file's editor.
 
 mod files;
+mod floating;
 mod groups;
 mod storage;
 mod workspace;
@@ -250,6 +251,12 @@ impl EditorArea {
 
     fn open_at_path(&mut self, path: PathBuf, mode: OpenMode, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.side();
+        if let Some(t) = self.tabs.iter().find(|t| t.path == path && !t.in_side(side))
+            && let Some(handle) = self.groups.floating.get(&t.side)
+        {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
         let existing = self.tabs.iter().any(|t| t.path == path);
         let index =
             EditorTab::open(&mut self.tabs, self.active, path, matches!(mode, OpenMode::Preview), |path| Self::load(path, window, cx));
@@ -874,12 +881,18 @@ impl EditorArea {
             .drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)))
             .when(tab.is_some(), |d| {
                 let label = name.clone();
-                d.on_drag(groups::DragTab(index, side), move |_, _, _, cx| cx.new(|_| groups::DragImage(Some(label.clone())))).on_drop(
-                    cx.listener(move |this, drag: &groups::DragTab, window, cx| {
-                        cx.stop_propagation();
-                        this.reorder(drag, index, side, window, cx)
-                    }),
-                )
+                let owner = cx.weak_entity();
+                d.on_drag(groups::DragTab(index, side), move |drag, _, _, cx| {
+                    let _ = owner.update(cx, |area, _| {
+                        area.groups.drag = Some(*drag);
+                        area.groups.target = None
+                    });
+                    cx.new(|_| groups::DragImage(Some(label.clone())))
+                })
+                .on_drop(cx.listener(move |this, drag: &groups::DragTab, window, cx| {
+                    cx.stop_propagation();
+                    this.reorder(drag, index, side, window, cx)
+                }))
             })
             .group(group.clone())
             .relative()
@@ -1027,7 +1040,7 @@ impl EditorArea {
             })
     }
 
-    fn render_notice(&self, text: SharedString, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_notice(&self, text: SharedString, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
         div().size_full().flex().items_center().justify_center().text_color(editor::empty_text_foreground(theme)).child(text)
     }
@@ -1072,6 +1085,18 @@ impl Render for EditorArea {
         // header height).
         div()
             .id("editor-area")
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|area, event: &gpui::MouseUpEvent, window, cx| {
+                    let Some(drag) = area.groups.drag.take() else { return };
+                    area.groups.target = None;
+                    if cx.has_active_drag() && !Bounds::new(gpui::Point::default(), window.viewport_size()).contains(&event.position) {
+                        area.choose_side(drag.0, drag.1);
+                        area.detach(drag.0, Some(event.position), window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
             .track_focus(&self.focus_handle)
             .when(self.comparison_active, |d| {
                 d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {

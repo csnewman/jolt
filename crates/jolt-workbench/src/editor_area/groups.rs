@@ -102,6 +102,8 @@ impl Layout {
 pub(super) struct Groups {
     pub layout: Layout,
     pub next: usize,
+    pub floating: BTreeMap<usize, gpui::AnyWindowHandle>,
+    pub drag: Option<DragTab>,
     pub target: Option<(usize, Zone)>,
     pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
@@ -189,11 +191,14 @@ impl EditorTab {
 }
 impl EditorArea {
     pub(super) fn side(&self) -> usize {
-        self.active.and_then(|i| self.tabs.get(i)).map_or_else(|| self.groups.layout.first(), |t| t.side)
+        self.active
+            .and_then(|i| self.tabs.get(i))
+            .filter(|t| self.groups.layout.contains(t.side))
+            .map_or_else(|| self.groups.layout.first(), |t| t.side)
     }
     pub(super) fn selected(&self, side: usize) -> Option<usize> {
         if self.side() == side
-            && let Some(i) = self.active.filter(|i| *i < self.tabs.len())
+            && let Some(i) = self.active.filter(|i| self.tabs.get(*i).is_some_and(|t| t.in_side(side)))
         {
             return Some(i);
         }
@@ -249,6 +254,7 @@ impl EditorArea {
         false
     }
     pub(super) fn reorder(&mut self, drag: &DragTab, to: usize, side: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.groups.drag = None;
         self.groups.target = None;
         let from = drag.0;
         if from >= self.tabs.len() {
@@ -271,6 +277,7 @@ impl EditorArea {
         }
         let side = self.tabs[i].side;
         match id {
+            "EditSourceInNewWindow" => self.detach(i, None, window, cx),
             "ConfigureEditorTabs" => {
                 let name = self.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 jolt_settings::open_at(Some((name.into(), self.root.clone())), "editor.preferences.tabs", cx);

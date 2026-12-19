@@ -360,7 +360,7 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
             return context.preview;
         }
         "ConfigureEditorTabs" => item.enabled = true,
-        "EditSourceInNewWindow" => {}
+        "EditSourceInNewWindow" => item.enabled = true,
         "ReopenClosedTab" => {
             item.enabled = context.has_closed;
             return item.enabled;
