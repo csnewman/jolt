@@ -25,7 +25,7 @@ Status values:
 | Status bar | Widgets, breadcrumbs, encoding and line separator | Ported | |
 | Notifications | Balloons for events and errors | Ported | |
 | Recent projects | Opening and switching projects | Ported | |
-| Compact mode | Denser toolbars, tabs and tool windows | Ported | Uses the themes' compact values |
+| Compact mode | Denser toolbars, tabs and tool windows | Todo | The option is in Settings and the theme has compact values, but the setting never reaches the theme |
 | UI font | Custom UI font and size | Ported | |
 | Sync theme with OS | Switching between light and dark with the system | Ported | |
 | Tree indent guides and smaller indents | Tree appearance options | Ported | |
