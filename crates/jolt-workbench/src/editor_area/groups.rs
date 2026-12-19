@@ -3,6 +3,8 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorWindow.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
 // - platform/platform-api/src/com/intellij/openapi/ui/OnePixelDivider.java
+// - platform/platform-api/src/com/intellij/ui/tabs/TabsUtil.java
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/DockableEditorTabbedContainer.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/SplitAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/PinActiveTabAction.java
 
@@ -100,6 +102,8 @@ impl Layout {
 pub(super) struct Groups {
     pub layout: Layout,
     pub next: usize,
+    pub target: Option<(usize, Zone)>,
+    pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
     pub selected: BTreeMap<usize, PathBuf>,
 }
 impl Groups {
@@ -109,12 +113,53 @@ impl Groups {
         self.next
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Zone {
+    Center,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+impl Zone {
+    // TabsUtil.getDropSideFor partitions the rectangle into four trapezoids
+    // and a centre. Registry ide.tabbedPane.dragToSplitRatio defaults to 0.2.
+    fn at(x: f32, y: f32) -> Self {
+        [(1. - x, Self::Right), (x, Self::Left), (1. - y, Self::Bottom), (y, Self::Top)]
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|(d, _)| *d < 0.2)
+            .map_or(Self::Center, |(_, z)| z)
+    }
+    fn overlay(self, cx: &App) -> Div {
+        let theme = cx.theme();
+        let fill = theme.color_or("DragAndDrop.areaBackground", if theme.is_dark() { 0x404A57 } else { 0x3D7DCC });
+        let half = relative(0.5);
+        let d = div().absolute().size_full().rounded(px(theme.int("Island.arc", 16) as f32 / 2.)).bg(fill);
+        match self {
+            Self::Left => d.top_0().left_0().w(half),
+            Self::Right => d.top_0().right_0().w(half),
+            Self::Top => d.left_0().top_0().h(half),
+            Self::Bottom => d.left_0().bottom_0().h(half),
+            Self::Center => d.top_0().left_0(),
+        }
+    }
+}
+#[derive(Clone, Copy)]
 pub(super) struct DragTab(pub usize, pub usize);
 struct Resize(usize);
-pub(super) struct DragImage;
+pub(super) struct DragImage(pub Option<SharedString>);
 impl Render for DragImage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().when_some(self.0.clone(), |d, name| {
+            d.bg(editor_tabs::background(cx.theme()))
+                .h(editor_tabs::row_height(cx.theme()))
+                .flex()
+                .items_center()
+                .gap(editor_tabs::ICON_TEXT_GAP)
+                .child(icon(file_icon(&name)))
+                .child(name)
+        })
     }
 }
 impl EditorTab {
@@ -165,6 +210,8 @@ impl EditorArea {
     }
     pub(super) fn select_group(&mut self, i: usize) {
         if let Some(t) = self.tabs.get(i) {
+            let local = self.tabs[..i].iter().filter(|other| other.in_side(t.side)).count();
+            self.groups.scroll.entry(t.side).or_default().scroll_to_item(local);
             self.history.visit(&t.path);
             self.groups.selected.insert(t.side, t.path.clone());
             self.active = Some(i);
@@ -175,10 +222,14 @@ impl EditorArea {
         if !self.groups.layout.prune(&used) {
             self.groups.layout = Layout::default()
         }
+        self.groups.scroll.retain(|n, _| used(*n));
         self.groups.selected.retain(|side, path| self.tabs.iter().any(|t| t.in_side(*side) && t.path == *path));
     }
     pub(crate) fn split(&self) -> bool {
         matches!(self.groups.layout, Layout::Split { .. })
+    }
+    pub(crate) fn preview(&self, i: usize) -> bool {
+        self.tabs.get(i).is_some_and(|t| t.preview)
     }
     pub(crate) fn pinned(&self, i: usize) -> bool {
         self.tabs.get(i).is_some_and(|t| t.pinned)
@@ -196,6 +247,7 @@ impl EditorArea {
         false
     }
     pub(super) fn reorder(&mut self, drag: &DragTab, to: usize, side: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.groups.target = None;
         let from = drag.0;
         if from >= self.tabs.len() {
             return;
@@ -333,6 +385,24 @@ impl EditorArea {
                     div()
                         .flex_1()
                         .min_h_0()
+                        .min_w_0()
+                        .relative()
+                        .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DragTab>, _, cx| {
+                            let old = this.groups.target;
+                            if event.bounds.contains(&event.event.position) {
+                                let delta = event.event.position - event.bounds.origin;
+                                let zone = Zone::at(delta.x / event.bounds.size.width, delta.y / event.bounds.size.height);
+                                let same = event.drag(cx).1 == side;
+                                this.groups.target = (!(same
+                                    && (zone == Zone::Center || this.tabs.iter().filter(|t| t.in_side(side)).count() == 1)))
+                                    .then_some((side, zone));
+                            } else if old.is_some_and(|(n, _)| n == side) {
+                                this.groups.target = None
+                            }
+                            if this.groups.target != old {
+                                cx.notify()
+                            }
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -346,9 +416,25 @@ impl EditorArea {
                                 }
                             }),
                         )
-                        .child(content),
+                        .child(content)
+                        .when_some(self.groups.target.filter(|(n, _)| *n == side && cx.has_active_drag()), |d, (_, zone)| {
+                            d.child(gpui::deferred(zone.overlay(cx)))
+                        }),
                 )
-                .on_drop(cx.listener(move |this, drag: &DragTab, window, cx| this.reorder(drag, this.tabs.len(), side, window, cx))),
+                .on_drop(cx.listener(move |this, drag: &DragTab, window, cx| {
+                    let Some((_, zone)) = this.groups.target.take().filter(|(n, _)| *n == side) else {
+                        if drag.1 != side {
+                            this.reorder(drag, this.tabs.len(), side, window, cx)
+                        }
+                        return;
+                    };
+                    let dest = if zone == Zone::Center {
+                        side
+                    } else {
+                        this.groups.add(side, matches!(zone, Zone::Top | Zone::Bottom), matches!(zone, Zone::Left | Zone::Top))
+                    };
+                    this.reorder(drag, drag.0, dest, window, cx)
+                })),
         )
     }
     pub(super) fn render_groups(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -366,7 +452,7 @@ impl EditorArea {
             .absolute()
             .when(down, |d| d.top(-zone).left_0().h(zone * 2.).w_full().cursor_row_resize())
             .when(!down, |d| d.left(-zone).top_0().w(zone * 2.).h_full().cursor_col_resize())
-            .on_drag(Resize(id), |_, _, _, cx| cx.new(|_| DragImage));
+            .on_drag(Resize(id), |_, _, _, cx| cx.new(|_| DragImage(None)));
         let divider = div()
             .relative()
             .flex_none()
@@ -398,6 +484,14 @@ impl EditorArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trapezoids_follow_the_closest_relative_edge() {
+        assert_eq!(Zone::at(0.05, 0.1), Zone::Left);
+        assert_eq!(Zone::at(0.3, 0.1), Zone::Top);
+        assert_eq!(Zone::at(0.3, 0.3), Zone::Center);
+        assert_eq!(Zone::at(0.85, 0.95), Zone::Bottom);
+        assert_eq!(Zone::at(0.85, 0.5), Zone::Right);
+    }
     #[test]
     fn nested_split_survives_roundtrip_and_local_collapse() {
         let mut groups = Groups::default();

@@ -1752,6 +1752,7 @@ impl Workbench {
         let staging = crate::VcsSettings::get(cx).staging_area;
         let mut context = context_menus::TabContext::read(index, tabs, has_closed, annotated, staging);
         let area = self.editors.read(cx);
+        context.preview = area.preview(index);
         context.pinned = area.pinned(index);
         context.has_pins = (0..context.tabs.len()).any(|i| area.pinned(i));
         context.split = area.split();

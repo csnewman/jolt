@@ -273,6 +273,7 @@ pub(crate) struct TabContext {
     pub changed: Vec<PathBuf>,
     /// Whether a closed tab can open again.
     pub has_closed: bool,
+    pub preview: bool,
     pub pinned: bool,
     pub split: bool,
     pub has_pins: bool,
@@ -291,7 +292,7 @@ impl TabContext {
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        Self { file, index, tabs, changed, has_closed, pinned: false, split: false, has_pins: false }
+        Self { file, index, tabs, changed, has_closed, preview: false, pinned: false, split: false, has_pins: false }
     }
 
     fn is_read_only(path: &Path) -> bool {
@@ -354,7 +355,10 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
             item.enabled = true;
             item.text = if context.pinned { "Unpin Tab" } else { "Pin Tab" }.into()
         }
-        "KeepTabOpen" => return false,
+        "KeepTabOpen" => {
+            item.enabled = context.preview;
+            return context.preview;
+        }
         "EditSourceInNewWindow" | "ConfigureEditorTabs" => {}
         "ReopenClosedTab" => {
             item.enabled = context.has_closed;

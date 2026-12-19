@@ -781,7 +781,7 @@ impl EditorArea {
             None => self.comparison.as_ref().expect("diff tab").read(cx).title.clone(),
         };
         let selected = if self.comparison_active && side == self.side() { tab.is_none() } else { self.selected(side) == Some(index) };
-        let group = SharedString::from(format!("editor-tab-{index}"));
+        let group = SharedString::from(format!("editor-tab-{side}-{index}"));
         let preview = tab.is_some_and(|t| t.preview);
         let geometry = TabGeometry::new(&name, preview, window, cx);
 
@@ -834,12 +834,13 @@ impl EditorArea {
             .id(("editor-tab", index))
             .drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)))
             .when(tab.is_some(), |d| {
-                d.on_drag(groups::DragTab(index, side), |_, _, _, cx| cx.new(|_| groups::DragImage)).on_drop(cx.listener(
-                    move |this, drag: &groups::DragTab, window, cx| {
+                let label = name.clone();
+                d.on_drag(groups::DragTab(index, side), move |_, _, _, cx| cx.new(|_| groups::DragImage(Some(label.clone())))).on_drop(
+                    cx.listener(move |this, drag: &groups::DragTab, window, cx| {
                         cx.stop_propagation();
                         this.reorder(drag, index, side, window, cx)
-                    },
-                ))
+                    }),
+                )
             })
             .group(group.clone())
             .relative()
@@ -868,7 +869,13 @@ impl EditorArea {
                     .child(name),
             )
             .child(close)
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_label(index, window, cx)))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    this.choose_side(index, side);
+                    this.close_label(index, window, cx)
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -924,6 +931,7 @@ impl EditorArea {
                     .flex()
                     .gap(-editor_tabs::TOP_BORDER)
                     .overflow_x_scroll()
+                    .when_some(self.groups.scroll.get(&side), |d, h| d.track_scroll(h))
                     .children(tabs),
             )
             // `JBEditorTabsBorder.paintBorder`: a line along the top in the main toolbar border
