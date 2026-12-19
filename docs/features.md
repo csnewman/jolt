@@ -58,26 +58,86 @@ Apache 2.0.
 
 ## Other bundled plugins
 
-All in `intellij-community/plugins`, Apache 2.0.
+All in `intellij-community/plugins`, Apache 2.0 unless noted.
+
+### Editing and UI
 
 | Plugin | What it is | Status | Notes |
 |---|---|---|---|
 | `terminal` | Integrated terminal | Todo | |
 | `keymaps` | Extra keymaps (Emacs, Eclipse, VS Code and others) | Todo | |
+| `color-schemes` | Extra editor color schemes | Todo | |
+| `classic-ui` | The old, pre-New UI look | Unsupported | Jolt ports the New UI only (see [deferred features](deferred.md)) |
+| `extended-toolwindows-ui` | Horizontal stripes and extra tool window placements | Todo | |
+| `editor-tab-grouping` | Groups editor tabs by directory and keeps agent tabs apart | Todo | Relevant to agent workflows |
+| `minimap` | Minimap beside the editor | Todo | |
 | `editorconfig` | `.editorconfig` support | Todo | |
-| `markdown` | Markdown editing and preview | Todo | |
-| `textmate` | TextMate grammar highlighting | Todo | Possible fallback where no language server exists |
-| `github`, `gitlab` | Pull and merge request integration | Todo | |
-| `java`, `kotlin`, `groovy`, `yaml`, `toml`, `properties`, `sh`, `restructuredtext` | Language support | Replaced | Language servers through LSP |
+| `env-files-support` | `.env` file support | Todo | |
+| `copyright` | Inserts and updates copyright notices | Todo | |
+| `grazie` | Spelling and grammar checks | Todo | Uses LanguageTool, which is LGPL 2.1: check before porting |
+| `emojipicker` | Emoji picker for text input | Todo | |
 
-Not yet reviewed: `ByteCodeViewer`, `IntelliLang`, `ant`, `built-in-help`, `classic-ui`,
-`color-schemes`, `compilation-charts`, `completion-ml-ranking`, `configuration-script`,
-`copyright`, `coverage`, `devkit`, `eclipse`, `editor-tab-grouping`, `emojipicker`,
-`env-files-support`, `execution-multilaunch`, `extended-toolwindows-ui`, `git-features-trainer`,
-`git-modal-commit`, `gradle`, `grazie`, `hg4idea`, `htmltools`, `ide-features-trainer`,
-`java-decompiler`, `javaFX`, `jsonpath`, `junit`, `lombok`, `lsp.ui`, `maven`, `mcp-server`,
-`mermaid`, `minimap`, `peek-definition`, `remote-control`, `settings-sync`, `svn4idea`, `tasks`,
-`testng`, `tips-of-the-day`, `ui-designer`, `webp`, `xpath`.
+### Code insight
+
+| Plugin | What it is | Status | Notes |
+|---|---|---|---|
+| `lsp.ui` | Settings page for configuring language servers | Todo | Jolt's LSP support needs a page like it |
+| `peek-definition` | Shows a definition in a popup | Todo | Through LSP |
+| `IntelliLang` | Language injection, such as SQL inside strings | Unsupported | Needs PSI; some language servers handle embedded languages |
+| `completion-ml-ranking` | Machine-learned ranking of completion | Unsupported | Ranks IntelliJ's own completion; language servers rank theirs |
+| `markdown` | Markdown editing and preview | Todo | |
+| `mermaid` | Mermaid diagrams in the Markdown preview | Todo | With `markdown` |
+| `textmate` | TextMate grammar highlighting | Todo | Possible fallback where no language server exists |
+| `jsonpath`, `xpath` | Evaluating JSONPath and XPath expressions | Todo | |
+| `webp` | WebP images | Todo | With an image viewer |
+| `java`, `kotlin`, `groovy`, `yaml`, `toml`, `properties`, `sh`, `restructuredtext`, `htmltools`, `lombok`, `javaFX` | Language and framework support | Replaced | Language servers through LSP |
+
+### Version control
+
+| Plugin | What it is | Status | Notes |
+|---|---|---|---|
+| `github`, `gitlab` | Pull and merge request integration | Todo | |
+| `git-modal-commit` | The older modal commit dialog | Todo | The non-modal Commit tool window is ported |
+| `hg4idea` | Mercurial | Todo | |
+| `svn4idea` | Subversion | Todo | |
+
+### Build, run and test
+
+| Plugin | What it is | Status | Notes |
+|---|---|---|---|
+| `gradle`, `maven`, `ant` | Build tool integration | Todo | Project import may come from language servers; running tasks needs run configurations |
+| `junit`, `testng` | Test runners and results | Todo | Needs run configurations |
+| `coverage` | Code coverage | Todo | |
+| `execution-multilaunch` | Running several configurations together | Todo | |
+| `java-decompiler` | Decompiles class files | Todo | |
+| `ByteCodeViewer` | Shows Java bytecode | Todo | |
+| `compilation-charts` | Build profiling charts | Unsupported | Tied to IntelliJ's own JVM build |
+| `ui-designer` | Swing GUI designer | Unsupported | Designs Swing forms for Java apps |
+| `devkit` | IntelliJ plugin development | Unsupported | Jolt doesn't run IntelliJ plugins |
+| `eclipse` | Eclipse project import | Unsupported | Build tools and language servers own project configuration |
+
+### Agents, automation and remote
+
+| Plugin | What it is | Status | Notes |
+|---|---|---|---|
+| `mcp-server` | Exposes IDE tools to agents through MCP | Todo | Central to agent workflows |
+| `remote-control` | Opens projects, files and settings through a local REST API | Todo | |
+| `configuration-script` | Configures the IDE from YAML or JSON files | Todo | Experimental upstream |
+| `settings-sync` | Syncs settings between machines | Todo | Upstream syncs through a JetBrains account; Jolt would need its own |
+| `tasks` | Issue tracker integration and task contexts | Todo | |
+
+### Learning and help
+
+| Plugin | What it is | Status | Notes |
+|---|---|---|---|
+| `tips-of-the-day` | Tips shown at startup | Todo | |
+| `ide-features-trainer`, `git-features-trainer` | Interactive lessons | Todo | |
+| `built-in-help` | Offline help | Todo | |
+
+Not yet reviewed: `commander`, `compose`, `findUsagesMl`, `java-i18n`, `jshell`, `macros`,
+`ml-local-models`, `repository-search`, `search-everywhere-lucene`, `search-everywhere-ml`, `space`,
+`stream-debugger`, `turboComplete`, `xray`. Libraries and test runtimes (`pty4j`, `jna`, `jcef`,
+`junit*_rt`, `maven-server-api` and similar) are left out: they support other plugins.
 
 ## Third-party plugins
 
