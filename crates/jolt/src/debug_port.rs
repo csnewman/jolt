@@ -13,6 +13,7 @@
 //!   the screen is locked or the window is hidden. Optional bounds crop in image pixels before
 //!   encoding, for animation sampling. Every command draws a frame first, since none
 //!   are drawn while the screen is locked.
+//! - `capture-once PATH [X Y WIDTH HEIGHT]`: draw once to expose layouts lagging a resize.
 //! - `trace-start [offscreen]`, `trace-stop`: collect draw, platform submission and skipped frame timings
 //!   for the selected window. Times in the JSON reply are microseconds from trace start.
 //! - `resize W H`: resizes the window's content; `size`: the window's content size.
@@ -279,11 +280,12 @@ impl State {
                     let id = args.first().ok_or("expected ID")?;
                     window.dispatch_action(Box::new(jolt_ui::PerformAction { id: (*id).to_owned().into() }), cx);
                 }
-                "capture" => {
+                "capture" | "capture-once" => {
                     let path = args.first().ok_or("expected PATH")?;
                     // The display link stops while the screen is locked: draw the frame here, twice,
                     // as a layout measured while drawing settles on the frame after.
-                    for _ in 0..2 {
+                    let passes = if command == "capture-once" { 1 } else { 2 };
+                    for _ in 0..passes {
                         window.refresh();
                         window.draw(cx).clear(cx);
                     }

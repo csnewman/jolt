@@ -85,6 +85,16 @@ def report(folder, manifest, threshold, baseline, budget):
             return f"{t['start']}–{t['end']} ms · {t['changed']} px · MAE {t['mae']:.2f}"
         timing.append(f'<tr><td><a href="#{name}">{name}</a></td>'
                       f'<td>{label("ij")}</td><td>{label("jolt")}</td></tr>')
+    resize = ""
+    if "resize" in manifest:
+        checks = manifest["resize"]
+        resize = (f'<h2>Jolt resize</h2><p>{checks["draws"]} offscreen draws during ten resize requests, '
+                  f'median {checks["median_draw_ms"]:.2f} ms. First draw · settled · difference ×4.</p>')
+        for name in ("grow", "shrink"):
+            count = checks[name]["over"]
+            resize += f'<p><a href="{name}.png">{name}</a> · {count} pixels above {threshold}</p>'
+            if count > budget:
+                failed.append(f"{name} first draw drift {count}px")
     data = dict(threshold=threshold, budget=budget, results=results, failures=failed,
                 baseline=str(baseline) if baseline else None)
     (folder / "results.json").write_text(json.dumps(data, indent=2))
@@ -99,6 +109,7 @@ section{{overflow:auto}}h2{{font-size:18px;margin-top:32px}}</style>
 <p><a href="run.json">Capture metadata</a> · <a href="results.json">Metrics</a></p>
 <p>Selection origins in frame pixels · Community {manifest['anchors']['ij']} · Jolt {manifest['anchors']['jolt']}</p>
 {timeline(json.loads(trace.read_text())) if trace.exists() else ""}
+{resize}
 <h2>Scrollbar hover and exit</h2><p>Capture intervals after each event, pixels above {threshold} and mean absolute error from rest. Samples are observational.</p>
 <table><tr><th>Target</th><th>Community</th><th>Jolt</th></tr>{''.join(timing)}</table>"""
     for name, row in zip(manifest["components"], rows):

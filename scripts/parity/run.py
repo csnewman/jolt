@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -104,6 +105,45 @@ def popup_window(windows, frame, popups):
         raise ValueError(f"expected one heavyweight popup at {popups}, got {windows}")
     fx, fy = records[frame][1][:2]
     return matches[0], (x-fx, y-fy, w, h)
+
+
+def resize_check(jo, folder, threshold):
+    """Check the Git Log's nested dividers before a second draw can correct them."""
+    def resize(w, h):
+        jo(f"resize {w} {h}")
+        for _ in range(100):
+            if jo("size") == f"{w}x{h}":
+                return
+            time.sleep(.01)
+        raise RuntimeError(f"window did not reach {w}x{h}")
+
+    resize(1440, 900)
+    jo("perform ActivateVersionControlToolWindow")
+    time.sleep(1)
+    jo("trace-start offscreen")
+    try:
+        for i in range(10):
+            jo(f"resize {1440-i*20} {900-i*10}")
+            time.sleep(.04)
+        time.sleep(.3)
+    finally:
+        trace = json.loads(jo("trace-stop"))
+    (folder/"resize-trace.json").write_text(json.dumps(trace, indent=2))
+    durations = [e["end"]-e["start"] for e in trace["events"] if e["kind"] == "draw"]
+    if not durations or trace["lost"]:
+        raise RuntimeError("incomplete resize trace")
+    result = {"median_draw_ms": statistics.median(durations)/1000, "draws": len(durations)}
+    # Use a band inside the dock, away from the status bar, blinking caret and stripe buttons.
+    for name, w, h in (("grow", 1470, 1000), ("shrink", 1100, 760)):
+        resize(w, h)
+        region = f"50 {h-280} {w-100} 240"
+        first, settled = [folder/f"{name}-{stage}.png" for stage in ("first", "settled")]
+        jo(f"capture-once {first} {region}")
+        jo(f"capture {settled} {region}")
+        stats, strip = difference(read(first), read(settled), threshold)
+        strip.save(folder/f"{name}.png")
+        result[name] = stats
+    return result
 
 
 def capture_suite(ij, jo, frame, folder, threshold, args):
@@ -241,7 +281,10 @@ def run(args):
                     jo = Port(address, "jolt", args.output)
                     try:
                         time.sleep(.6)
-                        return capture_suite(ij, jo, args.frame, args.output, args.threshold, args)
+                        result = capture_suite(ij, jo, args.frame, args.output, args.threshold, args)
+                        if args.resize:
+                            result["resize"] = resize_check(jo, args.output, args.threshold)
+                        return result
                     finally:
                         jo.close()
                 finally:
@@ -257,6 +300,7 @@ def run(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ij", required=True, help="Community inspection socket")
+    p.add_argument("--resize", action="store_true", help="compare first and settled draws of the Jolt Git Log")
     p.add_argument("--ij-pid", type=int, help="trace render events using the Community process and its bundled JBR 25")
     p.add_argument("--frame", type=int, required=True, help="dedicated Community project frame index")
     p.add_argument("--output", type=Path, required=True, help="new run directory")

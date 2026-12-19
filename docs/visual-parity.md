@@ -102,3 +102,17 @@ or inspect `frames.json` for timings in microseconds. The raw recording stays in
   Submission is a handoff to the platform. Neither a submission nor a Swing
   repaint confirms what reached the display. The trace records events and
   durations, while pixel captures remain sampled.
+
+## Check live resize layout
+
+Add `--resize` to the paired run to exercise the disposable Jolt window with
+the Git Log visible. The runner traces ten resize requests, then grows and
+shrinks the window. For each direction it compares a band of the nested log
+panels drawn with `capture-once` to the usual two-pass `capture`. This catches
+dividers and toolbars that need an extra layout pass. The report includes
+the first and settled images, difference strips and median draw time.
+
+The timings are for gpui draws in the debug build, including any work driven
+by the offscreen trace. AppKit applies a resize asynchronously, and several
+draws can occur per request. These counts do not measure monitor refresh or
+prove that every native resize event was presented.
