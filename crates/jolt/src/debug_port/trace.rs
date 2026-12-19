@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use gpui::profiler::journal::{ForegroundEvent, ForegroundJournalCollector, ForegroundJournalEntry, IntervalBoundary};
 use gpui::{App, WindowId};
+use jolt_editor::AnimationTrace;
 use serde_json::json;
 
 pub(super) struct Trace {
@@ -15,7 +16,8 @@ pub(super) struct Trace {
 }
 
 impl Trace {
-    pub fn start(cx: &App, window: WindowId, offscreen: bool) -> Self {
+    pub fn start(cx: &mut App, window: WindowId, offscreen: bool) -> Self {
+        cx.set_global(AnimationTrace::default());
         Self { offscreen, collector: cx.foreground_journal().collector(), window, moves: Vec::new(), started: Instant::now() }
     }
 
@@ -47,7 +49,7 @@ impl Trace {
         }
     }
 
-    pub fn finish(mut self) -> String {
+    pub fn finish(mut self, cx: &mut App) -> String {
         let elapsed = |time: Instant| time.saturating_duration_since(self.started).as_micros() as u64;
         let duration = elapsed(Instant::now());
         let batch = self.collector.collect_unseen();
@@ -74,7 +76,12 @@ impl Trace {
             };
             events.push(event);
         }
-        json!({"moves":self.moves,"offscreen":self.offscreen,"duration_us":duration, "window":self.window.as_u64(), "lost":batch.lost, "events":events})
+        let animation = cx.remove_global::<AnimationTrace>();
+        for (at, id, part, frame) in animation.steps {
+            events.push(json!({"kind":"tick","start":elapsed(at),"end":elapsed(at),"entity":id.as_u64(),"part":part,"frame":frame}));
+        }
+        events.sort_by_key(|e| e["start"].as_u64());
+        json!({"moves":self.moves,"offscreen":self.offscreen,"duration_us":duration, "window":self.window.as_u64(), "lost":batch.lost + animation.lost, "events":events})
             .to_string()
     }
 }

@@ -36,6 +36,30 @@ const MIN_THUMB: f32 = 36.;
 
 type ScrollTo = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
+/// Collect timer updates independently of paints when the display link stops.
+#[cfg(feature = "debug-port")]
+#[derive(Default)]
+pub struct AnimationTrace {
+    pub steps: Vec<(std::time::Instant, gpui::EntityId, &'static str, usize)>,
+    pub lost: u64,
+}
+
+#[cfg(feature = "debug-port")]
+impl gpui::Global for AnimationTrace {}
+
+#[cfg(feature = "debug-port")]
+fn record_step(cx: &mut Context<ErrorStripe>, part: &'static str, frame: usize) {
+    if cx.has_global::<AnimationTrace>() {
+        let id = cx.entity_id();
+        let trace = cx.global_mut::<AnimationTrace>();
+        if trace.steps.len() < 4096 {
+            trace.steps.push((std::time::Instant::now(), id, part, frame));
+        } else {
+            trace.lost += 1;
+        }
+    }
+}
+
 pub struct ErrorStripe {
     range: Rc<Cell<ScrollRange>>,
     /// The page increment for a scroll position and direction (`EditorScrollableIncrementProvider`).
@@ -109,6 +133,8 @@ impl ErrorStripe {
                         if this.fade_epoch != epoch {
                             return false;
                         }
+                        #[cfg(feature = "debug-port")]
+                        record_step(cx, "regular", frame as usize);
                         let shift = regular_shift(frame);
                         this.fade = 1. - shift as f32 / 20.;
                         cx.notify();
@@ -145,6 +171,8 @@ impl ErrorStripe {
                         if this.fade_epoch != epoch {
                             return false;
                         }
+                        #[cfg(feature = "debug-port")]
+                        record_step(cx, "fade", frame as usize);
                         this.fade = frame as f32 / 30.;
                         if frame == 29 {
                             // Hidden: the thumb is back to its resting width.
@@ -189,6 +217,8 @@ impl ErrorStripe {
                                 if this.expand_epoch != epoch {
                                     return false;
                                 }
+                                #[cfg(feature = "debug-port")]
+                                record_step(cx, "expand", frame as usize);
                                 this.expand = (frame as f32 - 5.).max(0.) / 5.;
                                 cx.notify();
                                 true

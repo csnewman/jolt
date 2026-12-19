@@ -66,3 +66,39 @@ static crop. Use `--threshold 0 --budget 0` for strict comparisons.
   Jolt's `capture PATH X Y WIDTH HEIGHT` crops before PNG encoding. Both ports
   redraw on demand and can perturb animation scheduling. The report cannot
   establish display refresh rates, dropped frames or exact presentation times.
+
+## Trace animation work between screenshots
+
+On macOS, add `--ij-pid PID` with the process ID of the source-built Community
+instance. Use the bundled JBR 25 with `jcmd` and `jfr`. The runner checks that
+the PID owns the inspection socket. Keep other clients off both ports and other
+Community windows idle. Java Flight Recorder observes the whole JVM.
+
+```sh
+target/parity-env/bin/python scripts/parity/run.py \
+  --ij "$IJ_INSPECT_SOCKET" --ij-pid "$IJ_PID" --frame 0 \
+  --baseline target/parity/baseline --budget 40 --output target/parity/trace
+```
+
+The trace repeats the pointer sequence separately from the pixel samples. No
+screenshot requests run during this pass. The report aligns each app's events
+to the entry and exit commands on its own clock. Hover a bar for the interval
+or inspect `frames.json` for timings in microseconds. The raw recording stays in
+`community.jfr`. A named, time-limited recording collects only method traces.
+
+- Community counts the outer Swing repaint pass once and records calls to
+  `ButtonlessScrollBarUI.paintThumb` and its three animators' `paintNow` methods.
+  These anonymous classes are specific to the reference build. Check their
+  numbers in `intellij.platform.ide.impl.jar` when updating upstream. An animator
+  can advance even if the window is occluded and Swing skips the actual paint.
+- Jolt's `trace-start` begins collecting gpui journal entries for the selected
+  window. `trace-stop` returns JSON with draw durations, submissions, skipped
+  callbacks, pointer dispatch markers and any lost entries. Editor scrollbar
+  timer steps are app-wide and include the entity ID, animator and frame number.
+  The port draws around synthetic input even when the display link is idle.
+- If gpui reports no submissions, the runner repeats the action with
+  `trace-start offscreen`. This mode services pending draws and frame callbacks
+  for up to ten seconds. The report labels those extra draws separately.
+  Submission is a handoff to the platform. Neither a submission nor a Swing
+  repaint confirms what reached the display. The trace records events and
+  durations, while pixel captures remain sampled.

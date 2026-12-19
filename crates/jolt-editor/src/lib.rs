@@ -6,6 +6,8 @@ mod column;
 pub mod document;
 mod editor;
 mod error_stripe;
+#[cfg(feature = "debug-port")]
+pub use error_stripe::AnimationTrace;
 pub mod gutter;
 mod line_actions;
 pub mod metrics;

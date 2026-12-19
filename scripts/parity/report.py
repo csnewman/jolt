@@ -3,6 +3,7 @@
 import html
 import json
 
+from frames import timeline
 from PIL import Image, ImageChops
 
 
@@ -88,6 +89,7 @@ def report(folder, manifest, threshold, baseline, budget):
                 baseline=str(baseline) if baseline else None)
     (folder / "results.json").write_text(json.dumps(data, indent=2))
     status = " · ".join(failed) or ("Within baseline budget" if previous else "Reference comparison")
+    trace = folder / "frames.json"
     page = f"""<!doctype html><meta charset="utf-8"><title>Jolt parity</title>
 <style>body{{background:#18191b;color:#eee;font:15px system-ui;margin:32px}}
 a{{color:#88bfff}}img{{display:block}}td,th{{padding:5px 18px;text-align:left}}
@@ -96,6 +98,7 @@ section{{overflow:auto}}h2{{font-size:18px;margin-top:32px}}</style>
 <p>Community GPU · Jolt · absolute RGB difference ×4. Native pixels throughout.</p>
 <p><a href="run.json">Capture metadata</a> · <a href="results.json">Metrics</a></p>
 <p>Selection origins in frame pixels · Community {manifest['anchors']['ij']} · Jolt {manifest['anchors']['jolt']}</p>
+{timeline(json.loads(trace.read_text())) if trace.exists() else ""}
 <h2>Scrollbar hover and exit</h2><p>Capture intervals after each event, pixels above {threshold} and mean absolute error from rest. Samples are observational.</p>
 <table><tr><th>Target</th><th>Community</th><th>Jolt</th></tr>{''.join(timing)}</table>"""
     for name, row in zip(manifest["components"], rows):

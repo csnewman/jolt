@@ -130,7 +130,7 @@ impl State {
                 return out.join(" | ");
             }
             "trace-stop" => {
-                return self.trace.take().map(trace::Trace::finish).unwrap_or_else(|| "error: no active trace".into());
+                return self.trace.take().map(|t| t.finish(cx)).unwrap_or_else(|| "error: no active trace".into());
             }
             "trace-start" => {
                 let Some(window) = cx.windows().get(self.target).copied() else {

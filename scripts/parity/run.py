@@ -15,6 +15,7 @@ import time
 
 from PIL import Image, ImageChops
 
+from frames import record
 from report import crop, difference, read, report
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -105,7 +106,7 @@ def popup_window(windows, frame, popups):
     return matches[0], (x-fx, y-fy, w, h)
 
 
-def capture_suite(ij, jo, frame, folder, threshold):
+def capture_suite(ij, jo, frame, folder, threshold, args):
     width, height = map(int, ij("size").split("x"))
     jo(f"resize {width} {height}")
     ij(f"openin {FIXTURE}")
@@ -175,6 +176,10 @@ def capture_suite(ij, jo, frame, folder, threshold):
         port.action("EditorTextStart")
     time.sleep(1.5)
 
+    if args.ij_pid:
+        record(ij, jo, args.ij_pid, args.ij, folder, anchors, width, height)
+        time.sleep(1.5)
+
     def sample(port):
         # Each port has its own clock relative to dispatch. Include the full
         # request/response interval, not a guessed GPU presentation timestamp.
@@ -236,7 +241,7 @@ def run(args):
                     jo = Port(address, "jolt", args.output)
                     try:
                         time.sleep(.6)
-                        return capture_suite(ij, jo, args.frame, args.output, args.threshold)
+                        return capture_suite(ij, jo, args.frame, args.output, args.threshold, args)
                     finally:
                         jo.close()
                 finally:
@@ -252,6 +257,7 @@ def run(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ij", required=True, help="Community inspection socket")
+    p.add_argument("--ij-pid", type=int, help="trace render events using the Community process and its bundled JBR 25")
     p.add_argument("--frame", type=int, required=True, help="dedicated Community project frame index")
     p.add_argument("--output", type=Path, required=True, help="new run directory")
     p.add_argument("--baseline", type=Path, help="previous run directory")
