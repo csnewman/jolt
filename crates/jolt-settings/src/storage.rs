@@ -77,6 +77,7 @@ pub fn load(cx: &mut App) {
         file_details: options.get("showInplaceComments").and_then(Value::as_bool).unwrap_or(false),
         rules: options.get("fileNestingRules").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
     });
+    cx.set_global(crate::TabOptions::load(options.get("editorTabs").unwrap_or(&Value::Null)));
     cx.set_global(PreviewTabs(options.get("openInPreviewTabIfPossible").and_then(Value::as_bool).unwrap_or(false)));
     if let Some(Value::Object(editor)) = options.get("editorFont") {
         cx.update_global::<Theme, _>(|theme, _| {
@@ -228,6 +229,7 @@ pub fn save(cx: &App) {
         options.insert("showInplaceComments".into(), json!(tree.file_details));
         options.insert("fileNestingRules".into(), json!(tree.rules));
     }
+    options.insert("editorTabs".into(), crate::TabOptions::get(cx).json());
     options.insert("openInPreviewTabIfPossible".into(), json!(cx.try_global::<PreviewTabs>().is_some_and(|v| v.0)));
     options.insert("theme".into(), json!(theme.id()));
     let sync = ThemeSync::get(cx);

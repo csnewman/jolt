@@ -2,6 +2,8 @@
 
 mod appearance;
 mod editor_appearance;
+mod tabs;
+pub use tabs::{TabOptions, TabsPage};
 mod font;
 mod git;
 pub mod keymap;
@@ -21,6 +23,7 @@ pub use git::{GitOptions, GitPage};
 pub enum Page {
     Keymap(Entity<keymap::KeymapPage>),
     Appearance(Entity<AppearancePage>),
+    Tabs(Entity<TabsPage>),
     EditorAppearance(Entity<EditorAppearancePage>),
     Font(Entity<FontPage>),
     Git(Entity<GitPage>),
@@ -39,8 +42,9 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 4] = [
+    let pages: [(&'static str, SearchHits); 5] = [
         ("preferences.lookFeel", appearance::search_hits),
+        ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
         ("editor.preferences.fonts.default", font::search_hits),
         ("vcs.Git", git::search_hits),
@@ -59,6 +63,7 @@ impl Page {
         match id {
             "preferences.keymap" => Some(Self::Keymap(cx.new(keymap::KeymapPage::new))),
             "preferences.lookFeel" => Some(Self::Appearance(cx.new(AppearancePage::new))),
+            "editor.preferences.tabs" => Some(Self::Tabs(cx.new(TabsPage::new))),
             "editor.preferences.appearance" => Some(Self::EditorAppearance(cx.new(EditorAppearancePage::new))),
             "editor.preferences.fonts.default" => Some(Self::Font(cx.new(FontPage::new))),
             "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
@@ -70,6 +75,7 @@ impl Page {
     pub fn observe(&self, cx: &mut Context<SettingsDialog>) {
         match self {
             Self::Appearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::Tabs(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Keymap(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
@@ -80,6 +86,7 @@ impl Page {
     pub fn view(&self) -> AnyView {
         match self {
             Self::Appearance(page) => page.clone().into(),
+            Self::Tabs(page) => page.clone().into(),
             Self::EditorAppearance(page) => page.clone().into(),
             Self::Keymap(page) => page.clone().into(),
             Self::Font(page) => page.clone().into(),
@@ -91,6 +98,7 @@ impl Page {
     pub fn set_width(&self, width: f32, cx: &mut App) {
         match self {
             Self::Appearance(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::Tabs(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Font(_) | Self::Keymap(_) => {}
@@ -103,6 +111,7 @@ impl Page {
     pub fn preferred_width(&self, cx: &App) -> f32 {
         match self {
             Self::Appearance(page) => page.read(cx).preferred_width(),
+            Self::Tabs(page) => page.read(cx).preferred_width(),
             Self::EditorAppearance(page) => page.read(cx).preferred_width(),
             Self::Keymap(_) | Self::Git(_) | Self::Font(_) => 0.,
         }
@@ -110,6 +119,7 @@ impl Page {
 
     pub fn margin(&self) -> Margin {
         match self {
+            Self::Tabs(_) => Margin::Dsl,
             Self::Appearance(_) | Self::EditorAppearance(_) | Self::Git(_) => Margin::Dsl,
             // `Configurable.NoMargin` and `NoScroll`.
             Self::Font(_) | Self::Keymap(_) => Margin::None,
@@ -119,6 +129,7 @@ impl Page {
     pub fn is_modified(&self, cx: &App) -> bool {
         match self {
             Self::Appearance(page) => page.read(cx).is_modified(cx),
+            Self::Tabs(page) => page.read(cx).is_modified(cx),
             Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
             Self::Keymap(page) => page.read(cx).is_modified(cx),
             Self::Font(page) => page.read(cx).is_modified(cx),
@@ -129,6 +140,7 @@ impl Page {
     pub fn apply(&self, cx: &mut App) {
         match self {
             Self::Appearance(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::Tabs(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Keymap(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
@@ -139,6 +151,7 @@ impl Page {
     pub fn reset(&self, cx: &mut App) {
         match self {
             Self::Appearance(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::Tabs(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Keymap(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),

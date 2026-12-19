@@ -140,3 +140,4 @@ fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, c
     })
     .detach();
 }
+pub use pages::TabOptions;

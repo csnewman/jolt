@@ -269,6 +269,10 @@ impl EditorArea {
         }
         let side = self.tabs[i].side;
         match id {
+            "ConfigureEditorTabs" => {
+                let name = self.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                jolt_settings::open_at(Some((name.into(), self.root.clone())), "editor.preferences.tabs", cx);
+            }
             "PinActiveEditorTab" => {
                 self.tabs[i].preview = false;
                 self.tabs[i].pinned ^= true;
@@ -371,16 +375,19 @@ impl EditorArea {
                 None => self.render_empty(cx).into_any_element(),
             }
         };
+        let options = TabOptions::get(cx);
         div().size_full().min_h_0().min_w_0().child(
             div()
                 .id(("editor-group", side))
                 .flex()
-                .flex_col()
+                .when(!options.vertical() && !options.after(), |d| d.flex_col())
+                .when(!options.vertical() && options.after(), |d| d.flex_col_reverse())
+                .when(options.vertical() && options.after(), |d| d.flex_row_reverse())
                 .size_full()
                 .min_w_0()
                 .min_h_0()
                 .overflow_hidden()
-                .when(!self.tabs.is_empty(), |d| d.child(self.render_tab_row(side, window, cx)))
+                .when(!options.hidden() && selected.is_some(), |d| d.child(self.render_tab_row(side, window, cx)))
                 .child(
                     div()
                         .flex_1()

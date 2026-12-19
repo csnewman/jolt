@@ -39,6 +39,7 @@ use gpui::{
     point, prelude::FluentBuilder as _, px,
 };
 use jolt_editor::{Editor, EditorEvent, Opened};
+use jolt_settings::TabOptions;
 use jolt_ui::current_theme::{editor, editor_tabs};
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
@@ -266,6 +267,38 @@ impl EditorArea {
             self.comparison_active = false;
             self.select_group(index);
             cx.notify();
+        }
+        if !existing {
+            self.trim_group(side, cx)
+        }
+    }
+
+    // EditorWindow.doTrimSize and getTabClosingOrder. Never evict a dirty
+    // buffer silently. Multiple views of a file share one save/recovery state.
+    fn trim_group(&mut self, side: usize, cx: &mut Context<Self>) {
+        let limit = TabOptions::get(cx).limit;
+        while self.tabs.iter().filter(|t| t.in_side(side)).count() > limit {
+            let Some(i) = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(i, t)| Some(*i) != self.active && t.in_side(side) && !t.pinned && !t.dirty())
+                .max_by_key(|(i, t)| (self.history.recent.iter().position(|p| *p == t.path).unwrap_or(usize::MAX), std::cmp::Reverse(*i)))
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            if self.tabs[i].mirrors.is_empty() {
+                self.close(i, cx)
+            } else {
+                self.choose_side(i, side);
+                let tab = &mut self.tabs[i];
+                (tab.side, tab.content) = tab.mirrors.pop_first().unwrap();
+                self.normalize_groups();
+            }
+        }
+        if let Some(i) = self.active {
+            self.select_group(i)
         }
     }
 
@@ -776,14 +809,20 @@ impl EditorArea {
     fn render_tab(&self, index: usize, side: usize, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
-        let name = match tab {
+        let options = TabOptions::get(cx);
+        let original = match tab {
             Some(t) => t.name.clone(),
             None => self.comparison.as_ref().expect("diff tab").read(cx).title.clone(),
+        };
+        let name = if options.extensions || tab.is_none() {
+            original.clone()
+        } else {
+            SharedString::from(Path::new(original.as_ref()).file_stem().unwrap_or_default().to_string_lossy().into_owned())
         };
         let selected = if self.comparison_active && side == self.side() { tab.is_none() } else { self.selected(side) == Some(index) };
         let group = SharedString::from(format!("editor-tab-{side}-{index}"));
         let preview = tab.is_some_and(|t| t.preview);
-        let geometry = TabGeometry::new(&name, preview, window, cx);
+        let geometry = TabGeometry::new(&name, preview, tab.is_some_and(|t| t.pinned || t.dirty()), window, cx);
 
         let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
         // `EditorTabPresentationUtil.getFileForegroundColor`: the file's status color, if changed.
@@ -846,15 +885,16 @@ impl EditorArea {
             .relative()
             .flex_none()
             .w(geometry.width)
-            .h_full()
+            .h(editor_tabs::row_height(theme))
             .child(pill)
             .child(
                 div()
                     .absolute()
+                    .when(!options.icons, |d| d.invisible())
                     .left(geometry.icon_x)
                     .top(geometry.icon_y)
                     .when(!selected, |d| d.opacity(alpha).group_hover(group.clone(), |s| s.opacity(1.)))
-                    .child(icon(if tab.is_none() { "expui/vcs/diff.svg" } else { file_icon(&name) })),
+                    .child(icon(if tab.is_none() { "expui/vcs/diff.svg" } else { file_icon(&original) })),
             )
             .child(
                 div()
@@ -868,7 +908,7 @@ impl EditorArea {
                     .when(!selected, |d| d.group_hover(group, move |s| s.text_color(text)))
                     .child(name),
             )
-            .child(close)
+            .when(options.close != 2 || pinned || dirty, |d| d.child(close))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| {
@@ -911,6 +951,7 @@ impl EditorArea {
         let row_height = editor_tabs::row_height(theme);
         let actions = editor_tabs::actions_insets(theme);
         let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
+        let vertical = TabOptions::get(cx).vertical();
         let tabs: Vec<_> = (0..self.tabs.len() + usize::from(self.comparison.is_some()))
             .filter(|&i| self.tabs.get(i).map_or(self.side() == side, |t| t.in_side(side)))
             .map(|index| self.render_tab(index, side, active, window, cx))
@@ -919,18 +960,22 @@ impl EditorArea {
             .id("editor-tabs")
             .relative()
             .flex_none()
-            .h(editor_tabs::TOP_BORDER + row_height)
+            .when(!vertical, |d| d.h(editor_tabs::TOP_BORDER + row_height))
+            .when(vertical, |d| d.h_full().pt(row_height))
             .child(
                 div()
                     .id("editor-tab-labels")
-                    .absolute()
-                    .top(editor_tabs::TOP_BORDER)
-                    .left(editor_tabs::FIRST_TAB_OFFSET)
-                    .right(actions.left + button + actions.right)
-                    .h(row_height)
+                    .when(!vertical, |d| {
+                        d.absolute()
+                            .top(editor_tabs::TOP_BORDER)
+                            .left(editor_tabs::FIRST_TAB_OFFSET)
+                            .right(actions.left + button + actions.right)
+                            .h(row_height)
+                            .overflow_x_scroll()
+                    })
+                    .when(vertical, |d| d.flex_col().h_full().overflow_y_scroll())
                     .flex()
                     .gap(-editor_tabs::TOP_BORDER)
-                    .overflow_x_scroll()
                     .when_some(self.groups.scroll.get(&side), |d, h| d.track_scroll(h))
                     .children(tabs),
             )
@@ -1116,7 +1161,7 @@ struct TabGeometry {
 }
 
 impl TabGeometry {
-    fn new(name: &SharedString, preview: bool, window: &Window, cx: &App) -> Self {
+    fn new(name: &SharedString, preview: bool, badge: bool, window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let row_height = editor_tabs::row_height(theme);
@@ -1143,10 +1188,15 @@ impl TabGeometry {
 
         // The label's own text border (`SimpleColoredComponent.border`, `JBUI.Borders.empty(1)`,
         // which `label.border = null` leaves alone) adds a pixel on each side of the text.
-        let icon_x = insets.left + content.left;
-        let text_x = icon_x + icon_size + editor_tabs::ICON_TEXT_GAP + px(1.);
-        let close_x = text_x + text_width + px(1.) + content.right;
-        let width = close_x + icon_size + insets.right;
+        let options = TabOptions::get(cx);
+        let start = insets.left + content.left;
+        let leading = if options.close == 1 { icon_size } else { px(0.) };
+        let icon_x = start + leading;
+        let text_x = icon_x + if options.icons { icon_size + editor_tabs::ICON_TEXT_GAP } else { px(0.) } + px(1.);
+        let end = text_x + text_width + px(1.) + content.right;
+        let close_x = if options.close == 1 { start } else { end };
+        let trailing = if options.close == 0 || (options.close == 2 && badge) { icon_size } else { px(0.) };
+        let width = end + trailing + insets.right;
 
         Self {
             width,
