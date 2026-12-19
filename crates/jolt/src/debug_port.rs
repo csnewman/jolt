@@ -13,9 +13,13 @@
 //!   the screen is locked or the window is hidden. Optional bounds crop in image pixels before
 //!   encoding, for animation sampling. Every command draws a frame first, since none
 //!   are drawn while the screen is locked.
+//! - `trace-start [offscreen]`, `trace-stop`: collect draw, platform submission and skipped frame timings
+//!   for the selected window. Times in the JSON reply are microseconds from trace start.
 //! - `resize W H`: resizes the window's content; `size`: the window's content size.
 //! - `windows`: how many windows are open; `use N`: the window the commands act on, by the order
 //!   they opened (0, the first, by default).
+
+mod trace;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -72,6 +76,11 @@ pub fn start(cx: &mut App) {
                 }
                 let _ = reply.send(answer);
             }
+            if let Some(trace) = &state.trace
+                && trace.offscreen
+            {
+                cx.update(|cx| trace.draw_pending(cx));
+            }
             cx.background_executor().timer(Duration::from_millis(5)).await;
         }
     })
@@ -80,6 +89,7 @@ pub fn start(cx: &mut App) {
 
 #[derive(Default)]
 struct State {
+    trace: Option<trace::Trace>,
     pressed: Option<MouseButton>,
     /// The window commands act on, as an index into the app's windows (`use N`).
     target: usize,
@@ -119,6 +129,21 @@ impl State {
                 list(&menu.items, 0, &mut out);
                 return out.join(" | ");
             }
+            "trace-stop" => {
+                return self.trace.take().map(trace::Trace::finish).unwrap_or_else(|| "error: no active trace".into());
+            }
+            "trace-start" => {
+                let Some(window) = cx.windows().get(self.target).copied() else {
+                    return "error: no window".into();
+                };
+                let offscreen = match args {
+                    [] => false,
+                    ["offscreen"] => true,
+                    _ => return "error: expected trace-start [offscreen]".into(),
+                };
+                self.trace = Some(trace::Trace::start(cx, window.window_id(), offscreen));
+                return "ok".into();
+            }
             "use" => {
                 self.target = number(0).map_or(0, |index| index as usize);
                 return "ok".into();
@@ -154,6 +179,9 @@ impl State {
                 "move" => {
                     let position = at()?;
                     let event = MouseMoveEvent { position, pressed_button: self.pressed, modifiers: Modifiers::default() };
+                    if let Some(trace) = &mut self.trace {
+                        trace.mark_move(window.window_handle().window_id());
+                    }
                     window.dispatch_event(PlatformInput::MouseMove(event), cx);
                 }
                 "down" | "up" | "click" => {
