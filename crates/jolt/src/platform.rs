@@ -1,5 +1,5 @@
 //! The platform Jolt runs on: gpui's own, with the text system that lays UI text out as IntelliJ's
-//! UI does (see `jolt_ui::integer_metrics`). Everything else goes to gpui's platform unchanged.
+//! UI does (see `jolt_ui::integer_metrics`) and native resize handling on macOS.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -115,7 +115,17 @@ impl Platform for JoltPlatform {
     }
 
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
-        self.inner.open_window(handle, options)
+        let window = self.inner.open_window(handle, options)?;
+        #[cfg(target_os = "macos")]
+        if let Some(view) = native_view(window.as_ref()) {
+            // gpui_platform_macos uses NSViewLayerContentsRedrawDuringViewResize.
+            // While Metal is preparing a replacement drawable, AppKit's default
+            // ScaleAxesIndependently stretches the previous frame to the new bounds.
+            // Keep that frame at its original scale and origin so fixed controls
+            // (especially the project widget) don't move between submissions.
+            view.setLayerContentsPlacement(objc2_app_kit::NSViewLayerContentsPlacement::TopLeft);
+        }
+        Ok(window)
     }
 
     fn window_appearance(&self) -> WindowAppearance {
@@ -366,4 +376,12 @@ impl Platform for JoltPlatform {
     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
         self.inner.on_keyboard_layout_change(callback)
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn native_view(window: &(impl raw_window_handle::HasWindowHandle + ?Sized)) -> Option<&objc2_app_kit::NSView> {
+    let raw_window_handle::RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else { return None };
+    // SAFETY: gpui's MacWindow::window_handle provides the live NSView owned by the
+    // window. Called on the AppKit main thread with the window borrowed.
+    Some(unsafe { handle.ns_view.cast().as_ref() })
 }

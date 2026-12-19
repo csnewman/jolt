@@ -4,6 +4,7 @@
 //!
 //! - `move X Y`, `down X Y [N]`, `up X Y [N]`, `click X Y [N]`: mouse input, N the click count;
 //!   `move` while the button is down drags. `rclick X Y` opens a context menu.
+//! - `layer`: macOS backing layer geometry and placement during a resize.
 //! - `cursor`: the cursor requested at the mouse position (the system cursor is absent from PNGs).
 //! - `menubar NAME`, `group ID`, `perform ID`: inspect the native menu, inspect an action group,
 //!   or dispatch a named action to the focused element.
@@ -353,6 +354,18 @@ impl State {
                 }
                 // Whether the window draws as active (the platform's key window).
                 "active" => return Ok(format!("active={}", window.is_window_active())),
+                #[cfg(target_os = "macos")]
+                "layer" => {
+                    let view = crate::platform::native_view(window).ok_or("no native view")?;
+                    let layer = view.layer().ok_or("no backing layer")?;
+                    let bounds = layer.bounds();
+                    return Ok(serde_json::json!({
+                        "width": bounds.size.width, "height": bounds.size.height,
+                        "scale": layer.contentsScale(), "gravity": layer.contentsGravity().to_string(),
+                        "live": view.inLiveResize(),
+                    })
+                    .to_string());
+                }
                 // bounds: the window's origin and size on the screen.
                 "bounds" => {
                     let bounds = window.bounds();
@@ -438,11 +451,8 @@ mod fake_key {
 
     /// The window's `NSWindow`, by address.
     pub(super) fn native_window(window: &Window) -> Option<usize> {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };
-        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-        // SAFETY: the handle's view is the window's live content view, on the main thread.
+        let view = crate::platform::native_view(window)?;
+        // SAFETY: the view belongs to this live window on the AppKit main thread.
         let native: *mut AnyObject = unsafe { msg_send![view, window] };
         (!native.is_null()).then_some(native as usize)
     }

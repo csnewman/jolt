@@ -25,6 +25,7 @@ serde_json.workspace = true
 smallvec = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "objc2-quartz-core"] }
 # The debug port's fake activation (`fakeactive`).
 objc2 = "0.6"
 raw-window-handle = "0.6"
