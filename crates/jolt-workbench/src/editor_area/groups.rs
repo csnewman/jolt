@@ -103,6 +103,7 @@ pub(super) struct Groups {
     pub layout: Layout,
     pub next: usize,
     pub target: Option<(usize, Zone)>,
+    pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
     pub selected: BTreeMap<usize, PathBuf>,
 }
@@ -222,6 +223,7 @@ impl EditorArea {
         if !self.groups.layout.prune(&used) {
             self.groups.layout = Layout::default()
         }
+        self.groups.bars.retain(|n, _| used(*n));
         self.groups.scroll.retain(|n, _| used(*n));
         self.groups.selected.retain(|side, path| self.tabs.iter().any(|t| t.in_side(*side) && t.path == *path));
     }

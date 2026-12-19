@@ -1015,6 +1015,16 @@ impl EditorArea {
                     ),
                 ),
             )
+            .when_some(self.groups.bars.get(&side), |row, bar| {
+                let selected = self.selected(side).map(|i| self.tabs[..i].iter().filter(|t| t.in_side(side)).count());
+                bar.decorate(
+                    row,
+                    &self.groups.scroll[&side],
+                    if vertical { row_height } else { actions.left + button + actions.right },
+                    selected,
+                    cx,
+                )
+            })
     }
 
     fn render_notice(&self, text: SharedString, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1049,6 +1059,13 @@ impl EditorArea {
 
 impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vertical = TabOptions::get(cx).vertical();
+        for side in self.tabs.iter().flat_map(|t| std::iter::once(t.side).chain(t.mirrors.keys().copied())) {
+            let handle = self.groups.scroll.entry(side).or_default();
+            if self.groups.bars.get(&side).is_none_or(|bar| bar.vertical() != vertical) {
+                self.groups.bars.insert(side, jolt_ui::scrollbar::TabsScrollBar::new(handle, vertical, cx));
+            }
+        }
         let window: &Window = window;
         let cx: &Context<Self> = cx;
         // The editor starts below the tab row (`JBTabsImpl.layoutComp`: the layout insets plus the

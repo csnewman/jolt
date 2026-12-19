@@ -1,4 +1,4 @@
-// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/components/DefaultScrollBarUI.kt
 // - platform/platform-api/src/com/intellij/ui/components/MacScrollBarUI.kt
@@ -6,6 +6,9 @@
 // - platform/platform-api/src/com/intellij/ui/components/ScrollBarAnimationBehavior.kt
 // - platform/platform-api/src/com/intellij/ui/components/TwoWayAnimator.kt
 // - platform/util/ui/src/com/intellij/ui/MixedColorProducer.java
+// - platform/platform-api/src/com/intellij/ui/components/TabsScrollBar.kt
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/ScrollableSingleRowLayout.java
+// - platform/platform-api/src/com/intellij/ui/components/TabMacScrollBarUI.kt
 
 //! macOS scroll bars (`MacScrollBarUI`), in the style the system prefers (`NSScroller`):
 //! - overlay (a non-opaque `JBScrollBar`): an 11px thumb over the content that appears when it
@@ -116,6 +119,7 @@ type ScrollTo = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 /// A scroll bar. The owner keeps it as a child view and writes the range into [`Scrollbar::range`]
 /// before the bar paints (for example while painting its content).
 pub struct Scrollbar {
+    tabs: bool,
     axis: Axis,
     range: Rc<Cell<ScrollRange>>,
     scroll_to: ScrollTo,
@@ -149,6 +153,7 @@ impl Scrollbar {
     pub fn new(axis: Axis, scheme_colors: bool, scroll_to: impl Fn(Pixels, &mut Window, &mut App) + 'static) -> Self {
         Self {
             axis,
+            tabs: false,
             range: Rc::new(Cell::new(ScrollRange::default())),
             scroll_to: Rc::new(scroll_to),
             scheme_colors,
@@ -172,7 +177,7 @@ impl Scrollbar {
     /// `MacScrollBarAnimationBehavior.onThumbMove`: the content moved, so show the thumb at once
     /// and hide it 700ms after the last move unless the pointer is over the track.
     pub fn thumb_moved(&mut self, cx: &mut Context<Self>) {
-        if style(cx) == Style::Legacy {
+        if self.tabs || style(cx) == Style::Legacy {
             return;
         }
         if !self.track_hovered && self.thumb.value() == 0. {
@@ -210,6 +215,10 @@ impl Scrollbar {
             return;
         }
         self.track_hovered = hovered;
+        if self.tabs {
+            cx.notify();
+            return;
+        }
         if style(cx) == Style::Legacy {
             self.animate(Which::Track, hovered, cx);
             self.animate(Which::Thumb, hovered, cx);
@@ -280,6 +289,9 @@ impl Scrollbar {
     }
 
     fn mouse_down(&mut self, position: Point<Pixels>, geometry: &Geometry, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tabs && geometry.thumb.is_none() {
+            return false;
+        }
         let style = style(cx);
         let thumb_shown = style == Style::Legacy || self.thumb.value() > 0.;
         let on_thumb = geometry.thumb.is_some_and(|thumb| thumb.contains(&position));
@@ -382,6 +394,22 @@ impl Scrollbar {
             let from_scheme = if self.scheme_colors { theme.editor_scheme().color(key) } else { None };
             from_scheme.map(hsla).or_else(|| theme.color_opt(key)).unwrap_or_else(|| hsla(argb(if theme.is_dark() { dark } else { light })))
         };
+        if self.tabs {
+            let normal = color("Scrollbar.Tabs.ThumbColor", 0xFFABABAB, 0xFF434344);
+            let (a, b) = if self.track_hovered {
+                (normal, color("Scrollbar.Tabs.HoveredThumbColor", 0xFF7F7F7F, 0xFF535455))
+            } else {
+                (color("Scrollbar.Tabs.TransparentThumbColor", 0x00ABABAB, 0x00434344), normal)
+            };
+            return Colors {
+                track: gpui::transparent_black(),
+                track_hovered: gpui::transparent_black(),
+                thumb: a,
+                thumb_hovered: b,
+                thumb_border: a,
+                thumb_border_hovered: b,
+            };
+        }
         match style {
             Style::Overlay => Colors {
                 track: color("ScrollBar.Mac.Transparent.trackColor", 0x00808080, 0x00808080),
@@ -504,7 +532,7 @@ impl Geometry {
             Axis::Horizontal => track.size.width,
         });
         let thumb = (content > 0.).then(|| {
-            let length = convert(track_len, extent, content).max(2. * f32::from(THICKNESS));
+            let length = convert(track_len, extent, content).max(2. * f32::from(track.size.width.min(track.size.height)));
             (track_len > length).then(|| {
                 let max = track_len - length;
                 let pos = if value < content - extent { convert(max, value, content - extent) } else { max };
@@ -563,6 +591,8 @@ impl Render for Scrollbar {
         let range = self.range.clone();
         let last = self.last.clone();
         let style = style(cx);
+        let tabs = self.tabs;
+        let over = self.track_hovered;
         let colors = self.colors(cx.theme(), style);
         let track_frame = self.track.value();
         let thumb_frame = self.thumb.value();
@@ -585,7 +615,7 @@ impl Render for Scrollbar {
 
                     // `MacScrollBarUI.paintTrack`: always for an opaque bar, else only while both the
                     // track and the thumb show.
-                    if style == Style::Legacy || (track_frame > 0. && thumb_frame > 0.) {
+                    if !tabs && (style == Style::Legacy || (track_frame > 0. && thumb_frame > 0.)) {
                         let fill = mix(colors.track, colors.track_hovered, track_frame);
                         if fill.a > 0. {
                             window.paint_quad(gpui::fill(Geometry::painted(geometry.track, axis, track_frame, style), fill));
@@ -595,7 +625,7 @@ impl Render for Scrollbar {
                     // `ScrollBarPainter.Thumb.paint` with the Mac margin, 1 with a border and 2
                     // without, and fully rounded ends.
                     if let Some(thumb) = geometry.thumb
-                        && (style == Style::Legacy || thumb_frame > 0.)
+                        && ((!tabs && style == Style::Legacy) || thumb_frame > 0.)
                     {
                         let fill = mix(colors.thumb, colors.thumb_hovered, thumb_frame);
                         let border = mix(colors.thumb_border, colors.thumb_border_hovered, thumb_frame);
@@ -603,10 +633,18 @@ impl Render for Scrollbar {
                         let small = if style == Style::Legacy { 1. } else { 0. };
                         let margin = px(small + if has_border { 1. } else { 2. });
                         let painted = Geometry::painted(thumb, axis, track_frame, style);
-                        let inner = Bounds::new(
-                            point(painted.origin.x + margin, painted.origin.y + margin),
-                            size(painted.size.width - margin * 2., painted.size.height - margin * 2.),
-                        );
+                        let inner = if tabs {
+                            let mut rect = thumb;
+                            if !over {
+                                rect.size.height -= px(2.)
+                            }
+                            rect
+                        } else {
+                            Bounds::new(
+                                point(painted.origin.x + margin, painted.origin.y + margin),
+                                size(painted.size.width - margin * 2., painted.size.height - margin * 2.),
+                            )
+                        };
                         let radius = inner.size.width.min(inner.size.height) / 2.;
                         // `RectanglePainter.paint`: with an outline, the fill is 1px inside it with an
                         // arc 2 smaller, and the outline is stroked inside the bounds.
@@ -635,7 +673,14 @@ impl Render for Scrollbar {
                                 if let Some(paging) = this.paging.as_mut() {
                                     paging.mouse = event.position;
                                 }
-                                this.track_hover(geometry.track.contains(&event.position), cx);
+                                this.track_hover(
+                                    if tabs {
+                                        geometry.thumb.is_some_and(|t| t.contains(&event.position))
+                                    } else {
+                                        geometry.track.contains(&event.position)
+                                    },
+                                    cx,
+                                );
                             }
                         });
                     });
@@ -676,6 +721,72 @@ pub fn for_handle(handle: &ScrollHandle, cx: &mut App) -> Entity<Scrollbar> {
             window.refresh();
         })
     })
+}
+
+/// TabsScrollBar toggles both animators on entering/leaving the whole tab strip.
+pub struct TabsScrollBar {
+    bar: Entity<Scrollbar>,
+    vertical: bool,
+}
+impl TabsScrollBar {
+    pub fn new(handle: &ScrollHandle, vertical: bool, cx: &mut App) -> Self {
+        let bar = if vertical { for_handle(handle, cx) } else { for_handle_horizontal(handle, cx) };
+        bar.update(cx, |bar, _| bar.tabs = true);
+        Self { bar, vertical }
+    }
+    pub fn vertical(&self) -> bool {
+        self.vertical
+    }
+    pub fn decorate(
+        &self,
+        row: gpui::Stateful<gpui::Div>,
+        handle: &ScrollHandle,
+        end: Pixels,
+        selected: Option<usize>,
+        cx: &App,
+    ) -> gpui::Stateful<gpui::Div> {
+        let bar = self.bar.clone();
+        let range = bar.read(cx).range();
+        let handle = handle.clone();
+        let vertical = self.vertical;
+        let thickness = px(5.); // TabsScrollBar.THICKNESS
+        let track = div()
+            .absolute()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let size = handle.bounds().size;
+                        let max = handle.max_offset();
+                        let offset = handle.offset();
+                        let (viewport, extra, offset) =
+                            if vertical { (size.height, max.y, -offset.y) } else { (size.width, max.x, -offset.x) };
+                        // ScrollableSingleRowLayout.doScrollToSelectedTab also runs
+                        // when the strip shrinks. GPUI now has the new child bounds.
+                        if range.get().viewport != viewport
+                            && extra > px(0.)
+                            && let Some(index) = selected
+                        {
+                            handle.scroll_to_item(index);
+                            window.request_animation_frame();
+                        }
+                        range.set(ScrollRange { content: viewport + extra, viewport, offset })
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(bar.clone());
+        let track =
+            if vertical { track.top(end).right_0().bottom_0().w(thickness) } else { track.left_0().bottom_0().right(end).h(thickness) };
+        row.on_hover(move |on, _, cx| {
+            bar.update(cx, |this, cx| {
+                this.animate(Which::Track, *on, cx);
+                this.animate(Which::Thumb, *on, cx);
+            })
+        })
+        .child(track)
+    }
 }
 
 /// A horizontal bar for a scroll handle: dragging the thumb or clicking the track scrolls it.
