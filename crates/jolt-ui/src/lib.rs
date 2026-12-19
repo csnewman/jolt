@@ -6,6 +6,7 @@
 mod action_button;
 pub mod action_toolbar;
 pub mod alert_dialog;
+pub mod animator;
 pub mod button;
 pub mod checkbox;
 pub mod clipboard;

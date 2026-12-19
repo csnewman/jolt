@@ -21,6 +21,7 @@ use gpui::{
     App, BorderStyle, Bounds, Context, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, point, px, quad, size,
 };
+use jolt_ui::animator::Animator;
 use jolt_ui::scrollbar::{self, ScrollRange, Style};
 use jolt_ui::{ActiveTheme, hsla};
 
@@ -125,25 +126,33 @@ impl ErrorStripe {
         if self.over_thumb || self.drag.is_some() {
             return;
         }
+        // ButtonlessScrollBarUI.initRegularThumbAnimator uses FRAMES_COUNT * 50 ms.
+        const FRAMES_COUNT: usize = 10 + 4;
+        const REGULAR: Animator = Animator::new(FRAMES_COUNT, FRAMES_COUNT as u64 * 50);
         cx.spawn(async move |this, cx| {
-            for frame in 1..14 {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
-                let more = this
-                    .update(cx, |this, cx| {
-                        if this.fade_epoch != epoch {
-                            return false;
-                        }
-                        #[cfg(feature = "debug-port")]
-                        record_step(cx, "regular", frame as usize);
-                        let shift = regular_shift(frame);
-                        this.fade = 1. - shift as f32 / 20.;
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !more {
-                    return;
+            let started = cx.background_executor().now();
+            let mut previous = None;
+            while let Some(frame) = REGULAR.frame(cx.background_executor().now() - started) {
+                if previous != Some(frame) {
+                    let more = this
+                        .update(cx, |this, cx| {
+                            if this.fade_epoch != epoch {
+                                return false;
+                            }
+                            #[cfg(feature = "debug-port")]
+                            record_step(cx, "regular", frame);
+                            let shift = regular_shift(frame as i32);
+                            this.fade = 1. - shift as f32 / 20.;
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !more {
+                        return;
+                    }
+                    previous = Some(frame);
                 }
+                cx.background_executor().timer(REGULAR.interval()).await;
             }
         })
         .detach();

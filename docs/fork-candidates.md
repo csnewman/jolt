@@ -411,3 +411,15 @@ be rediscovered.
   for a scope.
 - **Fork** could use LSP document symbols or folding ranges when available and let users choose
   whether to use the indentation fallback.
+
+### Scrollbar fades can miss their final frame
+
+- **Community** computes the frame from elapsed milliseconds in
+  `platform/platform-api/src/com/intellij/util/ui/Animator.kt` (`onTick`).
+  A tick beyond the cycle goes straight to `paintCycleEnd`. The regular thumb
+  animator in `platform/platform-impl/src/com/intellij/util/ui/ButtonlessScrollBarUI.java`
+  leaves that callback empty, so a delayed paint can leave the thumb brighter.
+- **Jolt** follows this in `jolt_ui::animator::Animator::frame` and
+  `jolt_editor::error_stripe::ErrorStripe::restart_regular_animator`.
+- **Fork** could explicitly set the resting color at cycle end so the final
+  appearance is independent of rendering load.
