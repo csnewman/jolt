@@ -9,18 +9,108 @@
 use super::*;
 use gpui::{Div, DragMoveEvent, relative};
 
-pub(super) struct Groups {
-    pub down: bool,
-    pub ratio: f32,
-    pub selected: [Option<PathBuf>; 2],
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+pub(super) enum Layout {
+    Leaf(usize),
+    Split { id: usize, down: bool, ratio: f32, children: Box<[Layout; 2]> },
 }
-impl Default for Groups {
+impl Default for Layout {
     fn default() -> Self {
-        Self { down: false, ratio: 0.5, selected: Default::default() }
+        Self::Leaf(0)
     }
 }
-pub(super) struct DragTab(pub usize);
-struct Resize;
+impl Layout {
+    pub fn first(&self) -> usize {
+        match self {
+            Self::Leaf(n) => *n,
+            Self::Split { children, .. } => children[0].first(),
+        }
+    }
+    pub fn contains(&self, side: usize) -> bool {
+        match self {
+            Self::Leaf(n) => *n == side,
+            Self::Split { children, .. } => children.iter().any(|c| c.contains(side)),
+        }
+    }
+    pub fn max_id(&self) -> usize {
+        match self {
+            Self::Leaf(n) => *n,
+            Self::Split { id, children, .. } => children[0].max_id().max(children[1].max_id()).max(*id),
+        }
+    }
+    fn split(&mut self, side: usize, id: usize, down: bool, before: bool) {
+        match self {
+            Self::Leaf(n) if *n == side => {
+                let mut children = Box::new([Self::Leaf(side), Self::Leaf(id)]);
+                if before {
+                    children.swap(0, 1)
+                }
+                *self = Self::Split { id, down, ratio: 0.5, children }
+            }
+            Self::Split { children, .. } => {
+                for c in children.iter_mut() {
+                    c.split(side, id, down, before)
+                }
+            }
+            _ => {}
+        }
+    }
+    fn parent(&mut self, side: usize) -> Option<&mut Self> {
+        let Self::Split { children, .. } = self else { return None };
+        if children.iter().any(|c| *c == Self::Leaf(side)) {
+            return Some(self);
+        }
+        let Self::Split { children, .. } = self else { unreachable!() };
+        children.iter_mut().find_map(|c| c.parent(side))
+    }
+    fn opposite(&mut self, side: usize) -> Option<usize> {
+        let Self::Split { children, .. } = self.parent(side)? else { return None };
+        Some(children[usize::from(children[0] == Self::Leaf(side))].first())
+    }
+    fn resize(&mut self, target: usize, value: f32) {
+        if let Self::Split { id, ratio, children, .. } = self {
+            if *id == target {
+                *ratio = value.clamp(0.1, 0.9)
+            } else {
+                for child in children.iter_mut() {
+                    child.resize(target, value)
+                }
+            }
+        }
+    }
+    fn prune(&mut self, keep: &impl Fn(usize) -> bool) -> bool {
+        match self {
+            Self::Leaf(n) => keep(*n),
+            Self::Split { children, ratio, .. } => {
+                *ratio = ratio.clamp(0.1, 0.9);
+                let a = children[0].prune(keep);
+                let b = children[1].prune(keep);
+                if a != b {
+                    *self = std::mem::take(&mut children[usize::from(b)])
+                }
+                a || b
+            }
+        }
+    }
+}
+#[derive(Default)]
+pub(super) struct Groups {
+    pub layout: Layout,
+    pub next: usize,
+    pub selected: BTreeMap<usize, PathBuf>,
+}
+impl Groups {
+    fn add(&mut self, side: usize, down: bool, before: bool) -> usize {
+        self.next += 1;
+        self.layout.split(side, self.next, down, before);
+        self.next
+    }
+}
+pub(super) struct DragTab(pub usize, pub usize);
+struct Resize(usize);
 pub(super) struct DragImage;
 impl Render for DragImage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -28,11 +118,19 @@ impl Render for DragImage {
     }
 }
 impl EditorTab {
-    pub(super) fn in_side(&self, side: bool) -> bool {
-        self.side == side || self.twin.is_some()
+    pub(super) fn in_side(&self, side: usize) -> bool {
+        self.side == side || self.mirrors.contains_key(&side)
     }
-    pub(super) fn mirror(&mut self, window: &mut Window, cx: &mut Context<EditorArea>) {
-        let TabContent::Editor(ed) = &self.content else { return };
+    pub(super) fn mirror(&mut self, side: usize, window: &mut Window, cx: &mut Context<EditorArea>) {
+        if self.in_side(side) {
+            return;
+        }
+        let TabContent::Editor(ed) = &self.content else {
+            if let TabContent::Notice(text) = &self.content {
+                self.mirrors.insert(side, TabContent::Notice(text.clone()));
+            }
+            return;
+        };
         let other = EditorArea::build_content(Opened::Text(ed.read(cx).document().clone()), window, cx);
         if let TabContent::Editor(copy) = &other {
             copy.update(cx, |copy, cx| {
@@ -40,76 +138,71 @@ impl EditorTab {
                 copy.restore_viewport(ed.read(cx).viewport(), cx);
             });
         }
-        self.twin = Some(other);
+        self.mirrors.insert(side, other);
     }
 }
 impl EditorArea {
-    pub(super) fn side(&self) -> bool {
-        self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.side)
+    pub(super) fn side(&self) -> usize {
+        self.active.and_then(|i| self.tabs.get(i)).map_or_else(|| self.groups.layout.first(), |t| t.side)
     }
-    pub(super) fn selected(&self, side: bool) -> Option<usize> {
+    pub(super) fn selected(&self, side: usize) -> Option<usize> {
         if self.side() == side
             && let Some(i) = self.active.filter(|i| *i < self.tabs.len())
         {
             return Some(i);
         }
-        let saved = &self.groups.selected[side as usize];
-        self.tabs
-            .iter()
-            .position(|t| t.in_side(side) && Some(&t.path) == saved.as_ref())
-            .or_else(|| self.tabs.iter().rposition(|t| t.in_side(side)))
+        let saved = self.groups.selected.get(&side);
+        self.tabs.iter().position(|t| t.in_side(side) && Some(&t.path) == saved).or_else(|| self.tabs.iter().rposition(|t| t.in_side(side)))
     }
-    pub(super) fn choose_side(&mut self, i: usize, side: bool) {
+    pub(super) fn choose_side(&mut self, i: usize, side: usize) {
         if let Some(t) = self.tabs.get_mut(i)
             && t.side != side
-            && let Some(other) = &mut t.twin
+            && let Some(other) = t.mirrors.remove(&side)
         {
-            std::mem::swap(&mut t.content, other);
+            t.mirrors.insert(t.side, std::mem::replace(&mut t.content, other));
             t.side = side;
         }
     }
     pub(super) fn select_group(&mut self, i: usize) {
         if let Some(t) = self.tabs.get(i) {
             self.history.visit(&t.path);
-            self.groups.selected[t.side as usize] = Some(t.path.clone());
+            self.groups.selected.insert(t.side, t.path.clone());
             self.active = Some(i);
         }
     }
     pub(super) fn normalize_groups(&mut self) {
-        if !self.tabs.iter().any(|t| t.in_side(false)) {
-            for t in &mut self.tabs {
-                t.side = false;
-            }
-            self.groups.selected.swap(0, 1);
+        let used = |side| self.tabs.iter().any(|t| t.in_side(side));
+        if !self.groups.layout.prune(&used) {
+            self.groups.layout = Layout::default()
         }
-        if !self.split() {
-            self.groups = Groups::default();
-        }
+        self.groups.selected.retain(|side, path| self.tabs.iter().any(|t| t.in_side(*side) && t.path == *path));
     }
     pub(crate) fn split(&self) -> bool {
-        self.tabs.iter().any(|t| t.in_side(true))
+        matches!(self.groups.layout, Layout::Split { .. })
     }
     pub(crate) fn pinned(&self, i: usize) -> bool {
         self.tabs.get(i).is_some_and(|t| t.pinned)
     }
     pub(super) fn close_twin(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(t) = self.tabs.get_mut(i)
-            && let Some(other) = t.twin.take()
+            && let Some((side, other)) = t.mirrors.pop_first()
         {
             t.content = other;
-            t.side = !t.side;
+            t.side = side;
             self.normalize_groups();
             self.activate(i, window, cx);
             return true;
         }
         false
     }
-    pub(super) fn reorder(&mut self, from: usize, to: usize, side: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reorder(&mut self, drag: &DragTab, to: usize, side: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let from = drag.0;
         if from >= self.tabs.len() {
             return;
         }
-        self.choose_side(from, side);
+        self.choose_side(from, drag.1);
         let mut tab = self.tabs.remove(from);
+        tab.mirrors.remove(&side);
         tab.side = side;
         tab.preview = false;
         let to = to.min(self.tabs.len());
@@ -137,31 +230,61 @@ impl EditorArea {
             | "MoveTabDown"
             | "MoveEditorToOppositeTabGroup" => {
                 let copy = matches!(id, "SplitVertically" | "SplitHorizontally" | "OpenEditorInOppositeTabGroup");
-                if !self.split() {
-                    self.groups.down = matches!(id, "SplitHorizontally" | "MoveTabDown");
+                let opposite = if matches!(id, "OpenEditorInOppositeTabGroup" | "MoveEditorToOppositeTabGroup") {
+                    self.groups.layout.opposite(side)
+                } else {
+                    None
+                };
+                if !copy && opposite.is_none() && self.tabs.iter().filter(|t| t.in_side(side)).count() < 2 {
+                    return false;
                 }
+                let dest = opposite.unwrap_or_else(|| self.groups.add(side, matches!(id, "SplitHorizontally" | "MoveTabDown"), false));
                 self.tabs[i].preview = false;
                 if copy {
                     self.select_group(i);
-                    if self.tabs[i].twin.is_none() {
-                        self.tabs[i].mirror(window, cx);
-                    }
-                    self.choose_side(i, !side);
+                    self.tabs[i].mirror(dest, window, cx);
+                    self.choose_side(i, dest);
                 } else {
-                    self.choose_side(i, !side);
-                    self.tabs[i].twin = None;
-                    self.tabs[i].side = !side;
+                    self.tabs[i].mirrors.remove(&dest);
+                    self.tabs[i].side = dest;
                 }
                 self.normalize_groups();
                 self.activate(i, window, cx);
             }
-            "ChangeSplitOrientation" => self.groups.down ^= true,
-            "Unsplit" | "UnsplitAll" => {
-                for t in &mut self.tabs {
-                    t.twin = None;
-                    t.side = false;
+            "ChangeSplitOrientation" => {
+                if let Some(Layout::Split { down, .. }) = self.groups.layout.parent(side) {
+                    *down = !*down
                 }
-                self.groups = Groups::default();
+            }
+            "Unsplit" | "UnsplitAll" => {
+                let layout = &mut self.groups.layout;
+                let branch = if id == "UnsplitAll" {
+                    layout
+                } else if let Some(p) = layout.parent(side) {
+                    p
+                } else {
+                    return false;
+                };
+                for t in &mut self.tabs {
+                    let mut removed = None;
+                    if !t.in_side(side)
+                        && !branch.contains(t.side)
+                        && let Some(n) = t.mirrors.keys().copied().find(|n| branch.contains(*n))
+                    {
+                        let content = t.mirrors.remove(&n).unwrap();
+                        t.mirrors.insert(side, content);
+                    }
+                    t.mirrors.retain(|n, _| !branch.contains(*n) || *n == side);
+                    if branch.contains(t.side) {
+                        removed = t.mirrors.remove(&side);
+                        t.side = side;
+                    }
+                    if let Some(content) = removed {
+                        t.content = content
+                    }
+                }
+                *branch = Layout::Leaf(side);
+                self.normalize_groups();
                 self.activate(i, window, cx);
             }
             "NextTab" | "PreviousTab" => {
@@ -181,7 +304,7 @@ impl EditorArea {
     pub(crate) fn active_tab_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.active.is_some_and(|i| self.tab_action(id, i, window, cx))
     }
-    fn pane(&self, side: bool, window: &Window, cx: &Context<Self>) -> Div {
+    fn pane(&self, side: usize, window: &Window, cx: &Context<Self>) -> Div {
         let selected = self.selected(side);
         let diff = self.comparison.as_ref().filter(|_| self.comparison_active && self.side() == side);
         let content = if let Some(diff) = diff {
@@ -189,7 +312,7 @@ impl EditorArea {
         } else {
             match selected.map(|i| {
                 let t = &self.tabs[i];
-                if side == t.side { &t.content } else { t.twin.as_ref().unwrap() }
+                if side == t.side { &t.content } else { &t.mirrors[&side] }
             }) {
                 Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
                 Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
@@ -198,7 +321,7 @@ impl EditorArea {
         };
         div().size_full().min_h_0().min_w_0().child(
             div()
-                .id(("editor-group", side as usize))
+                .id(("editor-group", side))
                 .flex()
                 .flex_col()
                 .size_full()
@@ -225,26 +348,25 @@ impl EditorArea {
                         )
                         .child(content),
                 )
-                .on_drop(cx.listener(move |this, drag: &DragTab, window, cx| this.reorder(drag.0, this.tabs.len(), side, window, cx))),
+                .on_drop(cx.listener(move |this, drag: &DragTab, window, cx| this.reorder(drag, this.tabs.len(), side, window, cx))),
         )
     }
     pub(super) fn render_groups(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let first = self.pane(false, window, cx);
-        if !self.split() {
-            return first;
-        }
-        // EditorsSplitters.createSplitter uses OnePixelDivider. EditorWindow.split limits each pane to at least 10%.
-        let down = self.groups.down;
-        let ratio = relative(self.groups.ratio);
+        self.render_layout(&self.groups.layout, window, cx)
+    }
+    fn render_layout(&self, node: &Layout, window: &Window, cx: &Context<Self>) -> Div {
+        let Layout::Split { id, down, ratio, children } = node else { return self.pane(node.first(), window, cx) };
+        let (id, down, ratio) = (*id, *down, relative(*ratio));
+        let first = self.render_layout(&children[0], window, cx);
         let border = cx.theme().color_chain(&["EditorPane.splitBorder", "Component.borderColor"], 0x393B40);
         // OnePixelDivider.isInDragZone, registry key ide.splitter.mouseZone.
         let zone = px(6.);
         let handle = div()
-            .id("editor-divider")
+            .id(("editor-divider", id))
             .absolute()
             .when(down, |d| d.top(-zone).left_0().h(zone * 2.).w_full().cursor_row_resize())
             .when(!down, |d| d.left(-zone).top_0().w(zone * 2.).h_full().cursor_col_resize())
-            .on_drag(Resize, |_, _, _, cx| cx.new(|_| DragImage));
+            .on_drag(Resize(id), |_, _, _, cx| cx.new(|_| DragImage));
         let divider = div()
             .relative()
             .flex_none()
@@ -253,17 +375,53 @@ impl EditorArea {
             .when(!down, |d| d.w(px(1.)).h_full())
             .child(gpui::deferred(handle));
         div()
+            .min_w_0()
+            .min_h_0()
             .size_full()
             .flex()
             .when(down, |d| d.flex_col())
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Resize>, _, cx| {
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<Resize>, _, cx| {
+                if event.drag(cx).0 != id {
+                    return;
+                }
                 let delta = event.event.position - event.bounds.origin;
                 let size = event.bounds.size;
-                this.groups.ratio = if this.groups.down { delta.y / size.height } else { delta.x / size.width }.clamp(0.1, 0.9);
+                this.groups.layout.resize(id, if down { delta.y / size.height } else { delta.x / size.width });
                 cx.notify();
             }))
             .child(first.flex_none().when(down, |d| d.h(ratio)).when(!down, |d| d.w(ratio)))
             .child(divider)
-            .child(self.pane(true, window, cx).flex_1())
+            .child(self.render_layout(&children[1], window, cx).flex_1())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nested_split_survives_roundtrip_and_local_collapse() {
+        let mut groups = Groups::default();
+        let right = groups.add(0, false, false);
+        let top = groups.add(right, true, true);
+        groups.layout.resize(top, 0.8);
+        assert_eq!(groups.layout.opposite(right), Some(top));
+        assert_eq!(groups.layout.opposite(0), Some(top));
+        let mut restored: Layout = serde_json::from_str(&serde_json::to_string(&groups.layout).unwrap()).unwrap();
+        assert_eq!(restored, groups.layout);
+        assert!(restored.prune(&|n| n != right));
+        assert_eq!(restored.opposite(0), Some(top));
+        assert!(restored.prune(&|n| n == top));
+        assert_eq!(restored, Layout::Leaf(top));
+    }
+    #[test]
+    fn changing_one_divider_leaves_its_sibling_untouched() {
+        let mut groups = Groups::default();
+        let right = groups.add(0, false, false);
+        let lower = groups.add(right, true, false);
+        let left = groups.add(0, true, false);
+        let before = serde_json::to_value(groups.layout.parent(left).unwrap()).unwrap();
+        groups.layout.resize(lower, -1.);
+        assert!(matches!(groups.layout.parent(right),Some(Layout::Split{ratio,..}) if *ratio==0.1));
+        assert_eq!(serde_json::to_value(groups.layout.parent(left).unwrap()).unwrap(), before);
     }
 }

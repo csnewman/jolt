@@ -2882,6 +2882,7 @@ dependencies = [
  "regex",
  "roxmltree",
  "rustix",
+ "serde",
  "serde_json",
  "similar",
  "tempfile",

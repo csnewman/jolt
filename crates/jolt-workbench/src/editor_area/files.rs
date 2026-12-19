@@ -72,8 +72,8 @@ impl EditorArea {
             let index = self.active.unwrap();
             let tab = &mut self.tabs[index];
             tab.content = Self::build_content(Opened::Text(doc.clone()), window, cx);
-            if tab.twin.take().is_some() {
-                tab.mirror(window, cx);
+            for side in std::mem::take(&mut tab.mirrors).into_keys() {
+                tab.mirror(side, window, cx);
             }
             let mut state = FileState::new(doc);
             state.recovered = true;
@@ -212,8 +212,8 @@ impl EditorArea {
         tab.content = Self::load(&tab.path, window, cx);
         tab.file = None;
         tab.attach(cx);
-        if tab.twin.take().is_some() {
-            tab.mirror(window, cx);
+        for side in std::mem::take(&mut tab.mirrors).into_keys() {
+            tab.mirror(side, window, cx);
         }
         if let TabContent::Editor(ed) = &tab.content {
             if offset > 0 {

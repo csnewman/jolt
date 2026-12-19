@@ -52,10 +52,18 @@ enum TabContent {
     Notice(SharedString),
 }
 
-struct EditorTab {
-    side: bool,
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct ClosedTab {
+    path: PathBuf,
+    side: usize,
+    index: usize,
     pinned: bool,
-    twin: Option<TabContent>,
+    view: Option<(usize, f32, f32)>,
+}
+struct EditorTab {
+    side: usize,
+    pinned: bool,
+    mirrors: std::collections::BTreeMap<usize, TabContent>,
     file: Option<storage::FileState>,
     preview: bool,
     path: PathBuf,
@@ -81,7 +89,8 @@ impl EditorTab {
                 let content = load(&path);
                 // EditorWindow inserts a preview at the old preview's position,
                 // then trimToSize retires the previous preview on any new open.
-                let previous = tabs.iter().position(|tab| tab.preview);
+                let side = active.and_then(|i| tabs.get(i)).map_or(0, |t| t.side);
+                let previous = tabs.iter().position(|tab| tab.preview && tab.side == side);
                 let mut index = active.map_or(tabs.len(), |active| active + 1);
                 if let Some(old) = previous {
                     tabs.remove(old);
@@ -93,7 +102,17 @@ impl EditorTab {
                 }
                 tabs.insert(
                     index,
-                    EditorTab { side: false, pinned: false, twin: None, file: None, path, name: name.into(), content, stamp, preview },
+                    EditorTab {
+                        side,
+                        pinned: false,
+                        mirrors: Default::default(),
+                        file: None,
+                        path,
+                        name: name.into(),
+                        content,
+                        stamp,
+                        preview,
+                    },
                 );
                 index
             }
@@ -123,7 +142,7 @@ pub struct EditorArea {
     context_menu: ContextMenu,
     find_files: Option<Entity<crate::find_files::FindFiles>>,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
-    closed: Vec<PathBuf>,
+    closed: Vec<ClosedTab>,
     back: Vec<(PathBuf, usize)>,
     forward: Vec<(PathBuf, usize)>,
     /// Whether the Project tool window shows, which drops its line from the empty text.
@@ -237,7 +256,7 @@ impl EditorArea {
             self.tabs[index].side = side;
         }
         self.tabs[index].attach(cx);
-        if self.tabs[index].twin.is_some() {
+        if self.tabs[index].in_side(side) {
             self.choose_side(index, side);
         }
         self.normalize_groups();
@@ -263,8 +282,16 @@ impl EditorArea {
                 cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
                     // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
                     EditorEvent::DocumentChanged { start, end, inserted_lines } => {
-                        if let Some(tab) = this.tabs.iter_mut().find(|tab| matches!(&tab.content, TabContent::Editor(e) if e == editor)) {
-                            if let Some(TabContent::Editor(other)) = &tab.twin {
+                        if let Some(tab) = this.tabs.iter_mut().find(|tab| {
+                            std::iter::once(&tab.content)
+                                .chain(tab.mirrors.values())
+                                .any(|c| matches!(c,TabContent::Editor(e) if e==editor))
+                        }) {
+                            for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {
+                                let TabContent::Editor(other) = content else { continue };
+                                if other == editor {
+                                    continue;
+                                }
                                 other.update(cx, |other, cx| other.sync_document(editor, cx));
                             }
                             for (path, line) in &mut this.history.bookmarks {
@@ -328,10 +355,15 @@ impl EditorArea {
             self.comparison = None;
             self.comparison_active = false;
         }
-        self.closed.retain(|path| *path != tab.path);
-        self.closed.push(tab.path);
+        self.closed.retain(|old| old.path != tab.path);
+        self.closed.push(ClosedTab { path: tab.path, side: tab.side, index, pinned: tab.pinned, view: workspace::view(&tab.content, cx) });
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
+            Some(active) if active == index && self.tabs.iter().any(|t| t.in_side(tab.side)) => {
+                let j = self.tabs.iter().enumerate().filter(|(_, t)| t.in_side(tab.side)).min_by_key(|(j, _)| j.abs_diff(index)).unwrap().0;
+                self.choose_side(j, tab.side);
+                Some(j)
+            }
             Some(active) if active > index => Some(active - 1),
             Some(active) => Some(active.min(self.tabs.len() - 1)),
             None => None,
@@ -392,9 +424,21 @@ impl EditorArea {
 
     /// `ReopenClosedTabAction`: the last closed file opens again.
     pub(crate) fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(path) = self.closed.pop() {
-            if path.exists() {
-                self.open(path, window, cx);
+        while let Some(old) = self.closed.pop() {
+            if old.path.is_file() && !self.tabs.iter().any(|t| t.path == old.path) {
+                let side = if self.groups.layout.contains(old.side) { old.side } else { self.side() };
+                let i = EditorTab::open(&mut self.tabs, None, old.path, false, |p| Self::load(p, window, cx));
+                let mut tab = self.tabs.remove(i);
+                tab.attach(cx);
+                tab.side = side;
+                tab.pinned = old.pinned;
+                if let (Some(view), TabContent::Editor(ed)) = (old.view, &tab.content) {
+                    ed.update(cx, |ed, cx| ed.restore_viewport(view, cx));
+                }
+                let index = old.index.min(self.tabs.len());
+                self.tabs.insert(index, tab);
+                self.normalize_groups();
+                self.activate(index, window, cx);
                 return;
             }
         }
@@ -421,8 +465,8 @@ impl EditorArea {
             .history
             .recent
             .iter_mut()
-            .chain(self.closed.iter_mut())
-            .chain(self.groups.selected.iter_mut().flatten())
+            .chain(self.closed.iter_mut().map(|old| &mut old.path))
+            .chain(self.groups.selected.values_mut())
             .chain(self.history.bookmarks.iter_mut().chain(&mut self.back).chain(&mut self.forward).map(|p| &mut p.0))
         {
             if let Ok(rest) = path.strip_prefix(old) {
@@ -729,7 +773,7 @@ impl EditorArea {
     /// A tab label (`EditorTabLabel`): the Islands rounded rectangle behind the file icon, name and
     /// close button. The label fills the tab row; its insets are negative vertically, and the
     /// content is centered in what they give (`Centerizer`).
-    fn render_tab(&self, index: usize, side: bool, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab(&self, index: usize, side: usize, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
         let name = match tab {
@@ -790,10 +834,10 @@ impl EditorArea {
             .id(("editor-tab", index))
             .drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)))
             .when(tab.is_some(), |d| {
-                d.on_drag(groups::DragTab(index), |_, _, _, cx| cx.new(|_| groups::DragImage)).on_drop(cx.listener(
+                d.on_drag(groups::DragTab(index, side), |_, _, _, cx| cx.new(|_| groups::DragImage)).on_drop(cx.listener(
                     move |this, drag: &groups::DragTab, window, cx| {
                         cx.stop_propagation();
-                        this.reorder(drag.0, index, side, window, cx)
+                        this.reorder(drag, index, side, window, cx)
                     },
                 ))
             })
@@ -854,7 +898,7 @@ impl EditorArea {
     /// The tab row: the labels from `FIRST_TAB_OFFSET`, overlapping by the border thickness
     /// (`JBTabsImpl.tabHGap`), the entry point button (⋮) at the right end, and the border lines
     /// of `JBEditorTabsBorder`.
-    fn render_tab_row(&self, side: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab_row(&self, side: usize, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let active = side == self.side() && window.is_window_active() && self.focus_handle.contains_focused(window, cx);
         let row_height = editor_tabs::row_height(theme);

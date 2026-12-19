@@ -26,7 +26,7 @@ impl History {
         self.recent.truncate(RECENT_FILES);
     }
 }
-fn view(content: &TabContent, cx: &App) -> Option<(usize, f32, f32)> {
+pub(super) fn view(content: &TabContent, cx: &App) -> Option<(usize, f32, f32)> {
     if let TabContent::Editor(ed) = content { Some(ed.read(cx).viewport()) } else { None }
 }
 fn restore_view(content: &TabContent, state: &Value, cx: &mut App) {
@@ -38,42 +38,77 @@ fn restore_view(content: &TabContent, state: &Value, cx: &mut App) {
 }
 impl EditorArea {
     pub(crate) fn persist(&self, cx: &App) {
-        let tabs:Vec<_>=self.tabs.iter().filter(|t|!t.preview).map(|t|json!({"path":t.path,"side":t.side,"pinned":t.pinned,"view":view(&t.content,cx),"twin":t.twin.as_ref().and_then(|c|view(c,cx))})).collect();
+        let tabs:Vec<_>=self.tabs.iter().filter(|t|!t.preview).map(|t|json!({"path":t.path,"side":t.side,"pinned":t.pinned,"view":view(&t.content,cx),"mirrors":t.mirrors.iter().map(|(n,c)|(n,view(c,cx))).collect::<Vec<_>>()})).collect();
         let active = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.path);
         ProjectProperties::set(
             &self.root,
             KEY,
-            json!({"tabs":tabs,"active":active,"ratio":self.groups.ratio,"down":self.groups.down,"selected":self.groups.selected,"recent":self.history.recent,"bookmarks":self.history.bookmarks,"back":self.back.iter().rev().take(RECENT_LOCATIONS).collect::<Vec<_>>(),"closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>()}),
+            json!({"tabs":tabs,"active":active,"layout":self.groups.layout,"next":self.groups.next,"selected":self.groups.selected,"recent":self.history.recent,"bookmarks":self.history.bookmarks,"back":self.back.iter().rev().take(RECENT_LOCATIONS).collect::<Vec<_>>(),"closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>()}),
         );
     }
     pub(crate) fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(data) = ProjectProperties::get(&self.root, KEY) else { return };
+        use groups::Layout;
+        // Older workspaces stored a Boolean side and a single optional twin.
+        self.groups.layout = serde_json::from_value(data["layout"].clone()).unwrap_or_else(|_| Layout::Split {
+            id: 1,
+            down: data["down"] == true,
+            ratio: data["ratio"].as_f64().unwrap_or(0.5) as f32,
+            children: Box::new([Layout::Leaf(0), Layout::Leaf(1)]),
+        });
+        self.groups.next = self.groups.layout.max_id().max(data["next"].as_u64().unwrap_or_default() as usize);
         if let Some(tabs) = data["tabs"].as_array() {
             for row in tabs {
                 let Some(path) = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) else { continue };
                 let i = EditorTab::open(&mut self.tabs, None, path, false, |p| Self::load(p, window, cx));
                 let tab = &mut self.tabs[i];
                 tab.attach(cx);
-                tab.side = row["side"] == true;
+                tab.side = row["side"].as_u64().map_or(usize::from(row["side"] == true), |n| n as usize);
+                if !self.groups.layout.contains(tab.side) {
+                    tab.side = self.groups.layout.first()
+                }
                 tab.pinned = row["pinned"] == true;
                 restore_view(&tab.content, &row["view"], cx);
+                let mut mirrors = row["mirrors"].as_array().cloned().unwrap_or_default();
                 if !row["twin"].is_null() {
-                    tab.mirror(window, cx);
-                    if let Some(other) = &tab.twin {
-                        restore_view(other, &row["twin"], cx);
+                    mirrors.push(json!([usize::from(tab.side == 0), row["twin"]]))
+                }
+                for pair in mirrors {
+                    let Some(n) = pair[0].as_u64().map(|n| n as usize) else { continue };
+                    if self.groups.layout.contains(n) {
+                        tab.mirror(n, window, cx);
+                        if let Some(other) = tab.mirrors.get(&n) {
+                            restore_view(other, &pair[1], cx)
+                        }
                     }
                 }
             }
         }
-        self.groups.down = data["down"] == true;
-        self.groups.ratio = (data["ratio"].as_f64().unwrap_or(0.5) as f32).clamp(0.1, 0.9);
         self.groups.selected = serde_json::from_value(data["selected"].clone()).unwrap_or_default();
+        if let Some(old) = data["selected"].as_array() {
+            for (n, path) in old.iter().enumerate() {
+                if let Some(path) = path.as_str() {
+                    self.groups.selected.insert(n, path.into());
+                }
+            }
+        }
         self.normalize_groups();
         self.history.recent = serde_json::from_value(data["recent"].clone()).unwrap_or_default();
         self.history.bookmarks = serde_json::from_value(data["bookmarks"].clone()).unwrap_or_default();
         self.back = serde_json::from_value(data["back"].clone()).unwrap_or_default();
         self.back.reverse();
-        self.closed = serde_json::from_value(data["closed"].clone()).unwrap_or_default();
+        self.closed = data["closed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                if let Some(path) = v.as_str() {
+                    Some(ClosedTab { path: path.into(), index: usize::MAX, ..Default::default() })
+                } else {
+                    serde_json::from_value(v.clone()).ok()
+                }
+            })
+            .collect();
         self.closed.reverse();
         if !self.tabs.is_empty() {
             let i = self.tabs.iter().position(|t| t.path.to_str() == data["active"].as_str()).unwrap_or(0);
