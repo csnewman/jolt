@@ -90,11 +90,16 @@ def report(folder, manifest, threshold, baseline, budget):
         checks = manifest["resize"]
         resize = (f'<h2>Jolt resize</h2><p>{checks["draws"]} offscreen draws during ten resize requests, '
                   f'median {checks["median_draw_ms"]:.2f} ms. First draw · settled · difference ×4.</p>')
-        for name in ("grow", "shrink"):
+        for name in ("grow", "step", "shrink"):
             count = checks[name]["over"]
             resize += f'<p><a href="{name}.png">{name}</a> · {count} pixels above {threshold}</p>'
             if count > budget:
                 failed.append(f"{name} first draw drift {count}px")
+        resize += "<h3>Fixed controls during resize</h3><p>Settled reference · first draw at new size · difference ×4.</p>"
+        for key, stats in checks["edges"].items():
+            resize += f'<a href="{key}.png">{key} ({stats["changed"]} px)</a> · '
+            if stats["over"] > budget:
+                failed.append(f"{key} drift {stats['over']}px")
     data = dict(threshold=threshold, budget=budget, results=results, failures=failed,
                 baseline=str(baseline) if baseline else None)
     (folder / "results.json").write_text(json.dumps(data, indent=2))

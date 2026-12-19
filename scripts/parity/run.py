@@ -107,6 +107,20 @@ def popup_window(windows, frame, popups):
     return matches[0], (x-fx, y-fy, w, h)
 
 
+def frame_regions(image):
+    # Test windows keep the project dock width fixed. Compare each group
+    # relative to the edge it follows, excluding editor carets and hover fades.
+    w, h = image.size
+    return {
+        "project": crop(image, (0, 0, 320, 40)),
+        "project-panel": crop(image, (0, 42, 350, 150)),
+        "tabs": crop(image, (400, 42, 220, 40)),
+        "actions": crop(image, (w-265, 0, 265, 40)),
+        "breadcrumbs": crop(image, (0, h-25, 340, 25)),
+        "status": crop(image, (w-245, h-25, 245, 25)),
+    }
+
+
 def resize_check(jo, folder, threshold):
     """Check the Git Log's nested dividers before a second draw can correct them."""
     def resize(w, h):
@@ -120,6 +134,10 @@ def resize_check(jo, folder, threshold):
     resize(1440, 900)
     jo("perform ActivateVersionControlToolWindow")
     time.sleep(1)
+    # bounds_changed reads the native mouse location. Keep the Project header
+    # active so its actions stay visible even if the pointer leaves the pane.
+    jo("perform ActivateProjectToolWindow")
+    time.sleep(.25)
     jo("trace-start offscreen")
     try:
         for i in range(10):
@@ -133,16 +151,31 @@ def resize_check(jo, folder, threshold):
     if not durations or trace["lost"]:
         raise RuntimeError("incomplete resize trace")
     result = {"median_draw_ms": statistics.median(durations)/1000, "draws": len(durations)}
-    # Use a band inside the dock, away from the status bar, blinking caret and stripe buttons.
-    for name, w, h in (("grow", 1470, 1000), ("shrink", 1100, 760)):
+    # Both a one-point change and a large shrink can expose unstable positioning.
+    reference = None
+    result["edges"] = {}
+    for name, w, h in (("grow", 1470, 1000), ("step", 1469, 999), ("shrink", 1100, 760)):
         resize(w, h)
-        region = f"50 {h-280} {w-100} 240"
+        if sys.platform == "darwin":
+            layer = json.loads(jo("layer"))
+            result.setdefault("layers", {})[name] = layer
+            if (layer["width"], layer["height"]) != (w, h) or layer["gravity"] != "topLeft":
+                raise RuntimeError(f"unexpected backing layer at {w}x{h}: {layer}")
         first, settled = [folder/f"{name}-{stage}.png" for stage in ("first", "settled")]
-        jo(f"capture-once {first} {region}")
-        jo(f"capture {settled} {region}")
-        stats, strip = difference(read(first), read(settled), threshold)
+        jo(f"capture-once {first}")
+        jo(f"capture {settled}")
+        initial, final = read(first), read(settled)
+        region = (50, h-280, w-100, 240)
+        stats, strip = difference(crop(initial, region), crop(final, region), threshold)
         strip.save(folder/f"{name}.png")
         result[name] = stats
+        if reference is None:
+            reference = frame_regions(final)
+        for part, current in frame_regions(initial).items():
+            stats, strip = difference(reference[part], current, threshold)
+            key = f"{name}-{part}"
+            strip.save(folder/f"{key}.png")
+            result["edges"][key] = stats
     return result
 
 
@@ -300,7 +333,7 @@ def run(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ij", required=True, help="Community inspection socket")
-    p.add_argument("--resize", action="store_true", help="compare first and settled draws of the Jolt Git Log")
+    p.add_argument("--resize", action="store_true", help="check dock layout and frame bars during Jolt resizes")
     p.add_argument("--ij-pid", type=int, help="trace render events using the Community process and its bundled JBR 25")
     p.add_argument("--frame", type=int, required=True, help="dedicated Community project frame index")
     p.add_argument("--output", type=Path, required=True, help="new run directory")

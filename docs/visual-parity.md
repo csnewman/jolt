@@ -116,3 +116,12 @@ The timings are for gpui draws in the debug build, including any work driven
 by the offscreen trace. AppKit applies a resize asynchronously, and several
 draws can occur per request. These counts do not measure monitor refresh or
 prove that every native resize event was presented.
+
+The resize check also compares the avatar and project label, Project header
+and tree, editor tabs, toolbar actions, breadcrumbs and status widgets against
+their positions relative to the corresponding window edge. It includes a
+one-point step to reveal alternating rounding errors. The Project tool window
+is activated so its header actions remain visible. On macOS, the debug port's
+`layer` command reports the backing layer's size, scale, gravity and live resize
+state. The check verifies top-left placement at each size. Ordinary screenshots
+alone cannot detect stretching of the previous drawable by the compositor.

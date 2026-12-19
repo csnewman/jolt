@@ -8,7 +8,7 @@ import unittest
 from PIL import Image
 
 from report import crop, difference, report
-from run import popup_window, selection_origin
+from run import frame_regions, popup_window, selection_origin
 
 
 class ParityTests(unittest.TestCase):
@@ -27,6 +27,19 @@ class ParityTests(unittest.TestCase):
             difference(image, image.resize((1, 2)), 0)
         with self.assertRaises(ValueError):
             crop(image, (1, 0, 2, 2))
+
+    def test_frame_regions_follow_their_window_edges(self):
+        def sample(w, h):
+            image = Image.new("RGB", (w, h))
+            for xy in [(120, 18), (120, 57), (450, 55), (w-80, 16), (80, h-10), (w-70, h-10)]:
+                image.putpixel(xy, (255, 0, 0))
+            return frame_regions(image)
+
+        large, small = sample(1470, 1000), sample(1100, 760)
+        self.assertEqual(len(large), 6)
+        for key, original in large.items():
+            self.assertIsNotNone(original.getbbox())
+            self.assertEqual(original, small[key])
 
     def test_native_popup_on_secondary_display(self):
         windows = ("0 IdeFrameImpl 'repo' -1000,80 800x700 | "
